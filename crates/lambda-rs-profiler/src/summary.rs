@@ -21,6 +21,7 @@ use serde::{
 use crate::{
   Aggregation,
   Coverage,
+  Gap,
   MetricDefinition,
   MetricKind,
   ScopeTotals,
@@ -89,6 +90,9 @@ pub struct Summary {
   pub metrics: Vec<MetricDefinition>,
   /// Intervals describing stream availability.
   pub coverage: Vec<Coverage>,
+  /// Per-thread loss counts, absent in early version-one summaries.
+  #[serde(default)]
+  pub gaps: Vec<Gap>,
   /// Measurements aggregated by scope definition.
   pub scopes: Vec<ScopeTotals>,
 }
@@ -127,7 +131,7 @@ impl Summary {
   }
 
   /// Check dictionary uniqueness and all references before aggregation.
-  fn validate(&self) -> Result<(), SummaryError> {
+  pub(crate) fn validate(&self) -> Result<(), SummaryError> {
     let mut definitions = HashMap::new();
     let mut names = HashSet::new();
     for metric in &self.metrics {
@@ -155,6 +159,15 @@ impl Summary {
         return Err(SummaryError::Invalid(format!(
           "invalid coverage range for {:?}",
           range.stream
+        )));
+      }
+    }
+    for gap in &self.gaps {
+      if gap.count == 0 || gap.first > gap.last || gap.last.0 >= self.elapsed_ns
+      {
+        return Err(SummaryError::Invalid(format!(
+          "invalid loss count or timestamps for {:?}",
+          gap.thread
         )));
       }
     }

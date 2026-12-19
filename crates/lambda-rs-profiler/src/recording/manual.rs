@@ -1,0 +1,378 @@
+//! Process-wide manual capture with background finalization.
+
+use std::{
+  collections::BTreeMap,
+  error::Error,
+  fmt,
+  io,
+  path::PathBuf,
+  sync::{
+    atomic::{
+      AtomicBool,
+      AtomicU64,
+      Ordering,
+    },
+    Arc,
+    Mutex,
+    OnceLock,
+  },
+  time::{
+    Instant,
+    SystemTime,
+    UNIX_EPOCH,
+  },
+};
+
+use super::{
+  trace,
+  Event,
+  Observation,
+  Producer,
+  Recorder,
+  RecorderError,
+  Sink,
+};
+use crate::{
+  Gap,
+  MetricDefinition,
+  SessionId,
+  Summary,
+  SummaryError,
+  ThreadId,
+  SUMMARY_VERSION,
+};
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static LAST_SESSION: AtomicU64 = AtomicU64::new(0);
+
+/// Configuration for an explicit start-to-stop capture.
+#[derive(Clone, Debug)]
+pub struct ManualConfig {
+  /// Parent directory for local sessions.
+  pub directory: PathBuf,
+  /// Maximum simultaneous thread buffers.
+  pub threads: usize,
+  /// Fixed entries in each producer buffer.
+  pub capacity: usize,
+  /// Maximum detailed events retained until finalization.
+  pub max_events: usize,
+  /// Definitions registered before the first event.
+  pub metrics: Vec<MetricDefinition>,
+}
+
+impl Default for ManualConfig {
+  fn default() -> Self {
+    return Self {
+      directory: PathBuf::from(".cache/lambda/profiles"),
+      threads: 16,
+      capacity: 1024,
+      max_events: 65_536,
+      metrics: Vec::new(),
+    };
+  }
+}
+
+/// A setup, registration, recording or persistence failure.
+#[derive(Debug)]
+pub enum SessionError {
+  /// A session is already accepting events.
+  Busy,
+  /// The supplied configuration exceeds a recording limit.
+  Invalid(&'static str),
+  /// Registration, worker startup or draining failed.
+  Recorder(RecorderError),
+  /// A measurement cannot be represented in the summary.
+  Summary(SummaryError),
+  /// Creating or publishing a session file failed.
+  Storage {
+    /// Directory or file that failed.
+    path: PathBuf,
+    /// Underlying filesystem error.
+    cause: io::Error,
+  },
+}
+
+impl fmt::Display for SessionError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    return match self {
+      Self::Busy => formatter
+        .write_str("a recording is active, reuse its handle or stop it first"),
+      Self::Invalid(reason) => formatter.write_str(reason),
+      Self::Recorder(error) => error.fmt(formatter),
+      Self::Summary(error) => error.fmt(formatter),
+      Self::Storage { path, cause } => write!(
+        formatter,
+        "cannot save recording at {}: {cause}",
+        path.display()
+      ),
+    };
+  }
+}
+
+impl Error for SessionError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    return match self {
+      Self::Storage { cause, .. } => Some(cause),
+      Self::Recorder(error) => Some(error),
+      Self::Summary(error) => Some(error),
+      _ => None,
+    };
+  }
+}
+
+/// Release admission on setup failure, explicit stop or early drop.
+struct Reservation;
+
+impl Drop for Reservation {
+  fn drop(&mut self) {
+    ACTIVE.store(false, Ordering::Release);
+  }
+}
+
+type Names = Arc<Mutex<BTreeMap<ThreadId, String>>>;
+type Outcome = Result<PathBuf, SessionError>;
+
+/// Exclusive active recording. Each start creates entirely new buffers.
+pub struct ManualSession {
+  recorder: Recorder,
+  result: Arc<OnceLock<Outcome>>,
+  stopped: Arc<OnceLock<u64>>,
+  names: Names,
+  origin: Instant,
+  session: SessionId,
+  // Drop the recorder before releasing admission on an implicit stop.
+  _reservation: Reservation,
+}
+
+impl ManualSession {
+  /// Start the process's single active manual recording.
+  ///
+  /// # Arguments
+  /// - `config` - Buffer limits, output location and metric dictionary.
+  ///
+  /// # Returns
+  /// The active recording with its own monotonic clock.
+  ///
+  /// # Errors
+  /// Reports competing starts, invalid configuration and setup failures.
+  pub fn start(config: ManualConfig) -> Result<Self, SessionError> {
+    ACTIVE
+      .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+      .map_err(|_| SessionError::Busy)?;
+    let reservation = Reservation;
+    if config.max_events == 0 || config.metrics.len() > 65_536 {
+      return Err(SessionError::Invalid(
+        "specify a positive event limit and at most 65536 metrics",
+      ));
+    }
+    let session = next_session()?;
+    let summary = Summary {
+      version: SUMMARY_VERSION,
+      session,
+      elapsed_ns: 0,
+      metrics: config.metrics,
+      coverage: Vec::new(),
+      gaps: Vec::new(),
+      scopes: Vec::new(),
+    };
+    summary.validate().map_err(SessionError::Summary)?;
+    let mut events = Vec::new();
+    events.try_reserve_exact(config.max_events).map_err(|_| {
+      return SessionError::Invalid("reduce the manual capture event limit");
+    })?;
+    let result = Arc::new(OnceLock::new());
+    let stopped = Arc::new(OnceLock::new());
+    let names = Names::default();
+    let origin = Instant::now();
+    let sink = Capture {
+      directory: config.directory,
+      names: names.clone(),
+      summary,
+      events,
+      limit: config.max_events,
+      result: result.clone(),
+      stopped: stopped.clone(),
+      origin,
+    };
+    let recorder = Recorder::with_sink(config.threads, config.capacity, sink)
+      .map_err(SessionError::Recorder)?;
+    return Ok(Self {
+      recorder,
+      result,
+      names,
+      origin,
+      session,
+      stopped,
+      _reservation: reservation,
+    });
+  }
+
+  /// Identify the current recording across asynchronous callbacks.
+  ///
+  /// # Returns
+  /// The session identifier also used for the local directory.
+  pub fn id(&self) -> SessionId {
+    return self.session;
+  }
+
+  /// Read the recording's monotonic origin.
+  ///
+  /// # Returns
+  /// A copy of the instant used for elapsed timestamps.
+  pub fn origin(&self) -> Instant {
+    return self.origin;
+  }
+
+  /// Register the current thread before it enters measured work.
+  ///
+  /// # Arguments
+  /// - `name` - A nonempty display name up to 256 bytes long.
+  ///
+  /// # Returns
+  /// The thread's exclusive producer.
+  ///
+  /// # Errors
+  /// Reports exhausted registration, invalid names and consumer failures.
+  pub fn register(&self, name: &str) -> Result<Producer, SessionError> {
+    if name.trim().is_empty() || name.len() > 256 {
+      return Err(SessionError::Invalid(
+        "supply a nonempty thread name of at most 256 bytes",
+      ));
+    }
+    let mut names = self.names.lock().map_err(|_| {
+      return SessionError::Invalid("thread registry unavailable");
+    })?;
+    if names.len() >= 4096 {
+      return Err(SessionError::Invalid(
+        "session has reached its limit of 4096 thread names",
+      ));
+    }
+    let producer = self.recorder.register().map_err(SessionError::Recorder)?;
+    names.insert(producer.thread(), name.to_owned());
+    return Ok(producer);
+  }
+
+  /// Close admission immediately and request background finalization.
+  ///
+  /// # Returns
+  /// A completion handle. The next recording may start before it finishes.
+  pub fn stop(self) -> Completion {
+    let _ = self.stopped.set(self.origin.elapsed().as_nanos() as u64);
+    self.recorder.shared.stopping.store(true, Ordering::SeqCst);
+    return Completion {
+      recorder: self.recorder,
+      result: self.result,
+    };
+  }
+}
+
+/// Completion of one recording, independent of any subsequent session.
+pub struct Completion {
+  recorder: Recorder,
+  result: Arc<OnceLock<Outcome>>,
+}
+
+impl Completion {
+  /// Poll without waiting for the consumer.
+  ///
+  /// # Returns
+  /// True once finalization has ended, including failures.
+  pub fn is_finished(&self) -> bool {
+    return self.recorder.worker.as_ref().is_none_or(|worker| {
+      return worker.is_finished();
+    });
+  }
+
+  /// Wait outside latency-sensitive callbacks for all files to be published.
+  ///
+  /// # Returns
+  /// The completed session directory.
+  ///
+  /// # Errors
+  /// Reports invalid data, worker failure or the path and storage error.
+  pub fn wait(self) -> Result<PathBuf, SessionError> {
+    self.recorder.finish().map_err(SessionError::Recorder)?;
+    return Arc::into_inner(self.result)
+      .and_then(OnceLock::into_inner)
+      .ok_or(SessionError::Recorder(RecorderError::ConsumerFailed))?;
+  }
+}
+
+/// Use wall time only to name the recording. A clock adjustment cannot
+/// reuse a previous identity in this process. Publication rejects collisions.
+fn next_session() -> Result<SessionId, SessionError> {
+  let now = SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .unwrap_or_default()
+    .as_nanos() as u64;
+  let previous = LAST_SESSION.load(Ordering::Relaxed);
+  let next = previous
+    .checked_add(1)
+    .ok_or(SessionError::Invalid("session identifiers exhausted"))?
+    .max(now);
+  // Only the owner of the process-wide reservation reaches this point.
+  LAST_SESSION.store(next, Ordering::Relaxed);
+  return Ok(SessionId(next));
+}
+
+/// The background thread owns all uncompressed event detail. After reaching
+/// the limit it records only loss information bounded by thread and stream.
+struct Capture {
+  directory: PathBuf,
+  names: Names,
+  summary: Summary,
+  events: Vec<(ThreadId, Event)>,
+  limit: usize,
+  result: Arc<OnceLock<Outcome>>,
+  stopped: Arc<OnceLock<u64>>,
+  origin: Instant,
+}
+
+impl Sink for Capture {
+  fn observe(&mut self, observation: Observation) {
+    let gap = match observation {
+      Observation::Event(thread, event) if self.events.len() < self.limit => {
+        self.events.push((thread, event));
+        return;
+      }
+      Observation::Event(thread, event) => Gap {
+        thread,
+        stream: event.stream,
+        first: event.time,
+        last: event.time,
+        count: 1,
+      },
+      Observation::Gap(gap) => gap,
+    };
+    if let Some(previous) = self.summary.gaps.iter_mut().find(|previous| {
+      return previous.thread == gap.thread && previous.stream == gap.stream;
+    }) {
+      previous.first = previous.first.min(gap.first);
+      previous.last = previous.last.max(gap.last);
+      previous.count = previous.count.saturating_add(gap.count);
+    } else {
+      self.summary.gaps.push(gap);
+    }
+  }
+
+  fn finish(mut self) {
+    self.summary.elapsed_ns = self
+      .stopped
+      .get()
+      .copied()
+      .unwrap_or_else(|| self.origin.elapsed().as_nanos() as u64);
+    let result = self
+      .names
+      .lock()
+      .map_err(|_| SessionError::Invalid("thread registry unavailable"))
+      .and_then(|names| {
+        return trace::save(
+          &self.directory,
+          self.summary,
+          &names,
+          &mut self.events,
+        );
+      });
+    let _ = self.result.set(result);
+  }
+}

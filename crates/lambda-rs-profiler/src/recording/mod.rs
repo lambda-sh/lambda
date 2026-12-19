@@ -2,6 +2,8 @@
 //! each producer outside measured work. Only the consumer invokes the sink.
 
 mod buffer;
+mod manual;
+mod trace;
 
 use std::{
   cell::Cell,
@@ -30,7 +32,14 @@ use buffer::{
   Loss,
   Ring,
 };
+pub use manual::{
+  Completion,
+  ManualConfig,
+  ManualSession,
+  SessionError,
+};
 
+pub use crate::Gap;
 use crate::{
   FrameId,
   MetricId,
@@ -73,21 +82,6 @@ pub struct Event {
   pub time: Timestamp,
   /// Probe-specific value.
   pub payload: Payload,
-}
-
-/// Rejections from one producer and stream since the last loss report.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Gap {
-  /// Producer that ran out of capacity.
-  pub thread: ThreadId,
-  /// Affected coverage domain.
-  pub stream: Stream,
-  /// Timestamp of the first rejected event.
-  pub first: Timestamp,
-  /// Timestamp of the last rejected event, inclusive.
-  pub last: Timestamp,
-  /// Number of rejected events in this report.
-  pub count: u64,
 }
 
 /// The consumer receives events in producer order. Loss reports travel
@@ -247,6 +241,23 @@ impl Drop for Producer {
   }
 }
 
+/// Allow a background sink to finalize once the final drain is complete.
+trait Sink: Send + 'static {
+  fn observe(&mut self, observation: Observation);
+
+  fn finish(self)
+  where
+    Self: Sized,
+  {
+  }
+}
+
+impl<Callback: FnMut(Observation) + Send + 'static> Sink for Callback {
+  fn observe(&mut self, observation: Observation) {
+    self(observation);
+  }
+}
+
 /// Fixed-capacity per-thread buffers and their single background consumer.
 /// Drop requests asynchronous shutdown. Use `finish` outside callbacks to
 /// wait for all accepted events and trailing losses.
@@ -272,6 +283,15 @@ impl Recorder {
     threads: usize,
     capacity: usize,
     sink: impl FnMut(Observation) + Send + 'static,
+  ) -> Result<Self, RecorderError> {
+    return Self::with_sink(threads, capacity, sink);
+  }
+
+  /// Use a sink with optional finalization on the consumer thread.
+  fn with_sink(
+    threads: usize,
+    capacity: usize,
+    sink: impl Sink,
   ) -> Result<Self, RecorderError> {
     if threads == 0 || capacity == 0 || threads > u32::MAX as usize {
       return Err(RecorderError::Capacity);
@@ -384,11 +404,7 @@ impl Drop for Recorder {
 
 /// Limit each pass to one ring per producer so a busy thread cannot starve
 /// its peers. Polling avoids waking a sleeping thread from an audio callback.
-fn consume(
-  shared: &Shared,
-  cursors: &mut [usize],
-  mut sink: impl FnMut(Observation),
-) {
+fn consume(shared: &Shared, cursors: &mut [usize], mut sink: impl Sink) {
   loop {
     let stopping = shared.stopping.load(Ordering::SeqCst);
     let mut pending = false;
@@ -406,12 +422,12 @@ fn consume(
           break;
         };
         progress = true;
-        sink(Observation::Event(thread, event));
+        sink.observe(Observation::Event(thread, event));
       }
       for stream in STREAMS {
         if let Some(gap) = slot.losses[stream as usize].take(thread, stream) {
           progress = true;
-          sink(Observation::Gap(gap));
+          sink.observe(Observation::Gap(gap));
         }
       }
       if state == RETIRED {
@@ -420,6 +436,7 @@ fn consume(
       }
     }
     if stopping && !pending {
+      sink.finish();
       return;
     }
     if !progress {

@@ -146,3 +146,18 @@ pub struct Coverage {
   /// Reason the range is complete or incomplete.
   pub status: CoverageStatus,
 }
+
+/// Rejections from one producer and stream since the last loss report.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Gap {
+  /// Producer that ran out of capacity.
+  pub thread: ThreadId,
+  /// Affected coverage domain.
+  pub stream: Stream,
+  /// Timestamp of the first rejected event.
+  pub first: Timestamp,
+  /// Timestamp of the last rejected event, inclusive.
+  pub last: Timestamp,
+  /// Number of rejected events in this report.
+  pub count: u64,
+}

@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-19T21:06:39Z"
-version: "0.1.21"
+last_updated: "2026-12-19T21:11:47Z"
+version: "0.1.22"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "011162375218f5191bf477dcb9a5ef010e08b574"
+repo_commit: "96f6fcd116cb660bd09c4377cbd8d73987812d28"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -247,6 +247,13 @@ buffer and per-stream loss counters for each configured thread slot.
 The consumer runs on one background thread. A full buffer rejects events
 and reports the count and timestamps without delaying the producer.
 
+Manual capture also reserves space for retained events. At the event limit,
+the recorder counts further losses by thread and stream. When recording
+stops, the consumer sorts and aggregates the events, encodes JavaScript
+Object Notation (JSON), and writes the files. Wait for completion outside
+callbacks before opening
+`summary.json` or the Chrome Trace file `trace.json`.
+
 | Feature      | Purpose                                            | Expected runtime cost                        |
 | ------------ | -------------------------------------------------- | -------------------------------------------- |
 | `record`     | Collect events from registered threads.            | Fixed buffers, atomics, and a worker thread. |
@@ -258,6 +265,7 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.22 (2026-12-19) — Document manual capture limits and background output costs.
 - 0.1.21 (2026-12-19) — Describe thread buffer costs and the recording features
   enabled by the current shared crate.
 - 0.1.20 (2026-12-19) — Group profiling features by crate and clarify

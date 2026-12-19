@@ -1,0 +1,247 @@
+//! Convert bounded manual captures into a summary and Chrome Trace events.
+
+use std::{
+  collections::BTreeMap,
+  fs::{
+    self,
+    File,
+  },
+  io::{
+    self,
+    BufWriter,
+    Write,
+  },
+  path::{
+    Path,
+    PathBuf,
+  },
+};
+
+use serde_json::{
+  json,
+  Value,
+};
+
+use super::{
+  Event,
+  Payload,
+  SessionError,
+  STREAMS,
+};
+use crate::{
+  summarize_scopes,
+  Coverage,
+  CoverageStatus,
+  MetricKind,
+  ScopeSpan,
+  Summary,
+  ThreadId,
+  Timestamp,
+};
+
+/// Finalize in the background and publish the summary last. A new directory
+/// prevents an existing session from being overwritten on a name collision.
+pub(super) fn save(
+  root: &Path,
+  mut summary: Summary,
+  names: &BTreeMap<ThreadId, String>,
+  events: &mut [(ThreadId, Event)],
+) -> Result<PathBuf, SessionError> {
+  let mut metrics = BTreeMap::new();
+  for metric in &summary.metrics {
+    metrics
+      .insert(metric.id, (metric.key.as_str(), metric.kind, metric.stream));
+  }
+  let mut scopes = Vec::new();
+  for &(thread, event) in events.iter() {
+    let Some(&(_, kind, stream)) = metrics.get(&event.metric) else {
+      return Err(SessionError::Invalid("unregistered capture metric"));
+    };
+    if stream != event.stream {
+      return Err(SessionError::Invalid("metric stream mismatch"));
+    }
+    match (event.payload, kind) {
+      (Payload::Marker, MetricKind::Marker) => {}
+      (Payload::Counter(value), MetricKind::Counter) if value.is_finite() => {}
+      (
+        Payload::Scope {
+          id,
+          parent,
+          start,
+          child_count,
+        },
+        MetricKind::Scope,
+      ) => {
+        scopes.push(ScopeSpan {
+          thread,
+          frame: event.frame,
+          metric: event.metric,
+          id,
+          parent,
+          start_ns: start,
+          end_ns: event.time,
+          child_count,
+        });
+      }
+      _ => {
+        return Err(SessionError::Invalid(
+          "incompatible metric payload or nonfinite counter",
+        ))
+      }
+    }
+    summary.elapsed_ns = summary.elapsed_ns.max(after(event.time)?);
+  }
+  summary.scopes = summarize_scopes(&scopes).map_err(SessionError::Summary)?;
+  for gap in &summary.gaps {
+    summary.elapsed_ns = summary.elapsed_ns.max(after(gap.last)?);
+  }
+  summary.coverage = coverage(&summary);
+  summary.validate().map_err(SessionError::Summary)?;
+
+  // Scope guards report at exit. Sort on entry, with longer parents first
+  // on ties, so viewers see nesting even if all events share a thread.
+  events.sort_by_key(|(_, event)| {
+    let (time, depth_order) = match event.payload {
+      Payload::Scope { start, id, .. } => (start, id.0),
+      _ => (event.time, u64::MAX),
+    };
+    return (time, depth_order);
+  });
+  let directory = root.join(summary.session.0.to_string());
+  fs::create_dir_all(root).map_err(|cause| SessionError::Storage {
+    path: root.to_owned(),
+    cause,
+  })?;
+  fs::create_dir(&directory).map_err(|cause| SessionError::Storage {
+    path: directory.clone(),
+    cause,
+  })?;
+  publish(&directory.join("trace.json"), |writer| {
+    writer.write_all(b"{\"traceEvents\":[")?;
+    let mut first = true;
+    let mut emit = |entry: Value| -> io::Result<()> {
+      if !first {
+        writer.write_all(b",")?;
+      }
+      first = false;
+      serde_json::to_writer(&mut *writer, &entry)?;
+      return Ok(());
+    };
+    for (thread, name) in names {
+      emit(json!({
+        "ph": "M", "name": "thread_name", "pid": 1, "tid": thread,
+        "args": { "name": name }
+      }))?;
+    }
+    for &(thread, event) in events.iter() {
+      // The validation pass checked every dictionary reference.
+      emit(trace_event(thread, event, metrics[&event.metric].0))?;
+    }
+    writer.write_all(b"],\"lambda\":")?;
+    serde_json::to_writer(
+      &mut *writer,
+      &json!({
+        "version": 1, "session": summary.session,
+        "time_unit": "ns", "gaps": summary.gaps, "coverage": summary.coverage,
+      }),
+    )?;
+    return writer.write_all(b"}\n");
+  })?;
+  publish(&directory.join("summary.json"), |writer| {
+    serde_json::to_writer(&mut *writer, &summary)?;
+    return writer.write_all(b"\n");
+  })?;
+  return Ok(directory);
+}
+
+/// Convert inclusive event timestamps to half-open coverage boundaries.
+fn after(time: Timestamp) -> Result<u64, SessionError> {
+  return time.0.checked_add(1).ok_or(SessionError::Invalid(
+    "event timestamp exceeds the session clock",
+  ));
+}
+
+/// Split coverage at gaps and merge overlapping losses on different threads.
+fn coverage(summary: &Summary) -> Vec<Coverage> {
+  let mut result = Vec::new();
+  for stream in STREAMS {
+    if !summary.metrics.iter().any(|metric| metric.stream == stream) {
+      continue;
+    }
+    let mut ranges: Vec<_> = summary
+      .gaps
+      .iter()
+      .filter(|gap| gap.stream == stream)
+      .map(|gap| (gap.first.0, gap.last.0 + 1))
+      .collect();
+    ranges.sort_unstable();
+    let mut cursor = 0;
+    let mut append = |start, end, status| {
+      if start < end {
+        result.push(Coverage {
+          stream,
+          start_ns: Timestamp(start),
+          end_ns: Timestamp(end),
+          status,
+        });
+      }
+    };
+    for (start, end) in ranges {
+      append(cursor, start, CoverageStatus::Complete);
+      append(cursor.max(start), end, CoverageStatus::Lost);
+      cursor = cursor.max(end);
+    }
+    append(cursor, summary.elapsed_ns, CoverageStatus::Complete);
+  }
+  return result;
+}
+
+/// Keep Lambda fields outside counter arguments. Chrome interprets every
+/// numeric argument of a counter as an additional series.
+fn trace_event(thread: ThreadId, event: Event, name: &str) -> Value {
+  let mut entry = json!({
+    "pid": 1, "tid": thread, "name": name, "cat": event.stream,
+    "lambda": { "frame": event.frame, "metric": event.metric },
+    "ts": event.time.0 as f64 / 1000.0,
+  });
+  match event.payload {
+    Payload::Marker => {
+      entry["ph"] = json!("I");
+      entry["s"] = json!("t");
+    }
+    Payload::Counter(value) => {
+      entry["ph"] = json!("C");
+      entry["args"] = json!({ "value": value });
+    }
+    Payload::Scope {
+      start, id, parent, ..
+    } => {
+      entry["ph"] = json!("X");
+      entry["ts"] = json!(start.0 as f64 / 1000.0);
+      entry["dur"] = json!((event.time.0 - start.0) as f64 / 1000.0);
+      entry["lambda"]["scope"] = json!(id);
+      entry["lambda"]["parent"] = json!(parent);
+    }
+  }
+  return entry;
+}
+
+/// Flush a complete sibling file before making it visible under its final
+/// name. An interrupted write leaves only a temporary file.
+fn publish(
+  path: &Path,
+  write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+) -> Result<(), SessionError> {
+  let temporary = path.with_extension("json.partial");
+  let failure = |cause| SessionError::Storage {
+    path: path.to_owned(),
+    cause,
+  };
+  let file = File::create_new(&temporary).map_err(failure)?;
+  let mut writer = BufWriter::new(file);
+  write(&mut writer).map_err(failure)?;
+  writer.flush().map_err(failure)?;
+  drop(writer);
+  fs::rename(temporary, path).map_err(failure)?;
+  return Ok(());
+}

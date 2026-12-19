@@ -12,10 +12,10 @@ use std::{
 
 use super::{
   Event,
-  Gap,
   RecorderError,
 };
 use crate::{
+  Gap,
   Stream,
   ThreadId,
   Timestamp,

@@ -129,3 +129,26 @@ fn malformed_spans_are_rejected() {
   physics.end_ns = Timestamp(0);
   assert!(summarize_scopes(&[physics, parent]).is_err());
 }
+
+/// Gap counts must describe a nonempty loss within the session bounds.
+/// Summaries written before gap counts were added still load normally.
+#[test]
+fn loss_reports_respect_session_bounds() {
+  let original = Summary::read(FIXTURE.as_bytes()).unwrap();
+  assert!(original.gaps.is_empty());
+  for (first, last, count) in [(1, 0, 1), (0, 12_000_000, 1), (0, 0, 0)] {
+    let mut summary = original.clone();
+    summary.gaps.push(lambda_profiler::Gap {
+      thread: ThreadId(1),
+      stream: Stream::Physics,
+      first: Timestamp(first),
+      last: Timestamp(last),
+      count,
+    });
+    let bytes = serde_json::to_vec(&summary).unwrap();
+    assert!(matches!(
+      Summary::read(bytes.as_slice()),
+      Err(SummaryError::Invalid(_))
+    ));
+  }
+}
