@@ -32,6 +32,7 @@ pub struct InputState {
   bindings: HashMap<InputBinding, BindingState>,
   action_indices: HashMap<String, usize>,
   actions: Vec<ActionState>,
+  axes: HashMap<String, [Vec<InputBinding>; 2]>,
 }
 
 impl InputState {
@@ -58,9 +59,10 @@ impl InputState {
       }
     }
     for axis in map.axes {
-      for binding in axis.positive.into_iter().chain(axis.negative) {
+      for &binding in axis.positive.iter().chain(&axis.negative) {
         state.bindings.entry(binding).or_default();
       }
+      state.axes.insert(axis.name, [axis.positive, axis.negative]);
     }
     return state;
   }
@@ -159,6 +161,30 @@ impl InputState {
   /// Unknown actions return false.
   pub fn is_action_just_released(&self, name: &str) -> bool {
     return self.action(name).is_some_and(|action| action.just_released);
+  }
+
+  /// Reads the signed value of a digital axis.
+  ///
+  /// # Arguments
+  /// - `name`: Case-sensitive axis name.
+  ///
+  /// # Returns
+  /// Each active side contributes once. Opposing sides cancel, and an
+  /// unknown or inactive axis returns zero.
+  pub fn get_axis(&self, name: &str) -> f32 {
+    let Some([positive, negative]) = self.axes.get(name) else {
+      return 0.0;
+    };
+    let held = |binding: &InputBinding| {
+      return self.bindings.get(binding).is_some_and(|state| state.held);
+    };
+    let positive_active = positive.iter().any(held);
+    let negative_active = negative.iter().any(held);
+    return match (positive_active, negative_active) {
+      (true, false) => 1.0,
+      (false, true) => -1.0,
+      _ => 0.0,
+    };
   }
 
   /// Clears both transition flags while preserving held inputs.

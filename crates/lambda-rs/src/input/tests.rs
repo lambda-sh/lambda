@@ -269,3 +269,46 @@ fn input_edges_survive_reactivation_until_frame_end_or_reset() {
   state.reset();
   assert_selection(&state, false, false, false);
 }
+
+/// Each side contributes at most once and opposing directions cancel.
+#[test]
+fn input_axis_value_follows_the_current_held_set() {
+  let right = InputBinding::Key(VirtualKey::KeyD);
+  let alternate = InputBinding::Key(VirtualKey::ArrowRight);
+  let left = InputBinding::Key(VirtualKey::KeyA);
+  let mut map = InputMap::new();
+  map
+    .add_axis("horizontal", &[right, alternate], &[left])
+    .unwrap();
+  map.add_action("right", &[right]).unwrap();
+  let mut state = InputState::new(map);
+  for (binding, pressed, expected) in [
+    (right, true, 1.0),
+    (alternate, true, 1.0),
+    (left, true, 0.0),
+    (right, false, 0.0),
+    (alternate, false, -1.0),
+    (left, false, 0.0),
+  ] {
+    state.process_event(&transition(binding, pressed));
+    assert_eq!(state.get_axis("horizontal"), expected);
+    assert_eq!(state.get_axis("unknown"), 0.0);
+    if binding == right {
+      assert_eq!(state.is_action_held("right"), pressed);
+    }
+    state.end_frame();
+    assert_eq!(state.get_axis("horizontal"), expected);
+  }
+}
+
+/// Axis-only bindings share the same reset lifecycle as actions.
+#[test]
+fn input_axis_value_resets_one_sided_mouse_bindings() {
+  let mut map = InputMap::new();
+  map.add_axis("zoom", &[], &[LEFT_BUTTON]).unwrap();
+  let mut state = InputState::new(map);
+  state.process_event(&transition(LEFT_BUTTON, true));
+  assert_eq!(state.get_axis("zoom"), -1.0);
+  state.reset();
+  assert_eq!(state.get_axis("zoom"), 0.0);
+}
