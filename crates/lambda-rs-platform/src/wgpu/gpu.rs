@@ -68,6 +68,26 @@ pub struct GpuLimits {
   pub min_uniform_buffer_offset_alignment: u32,
 }
 
+/// Pass-boundary timing capability of a configured device.
+///
+/// Compiling `profile-gpu-timestamps` makes negotiation available. The
+/// builder still requires an explicit request before device creation.
+#[cfg(feature = "profile-gpu-timestamps")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PassTimestampSupport {
+  /// The caller did not request pass timing.
+  Disabled,
+  /// The selected adapter cannot supply pass timestamps.
+  Unsupported,
+  /// The queue did not provide a finite, positive conversion factor.
+  InvalidPeriod,
+  /// The device can time render pass boundaries.
+  Available {
+    /// Multiply a difference in device ticks by this value to get nanoseconds.
+    nanoseconds_per_tick: f32,
+  },
+}
+
 #[derive(Debug, Clone)]
 /// Builder for a `Gpu` (adapter, device, queue) with feature validation.
 pub struct GpuBuilder {
@@ -75,6 +95,8 @@ pub struct GpuBuilder {
   power_preference: PowerPreference,
   force_fallback_adapter: bool,
   required_features: Features,
+  #[cfg(feature = "profile-gpu-timestamps")]
+  pass_timestamps: bool,
   memory_hints: MemoryHints,
 }
 
@@ -86,6 +108,8 @@ impl GpuBuilder {
       power_preference: PowerPreference::HighPerformance,
       force_fallback_adapter: false,
       required_features: Features(wgpu::Features::IMMEDIATES),
+      #[cfg(feature = "profile-gpu-timestamps")]
+      pass_timestamps: false,
       memory_hints: MemoryHints::Performance,
     }
   }
@@ -114,6 +138,62 @@ impl GpuBuilder {
     self
   }
 
+  /// Request optional pass timestamps when the adapter supports them.
+  ///
+  /// # Arguments
+  /// - `enabled` - Whether to negotiate pass timing. Defaults to false.
+  ///
+  /// # Returns
+  /// The configured builder. Inspect [`Gpu::pass_timestamps`] after creation.
+  #[cfg(feature = "profile-gpu-timestamps")]
+  pub fn with_pass_timestamps(mut self, enabled: bool) -> Self {
+    self.pass_timestamps = enabled;
+    return self;
+  }
+
+  /// Validate rendering requirements before adding optional device features.
+  fn device_features(
+    &self,
+    available: wgpu::Features,
+  ) -> Result<wgpu::Features, GpuBuildError> {
+    let required = self.required_features.to_wgpu();
+    if !available.contains(required) {
+      return Err(GpuBuildError::MissingFeatures {
+        requested: self.required_features,
+        available: Features(available),
+      });
+    }
+    #[cfg(feature = "profile-gpu-timestamps")]
+    if self.pass_timestamps
+      && available.contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+      return Ok(required | wgpu::Features::TIMESTAMP_QUERY);
+    }
+    return Ok(required);
+  }
+
+  /// Read the queue period once and only for a negotiated timestamp feature.
+  #[cfg(feature = "profile-gpu-timestamps")]
+  fn timestamp_support(
+    &self,
+    selected: wgpu::Features,
+    read_period: impl FnOnce() -> f32,
+  ) -> PassTimestampSupport {
+    if !self.pass_timestamps {
+      return PassTimestampSupport::Disabled;
+    }
+    if !selected.contains(wgpu::Features::TIMESTAMP_QUERY) {
+      return PassTimestampSupport::Unsupported;
+    }
+    let nanoseconds_per_tick = read_period();
+    if !nanoseconds_per_tick.is_finite() || nanoseconds_per_tick <= 0.0 {
+      return PassTimestampSupport::InvalidPeriod;
+    }
+    return PassTimestampSupport::Available {
+      nanoseconds_per_tick,
+    };
+  }
+
   /// Provide memory allocation hints for the device.
   pub fn with_memory_hints(mut self, hints: MemoryHints) -> Self {
     self.memory_hints = hints;
@@ -122,8 +202,17 @@ impl GpuBuilder {
 
   /// Request an adapter and device/queue pair and return a `Gpu` wrapper.
   ///
-  /// Returns an error if no adapter is available, required features are
-  /// missing, or device creation fails.
+  /// # Arguments
+  /// - `instance` - Graphics instance that selects the adapter.
+  /// - `surface` - Optional presentation surface the adapter must support.
+  ///
+  /// # Returns
+  /// A device and queue with the required rendering features and any
+  /// supported optional features requested by this builder.
+  ///
+  /// # Errors
+  /// Reports a missing adapter, missing required features, or device
+  /// creation failure. Unavailable optional timestamps allow rendering.
   pub fn build<'surface>(
     self,
     instance: &Instance,
@@ -137,17 +226,9 @@ impl GpuBuilder {
       })
       .map_err(|_| GpuBuildError::AdapterUnavailable)?;
 
-    let adapter_features = adapter.features();
-    if !adapter_features.contains(self.required_features.to_wgpu()) {
-      return Err(GpuBuildError::MissingFeatures {
-        requested: self.required_features,
-        available: Features(adapter_features),
-      });
-    }
-
     let descriptor = wgpu::DeviceDescriptor {
       label: self.label.as_deref(),
-      required_features: self.required_features.to_wgpu(),
+      required_features: self.device_features(adapter.features())?,
       required_limits: adapter.limits(),
       experimental_features: wgpu::ExperimentalFeatures::default(),
       memory_hints: self.memory_hints.to_wgpu(),
@@ -157,6 +238,13 @@ impl GpuBuilder {
     let (device, queue) = block_on(adapter.request_device(&descriptor))?;
 
     return Ok(Gpu {
+      #[cfg(feature = "profile-gpu-timestamps")]
+      pass_timestamps: self.timestamp_support(
+        descriptor.required_features,
+        || {
+          return queue.get_timestamp_period();
+        },
+      ),
       adapter,
       device,
       queue,
@@ -195,6 +283,8 @@ impl From<wgpu::RequestDeviceError> for GpuBuildError {
 /// plus an immutable copy of the limits used to create the device.
 #[derive(Debug)]
 pub struct Gpu {
+  #[cfg(feature = "profile-gpu-timestamps")]
+  pass_timestamps: PassTimestampSupport,
   adapter: wgpu::Adapter,
   device: wgpu::Device,
   queue: wgpu::Queue,
@@ -202,6 +292,16 @@ pub struct Gpu {
 }
 
 impl Gpu {
+  /// Return the pass timing capability determined at device creation.
+  ///
+  /// # Returns
+  /// The timestamp period in nanoseconds per tick or the reason pass
+  /// timing is unavailable. Reading this value performs no device work.
+  #[cfg(feature = "profile-gpu-timestamps")]
+  pub fn pass_timestamps(&self) -> PassTimestampSupport {
+    return self.pass_timestamps;
+  }
+
   /// Whether the provided texture format supports the sample count for render attachments.
   pub fn supports_sample_count_for_format(
     &self,
@@ -299,6 +399,9 @@ impl Gpu {
     }
   }
 }
+
+#[cfg(all(test, feature = "profile-gpu-timestamps"))]
+mod timestamp_tests;
 
 #[cfg(test)]
 mod tests {

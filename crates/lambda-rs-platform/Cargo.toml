@@ -57,6 +57,11 @@ wgpu-with-metal = ["wgpu", "wgpu/metal"]
 wgpu-with-dx12 = ["wgpu", "wgpu/dx12"]
 wgpu-with-gl = ["wgpu", "wgpu/webgl"]
 
+# -------------------------------- PROFILING ----------------------------------
+
+profile-gpu-timestamps = ["wgpu"]
+profile-probes = ["profile-gpu-timestamps"]
+
 # ---------------------------------- AUDIO ------------------------------------
 
 # Umbrella features (disabled by default)

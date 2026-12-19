@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-19T21:54:30Z"
-version: "0.1.24"
+last_updated: "2026-12-19T21:57:35Z"
+version: "0.1.25"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "abc2a4a884d69c06b007aadab8491e05d8bb0115"
+repo_commit: "0c71588f42521e336d7a4a72f0ffcaeb394de5a8"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -291,16 +291,26 @@ Physics
 
 ### Profiling probes
 
-`lambda-rs` selects these internal probes for the requested measurements.
-Each probe checks platform support before collecting data.
+The internal `profile-gpu-timestamps` feature enables `wgpu` and lets the
+engine request pass timestamps with `GpuBuilder::with_pass_timestamps(true)`.
+The `profile-probes` bundle currently includes only this feature. Both
+default to **off in debug and release**. The remaining platform probes
+join the bundle when implemented.
+
+The builder checks required rendering features first. If the adapter lacks
+timestamp support, rendering continues and `Gpu::pass_timestamps()` returns
+`Unsupported`. A supported request reports nanoseconds per device tick or
+`InvalidPeriod` for an unusable clock. Without a request, the result is
+`Disabled` and the builder skips the clock lookup. Negotiation allocates
+no query buffers and records no events.
 
 | Feature                       | Purpose                                               | Expected runtime cost                     |
 | ----------------------------- | ----------------------------------------------------- | ----------------------------------------- |
-| `profile-gpu-timestamps`      | Optional pass timestamp support with `wgpu`.          | Query storage, encoding, and readback.    |
+| `profile-gpu-timestamps`      | Negotiate optional pass timestamps with `wgpu`.       | Device setup and one period lookup.       |
 | `profile-gpu-draw-timestamps` | Extend `profile-gpu-timestamps` with in-pass queries. | Extra queries per draw.                   |
 | `profile-process-memory`      | Process memory measurement.                           | Platform calls at the sample interval.    |
 | `profile-stack-capture`       | Bounded platform stack walker.                        | Work proportional to sampled stack depth. |
-| `profile-probes`              | Compose all four platform probes.                     | Selected constituent costs only.          |
+| `profile-probes`              | Compose available platform probes.                    | Selected constituent costs only.          |
 
 ## lambda-rs-profiler
 
@@ -329,6 +339,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.25 (2026-12-19) — Document optional pass timestamp negotiation,
+  capability reports, and the initial platform probe bundle.
 - 0.1.24 (2026-12-19) — Describe idle probe checks, session clocks, runtime
   component timings, fixed-length demo captures, and measured scope costs.
 - 0.1.23 (2026-12-19) — Describe manual application probes, counter aggregation,
