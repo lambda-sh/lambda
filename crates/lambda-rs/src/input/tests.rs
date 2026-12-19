@@ -312,3 +312,27 @@ fn input_axis_value_resets_one_sided_mouse_bindings() {
   state.reset();
   assert_eq!(state.get_axis("zoom"), 0.0);
 }
+
+/// Both axis sides contribute, including bindings absent from actions.
+#[test]
+fn input_required_mask_includes_each_distinct_category() {
+  use crate::events::EventMask;
+
+  assert_eq!(InputState::default().required_event_mask(), EventMask::NONE);
+  for (binding, expected) in [
+    (SPACE, EventMask::KEYBOARD),
+    (LEFT_BUTTON, EventMask::MOUSE),
+  ] {
+    let mut map = InputMap::new();
+    map.add_action("select", &[binding]).unwrap();
+    assert_eq!(InputState::new(map).required_event_mask(), expected);
+  }
+  let mixed = EventMask::KEYBOARD | EventMask::MOUSE;
+  assert_eq!(selection_state().required_event_mask(), mixed);
+  let mut map = InputMap::new();
+  map.add_axis("move", &[SPACE], &[LEFT_BUTTON]).unwrap();
+  let mut state = InputState::new(map);
+  assert_eq!(state.required_event_mask(), mixed);
+  state.reset();
+  assert_eq!(state.required_event_mask(), mixed);
+}

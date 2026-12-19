@@ -6,6 +6,7 @@ use super::{
   InputMap,
 };
 use crate::events::{
+  EventMask,
   Events,
   Key,
   Mouse,
@@ -29,6 +30,7 @@ struct ActionState {
 /// Tracks the digital controls of one component or standalone event stream.
 #[derive(Debug, Default)]
 pub struct InputState {
+  required_mask: EventMask,
   bindings: HashMap<InputBinding, BindingState>,
   action_indices: HashMap<String, usize>,
   actions: Vec<ActionState>,
@@ -64,7 +66,22 @@ impl InputState {
       }
       state.axes.insert(axis.name, [axis.positive, axis.negative]);
     }
+    for binding in state.bindings.keys() {
+      state.required_mask |= match binding {
+        InputBinding::Key(_) => EventMask::KEYBOARD,
+        InputBinding::MouseButton(_) => EventMask::MOUSE,
+      };
+    }
     return state;
+  }
+
+  /// Returns the event categories required by the configured controls.
+  ///
+  /// # Returns
+  /// The union of all action and axis categories, or `EventMask::NONE`
+  /// for an empty map. Combine this with any additional raw subscriptions.
+  pub fn required_event_mask(&self) -> EventMask {
+    return self.required_mask;
   }
 
   /// Applies a key or mouse button transition in delivery order.
