@@ -349,3 +349,97 @@ fn input_frame_clears_edges_after_render_for_every_policy() {
     }
   }
 }
+
+/// A focus change resets the entire stack, including keyboard-only listeners.
+/// Raw events continue while suspended. Even after refocus, a repeat cannot
+/// bring back a key whose release happened outside the window.
+#[test]
+fn input_focus_resets_all_maps_and_waits_for_a_fresh_press() {
+  let first = InputComponent {
+    mask: EventMask::KEYBOARD | EventMask::MOUSE,
+    action: "select",
+    input: mixed_input(),
+    ..Default::default()
+  };
+  let observations = first.observations.clone();
+  let mut components: Vec<Box<dyn Component<ComponentResult, String>>> =
+    vec![Box::new(first), Box::new(keyboard_component("select"))];
+  let listeners = build_event_listener_index(&components);
+  let mut focus = InputFocus::default();
+  let send =
+    |components: &mut [Box<dyn Component<ComponentResult, String>>],
+     focus: &InputFocus,
+     change,
+     repeat| {
+      let key = WinitPhysicalKey::Code(VirtualKey::Space);
+      let event = translate_key(key, change, false, repeat).unwrap();
+      dispatch_event(&focus.filter(event), &listeners, components, |error| {
+        panic!("{error}");
+      });
+    };
+  let check =
+    |components: &mut [Box<dyn Component<ComponentResult, String>>],
+     held,
+     released| {
+      for component in components.iter_mut() {
+        let state = component.input_state().unwrap();
+        assert_eq!(state.is_action_held("select"), held);
+        assert_eq!(state.is_action_just_pressed("select"), held);
+        assert_eq!(state.is_action_just_released("select"), released);
+      }
+      let state = components[0].input_state().unwrap();
+      assert_eq!(state.get_axis("horizontal"), if held { 1.0 } else { 0.0 });
+    };
+
+  send(&mut components, &focus, ElementState::Pressed, false);
+  send(&mut components, &focus, ElementState::Released, false);
+  send(&mut components, &focus, ElementState::Pressed, false);
+  check(&mut components, true, true);
+  focus.set_focused(false, &mut components);
+  check(&mut components, false, false);
+  observations.borrow_mut().clear();
+  send(&mut components, &focus, ElementState::Pressed, false);
+  assert_eq!(*observations.borrow(), [("select", false)]);
+  check(&mut components, false, false);
+  focus.set_focused(true, &mut components);
+  check(&mut components, false, false);
+  send(&mut components, &focus, ElementState::Pressed, true);
+  check(&mut components, false, false);
+  send(&mut components, &focus, ElementState::Pressed, false);
+  check(&mut components, true, false);
+}
+
+/// A drag continues across a cursor exit but stops on window focus loss.
+#[test]
+fn input_focus_keeps_drags_on_exit_and_blocks_unfocused_clicks() {
+  let mut component = InputComponent {
+    input: mixed_input(),
+    mask: EventMask::KEYBOARD | EventMask::MOUSE,
+    ..Default::default()
+  };
+  let mut focus = InputFocus::default();
+  let press = || {
+    CursorPosition::default().button(ElementState::Pressed, MouseButton::Left)
+  };
+  let send = |component: &mut dyn Component<ComponentResult, String>,
+              focus: &InputFocus,
+              event| {
+    let event = focus.filter(
+      Events::Mouse {
+        event,
+        issued_at: Instant::now(),
+      }
+      .into(),
+    );
+    dispatch_event_to_component(&event, EventMask::MOUSE, component).unwrap();
+  };
+  send(&mut component, &focus, press());
+  send(&mut component, &focus, Mouse::LeftWindow { device_id: 0 });
+  assert_eq!(component.input.get_axis("horizontal"), -1.0);
+  let mut components: Vec<Box<dyn Component<ComponentResult, String>>> =
+    vec![Box::new(component)];
+  focus.set_focused(false, &mut components);
+  send(components[0].as_mut(), &focus, press());
+  let state = components[0].input_state().unwrap();
+  assert_eq!(state.get_axis("horizontal"), 0.0);
+}

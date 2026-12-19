@@ -232,6 +232,39 @@ impl CursorPosition {
   }
 }
 
+/// Mapping starts active. Losing window focus can hide the physical release
+/// of a held key or button, so all participating components reset together.
+#[cfg(feature = "input-mapping")]
+#[derive(Default)]
+struct InputFocus {
+  suspended: bool,
+}
+
+#[cfg(feature = "input-mapping")]
+impl InputFocus {
+  /// Focus changes apply to every map, regardless of window subscriptions.
+  fn set_focused(
+    &mut self,
+    focused: bool,
+    components: &mut [Box<dyn Component<ComponentResult, String>>],
+  ) {
+    self.suspended = !focused;
+    if self.suspended {
+      for component in components {
+        if let Some(state) = component.input_state() {
+          state.reset();
+        }
+      }
+    }
+  }
+
+  /// Preserve raw delivery and any repeat filter set during translation.
+  fn filter(&self, mut event: TranslatedEvent) -> TranslatedEvent {
+    event.raw_only |= self.suspended;
+    return event;
+  }
+}
+
 /// Keeps platform delivery rules private while preserving the raw event.
 struct TranslatedEvent {
   event: Events,
@@ -535,6 +568,8 @@ impl Runtime<(), String> for ApplicationRuntime {
       issued_at: Instant::now(),
     });
 
+    #[cfg(feature = "input-mapping")]
+    let mut input_focus = InputFocus::default();
     let mut current_frame = Instant::now();
     let mut cursor = CursorPosition::default();
     let mut runtime_result: Box<Result<(), String>> = Box::new(Ok(()));
@@ -578,8 +613,11 @@ impl Runtime<(), String> for ApplicationRuntime {
             WinitWindowEvent::DroppedFile(_) => None,
             WinitWindowEvent::HoveredFile(_) => None,
             WinitWindowEvent::HoveredFileCancelled => None,
-            // Character input is delivered via IME; ignore here for now
-            WinitWindowEvent::Focused(_) => None,
+            #[cfg(feature = "input-mapping")]
+            WinitWindowEvent::Focused(focused) => {
+              input_focus.set_focused(focused, &mut component_stack);
+              None
+            }
             WinitWindowEvent::KeyboardInput {
               event: key_event,
               is_synthetic,
@@ -737,6 +775,8 @@ impl Runtime<(), String> for ApplicationRuntime {
         };
 
         if let Some(event) = mapped_event {
+          #[cfg(feature = "input-mapping")]
+          let event = input_focus.filter(event);
           logging::trace!("Sending event: {:?} to all components", event.event);
 
           dispatch_event(
