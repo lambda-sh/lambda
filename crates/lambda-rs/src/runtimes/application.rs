@@ -150,6 +150,39 @@ pub struct ApplicationRuntime {
 
 impl ApplicationRuntime {}
 
+/// Checks the subscriptions used by the fixed listener index before opening
+/// a window. A missing category would silently drop all matching bindings.
+#[cfg(feature = "input-mapping")]
+fn validate_input_masks(
+  components: &mut [Box<dyn Component<ComponentResult, String>>],
+) -> Result<(), String> {
+  for (index, component) in components.iter_mut().enumerate() {
+    let declared = component.event_mask();
+    let Some(state) = component.input_state() else {
+      continue;
+    };
+    let required = state.required_event_mask();
+    if declared.contains(required) {
+      continue;
+    }
+    let mut missing = Vec::new();
+    for (category, name) in [
+      (EventMask::KEYBOARD, "EventMask::KEYBOARD"),
+      (EventMask::MOUSE, "EventMask::MOUSE"),
+    ] {
+      if required.contains(category) && !declared.contains(category) {
+        missing.push(name);
+      }
+    }
+    return Err(format!(
+      "Component {index} is missing {}. Include the required categories in \
+       event_mask() or return self.input.required_event_mask().",
+      missing.join(" | ")
+    ));
+  }
+  return Ok(());
+}
+
 /// Last physical cursor position reported for the runtime's window.
 #[derive(Default)]
 struct CursorPosition {
@@ -333,9 +366,11 @@ impl Runtime<(), String> for ApplicationRuntime {
       }
       EventLoopPolicy::WaitUntil { .. } => None,
     };
+    let mut component_stack = self.component_stack;
+    #[cfg(feature = "input-mapping")]
+    validate_input_masks(&mut component_stack)?;
     let mut event_loop = LoopBuilder::new().build();
     let window = self.window_builder.build(&mut event_loop);
-    let mut component_stack = self.component_stack;
     let listener_index = build_event_listener_index(&component_stack);
     let render_context = match self.render_context_builder.build(&window) {
       Ok(ctx) => ctx,
@@ -635,6 +670,9 @@ impl Runtime<(), String> for ApplicationRuntime {
   }
 }
 
+#[cfg(all(test, feature = "input-mapping"))]
+mod input_tests;
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -727,7 +765,7 @@ mod tests {
   }
 
   #[derive(Default)]
-  struct RecordingComponent {
+  pub(super) struct RecordingComponent {
     mask: EventMask,
     window_event_count: u32,
     keyboard_event_count: u32,
