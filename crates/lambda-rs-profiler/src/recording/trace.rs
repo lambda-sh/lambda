@@ -69,6 +69,7 @@ pub(super) fn save(
           parent,
           start,
           child_count,
+          ..
         },
         MetricKind::Scope,
       ) => {
@@ -214,13 +215,24 @@ fn trace_event(thread: ThreadId, event: Event, name: &str) -> Value {
       entry["args"] = json!({ "value": value });
     }
     Payload::Scope {
-      start, id, parent, ..
+      start,
+      id,
+      parent,
+      component,
+      ..
     } => {
       entry["ph"] = json!("X");
       entry["ts"] = json!(start.0 as f64 / 1000.0);
       entry["dur"] = json!((event.time.0 - start.0) as f64 / 1000.0);
       entry["lambda"]["scope"] = json!(id);
       entry["lambda"]["parent"] = json!(parent);
+      if let Some(frame) = event.frame {
+        entry["args"] = json!({ "frame": frame });
+      }
+      if let Some(instance) = component {
+        entry["lambda"]["component"] = json!(instance);
+        entry["args"]["component"] = json!(instance);
+      }
     }
   }
   return entry;

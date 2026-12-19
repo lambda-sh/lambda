@@ -23,6 +23,8 @@
 
 #[cfg(feature = "profiling-core")]
 mod active;
+#[cfg(feature = "profiling-runtime")]
+pub(crate) use active::RuntimeFrame;
 mod probes;
 
 use std::{
@@ -167,11 +169,12 @@ impl ProfilerBuilder {
   }
 }
 
-/// A reusable, inactive configuration. Clones share no active recording.
+/// A reusable configuration. Attach a clone to the runtime and retain
+/// the original handle for manual recording control.
 #[derive(Clone)]
 pub struct Profiler {
   #[cfg(feature = "profiling-core")]
-  config: ManualConfig,
+  config: std::sync::Arc<ManualConfig>,
 }
 
 impl Profiler {
@@ -187,9 +190,12 @@ impl Profiler {
     return Err(ProfilerError::Unavailable);
     #[cfg(feature = "profiling-core")]
     {
-      let session =
-        ManualSession::start(self.config.clone()).map_err(translate)?;
-      active::attach(&session)?;
+      let session = ManualSession::start_with_clock(
+        (*self.config).clone(),
+        lambda_platform::time::nanosecond_clock(),
+      )
+      .map_err(translate)?;
+      active::attach(&session, self)?;
       return Ok(Recording {
         session: Some(session),
         local: PhantomData,

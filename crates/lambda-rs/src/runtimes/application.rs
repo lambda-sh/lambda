@@ -2,9 +2,12 @@
 //! provides a window and a render context which can be used to render
 //! both 2D and 3D graphics to the screen.
 
-use std::time::{
-  Duration,
-  Instant,
+use std::{
+  num::NonZeroU64,
+  time::{
+    Duration,
+    Instant,
+  },
 };
 
 use lambda_platform::winit::{
@@ -53,6 +56,9 @@ pub enum ComponentResult {
 /// configured `RenderContext`, and a stack of components that receive events
 /// and render access.
 pub struct ApplicationRuntimeBuilder {
+  frame_limit: Option<NonZeroU64>,
+  #[cfg(feature = "profiling-runtime")]
+  profiler: Option<crate::profiling::Profiler>,
   app_name: String,
   render_context_builder: RenderContextBuilder,
   window_builder: WindowBuilder,
@@ -64,6 +70,9 @@ impl ApplicationRuntimeBuilder {
   /// Create a new builder seeded with sensible defaults.
   pub fn new(app_name: &str) -> Self {
     return Self {
+      frame_limit: None,
+      #[cfg(feature = "profiling-runtime")]
+      profiler: None,
       app_name: app_name.to_string(),
       render_context_builder: RenderContextBuilder::new(app_name),
       window_builder: WindowBuilder::new(),
@@ -111,6 +120,44 @@ impl ApplicationRuntimeBuilder {
     return self;
   }
 
+  /// Request normal shutdown after a fixed number of update cycles.
+  ///
+  /// Each cycle counts once, even if a component fails or submits no draws.
+  /// The default is unlimited. A window close can still end the run early.
+  ///
+  /// # Arguments
+  /// - `frames` - Maximum number of update cycles for this run.
+  ///
+  /// # Returns
+  /// The builder with the requested limit and unchanged event loop policy.
+  pub fn with_frame_limit(mut self, frames: NonZeroU64) -> Self {
+    self.frame_limit = Some(frames);
+    return self;
+  }
+
+  /// Attach a profiler before the runtime creates rendering resources.
+  ///
+  /// Enable `profiling-runtime` for automatic component measurements.
+  /// Attachment alone does not start a manual session.
+  ///
+  /// # Arguments
+  /// - `profiler` - A clone of the handle controlling the recording.
+  ///
+  /// # Returns
+  /// The configured builder. Without runtime probes the builder is unchanged.
+  pub fn with_profiler(self, profiler: crate::profiling::Profiler) -> Self {
+    #[cfg(feature = "profiling-runtime")]
+    return Self {
+      profiler: Some(profiler),
+      ..self
+    };
+    #[cfg(not(feature = "profiling-runtime"))]
+    {
+      let _ = profiler;
+      return self;
+    }
+  }
+
   /// Attach a component to the current runnable.
   pub fn with_component<
     T: Default + Component<ComponentResult, String> + 'static,
@@ -129,6 +176,9 @@ impl ApplicationRuntimeBuilder {
   /// Kernel to receive events & render access.
   pub fn build(self) -> ApplicationRuntime {
     ApplicationRuntime {
+      frame_limit: self.frame_limit,
+      #[cfg(feature = "profiling-runtime")]
+      profiler: self.profiler,
       name: self.app_name,
       render_context_builder: self.render_context_builder,
       window_builder: self.window_builder,
@@ -141,6 +191,9 @@ impl ApplicationRuntimeBuilder {
 /// A windowed and event-driven runtime that can be used to render a
 /// scene on the primary GPU across Windows, MacOS, and Linux.
 pub struct ApplicationRuntime {
+  frame_limit: Option<NonZeroU64>,
+  #[cfg(feature = "profiling-runtime")]
+  profiler: Option<crate::profiling::Profiler>,
   name: String,
   render_context_builder: RenderContextBuilder,
   window_builder: WindowBuilder,
@@ -148,7 +201,14 @@ pub struct ApplicationRuntime {
   component_stack: Vec<Box<dyn Component<ComponentResult, String>>>,
 }
 
-impl ApplicationRuntime {}
+/// Count one completed cycle and signal shutdown exactly at the limit.
+fn finish_frame(remaining: &mut Option<NonZeroU64>) -> bool {
+  let Some(count) = *remaining else {
+    return false;
+  };
+  *remaining = NonZeroU64::new(count.get() - 1);
+  return remaining.is_none();
+}
 
 fn format_component_handler_failure(error: &String) -> String {
   return format!(
@@ -268,6 +328,9 @@ impl Runtime<(), String> for ApplicationRuntime {
   /// of all components, the windowing the render context, and anything
   /// else relevant to the runtime.
   fn run(self) -> Result<(), String> {
+    let mut remaining_frames = self.frame_limit;
+    #[cfg(feature = "profiling-runtime")]
+    let profiler = self.profiler;
     let name = self.name;
     let event_loop_policy = self.event_loop_policy;
     let frame_warn_threshold: Option<Duration> = match event_loop_policy {
@@ -310,16 +373,16 @@ impl Runtime<(), String> for ApplicationRuntime {
     event_loop.run_forever_with_policy(
       event_loop_policy,
       move |event, target| {
+        let shutdown = || {
+          target.exit();
+          return Some(Events::Runtime {
+            event: RuntimeEvent::Shutdown,
+            issued_at: Instant::now(),
+          });
+        };
         let mapped_event: Option<Events> = match event {
           WinitEvent::WindowEvent { event, .. } => match event {
-            WinitWindowEvent::CloseRequested => {
-              // Issue a Shutdown event to deallocate resources and clean up.
-              target.exit();
-              Some(Events::Runtime {
-                event: RuntimeEvent::Shutdown,
-                issued_at: Instant::now(),
-              })
-            }
+            WinitWindowEvent::CloseRequested => shutdown(),
             WinitWindowEvent::Resized(dims) => {
               active_render_context
                 .as_mut()
@@ -450,16 +513,29 @@ impl Runtime<(), String> for ApplicationRuntime {
             WinitWindowEvent::ThemeChanged(_) => None,
             _ => None,
           },
+          WinitEvent::AboutToWait if target.exiting() => None,
           WinitEvent::AboutToWait => {
             let last_frame = current_frame;
             current_frame = Instant::now();
             let duration = &current_frame.duration_since(last_frame);
+            #[cfg(feature = "profiling-runtime")]
+            let frame =
+              crate::profiling::RuntimeFrame::begin(profiler.as_ref());
 
             let active_render_context = active_render_context
               .as_mut()
               .expect("Couldn't get the active render context. ");
-            for component in &mut component_stack {
-              let update_result = component.on_update(duration);
+            let components = component_stack.iter_mut();
+            #[cfg(feature = "profiling-runtime")]
+            let components = components.enumerate();
+            for component in components {
+              #[cfg(feature = "profiling-runtime")]
+              let (index, component) = component;
+              let update_result = {
+                #[cfg(feature = "profiling-runtime")]
+                let _update = frame.phase(index, "runtime.component.update");
+                component.on_update(duration)
+              };
               if let Err(error) = update_result {
                 logging::error!("{}", error);
                 publisher.publish_event(Events::Runtime {
@@ -468,7 +544,11 @@ impl Runtime<(), String> for ApplicationRuntime {
                 });
                 continue;
               }
-              let commands = component.on_render(active_render_context);
+              let commands = {
+                #[cfg(feature = "profiling-runtime")]
+                let _render = frame.phase(index, "runtime.component.render");
+                component.on_render(active_render_context)
+              };
               active_render_context.render(commands);
             }
 
@@ -487,7 +567,11 @@ impl Runtime<(), String> for ApplicationRuntime {
               }
             }
 
-            None
+            if finish_frame(&mut remaining_frames) {
+              shutdown()
+            } else {
+              None
+            }
           }
           // Redraw requests are handled implicitly when AboutToWait fires; ignore explicit requests
           WinitEvent::NewEvents(_) => None,
@@ -630,6 +714,17 @@ mod tests {
     },
     render::RenderContext,
   };
+
+  /// The default never requests shutdown, and a limit fires only once.
+  #[test]
+  fn shutdown_after_the_last_update_cycle() {
+    let mut unlimited = None;
+    assert!(!finish_frame(&mut unlimited));
+    let mut remaining = NonZeroU64::new(2);
+    assert!(!finish_frame(&mut remaining));
+    assert!(finish_frame(&mut remaining));
+    assert!(!finish_frame(&mut remaining));
+  }
 
   #[derive(Default)]
   struct RecordingComponent {

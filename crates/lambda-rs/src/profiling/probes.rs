@@ -13,16 +13,26 @@ use super::active;
 #[must_use]
 pub struct ScopeGuard {
   #[cfg(feature = "profiling-core")]
-  token: Option<active::Token>,
+  pub(super) token: Option<active::Token>,
   local: PhantomData<Rc<()>>,
 }
 
 impl ScopeGuard {
+  /// Share the same exit path for engine and application scopes.
+  #[cfg(feature = "profiling-core")]
+  pub(super) fn from_token(token: Option<active::Token>) -> Self {
+    return Self {
+      token,
+      local: PhantomData,
+    };
+  }
+
   /// Construct a guard for a skipped measurement.
   ///
   /// # Returns
   /// An inert guard with no recording state.
   #[doc(hidden)]
+  #[inline]
   pub fn inactive() -> Self {
     return Self {
       #[cfg(feature = "profiling-core")]
@@ -37,8 +47,9 @@ impl ScopeGuard {
   /// True if the current thread accepts measurements.
   #[cfg(feature = "profiling-core")]
   #[doc(hidden)]
+  #[inline]
   pub fn enabled() -> bool {
-    return active::enabled();
+    return super::ManualSession::is_reserved() && active::enabled();
   }
 
   /// Enter a scope on the current thread.
@@ -50,11 +61,12 @@ impl ScopeGuard {
   /// A guard that closes this scope when dropped.
   #[cfg(feature = "profiling-core")]
   #[doc(hidden)]
+  #[inline]
   pub fn enter(label: &'static str) -> Self {
-    return Self {
-      token: active::enter(label),
-      local: PhantomData,
-    };
+    if !super::ManualSession::is_reserved() {
+      return Self::inactive();
+    }
+    return Self::from_token(active::enter(label));
   }
 
   /// Publish a probe without a duration.
@@ -74,6 +86,7 @@ impl ScopeGuard {
 
 #[cfg(feature = "profiling-core")]
 impl Drop for ScopeGuard {
+  #[inline]
   fn drop(&mut self) {
     if let Some(token) = self.token.take() {
       active::exit(token);
@@ -85,6 +98,11 @@ impl Drop for ScopeGuard {
 #[cfg(feature = "profiling-core")]
 #[macro_export]
 macro_rules! lambda_profile_scope {
+  // A literal needs no evaluation guard. Enter checks registration while
+  // opening the scope, avoiding a second thread-local lookup.
+  ($label:literal $(,)?) => {{
+    $crate::profiling::ScopeGuard::enter($label)
+  }};
   ($label:expr $(,)?) => {{
     if $crate::profiling::ScopeGuard::enabled() {
       $crate::profiling::ScopeGuard::enter($label)

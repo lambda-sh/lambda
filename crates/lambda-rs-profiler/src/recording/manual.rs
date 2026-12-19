@@ -133,19 +133,61 @@ impl Drop for Reservation {
 type Names = Arc<Mutex<BTreeMap<ThreadId, String>>>;
 type Outcome = Result<PathBuf, SessionError>;
 
+/// One elapsed-time source shared by producers and session finalization.
+#[derive(Clone, Copy)]
+pub struct SessionClock {
+  origin: Instant,
+  native: Option<(fn() -> u64, u64)>,
+}
+
+impl SessionClock {
+  /// Anchor the selected source once, before registering producers.
+  fn new(read_nanoseconds: Option<fn() -> u64>) -> Self {
+    return Self {
+      origin: Instant::now(),
+      native: read_nanoseconds.map(|read| (read, read())),
+    };
+  }
+
+  /// Read the elapsed nanoseconds on this session's monotonic clock.
+  ///
+  /// # Returns
+  /// An integer offset from the recording origin.
+  #[inline]
+  pub fn elapsed_ns(&self) -> u64 {
+    if let Some((read, origin)) = self.native {
+      return read().saturating_sub(origin);
+    }
+    return self.origin.elapsed().as_nanos() as u64;
+  }
+}
+
 /// Exclusive active recording. Each start creates entirely new buffers.
 pub struct ManualSession {
   recorder: Recorder,
   result: Arc<OnceLock<Outcome>>,
   stopped: Arc<OnceLock<u64>>,
   names: Names,
-  origin: Instant,
+  clock: SessionClock,
   session: SessionId,
   // Drop the recorder before releasing admission on an implicit stop.
   _reservation: Reservation,
 }
 
 impl ManualSession {
+  /// Check whether a session holds the process-wide recording reservation.
+  ///
+  /// This check only lets idle probes skip thread-local access. A reservation
+  /// includes setup time and never grants permission to write. Producers
+  /// still need their own registration and the normal admission checks.
+  ///
+  /// # Returns
+  /// True while a session is starting or recording.
+  #[inline]
+  pub fn is_reserved() -> bool {
+    return ACTIVE.load(Ordering::Relaxed);
+  }
+
   /// Start the process's single active manual recording.
   ///
   /// # Arguments
@@ -157,6 +199,25 @@ impl ManualSession {
   /// # Errors
   /// Reports competing starts, invalid configuration and setup failures.
   pub fn start(config: ManualConfig) -> Result<Self, SessionError> {
+    return Self::start_with_clock(config, None);
+  }
+
+  /// Start a recording with a platform time source when available.
+  ///
+  /// # Arguments
+  /// - `config` - Limits, output location and metric dictionary.
+  /// - `read_nanoseconds` - Nonblocking monotonic nanosecond reader shared
+  ///   by all threads. Pass `None` to measure elapsed time with `Instant`.
+  ///
+  /// # Returns
+  /// An active session whose producers and consumer use the same clock.
+  ///
+  /// # Errors
+  /// Reports competing starts, invalid configuration and setup failures.
+  pub fn start_with_clock(
+    config: ManualConfig,
+    read_nanoseconds: Option<fn() -> u64>,
+  ) -> Result<Self, SessionError> {
     ACTIVE
       .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
       .map_err(|_| SessionError::Busy)?;
@@ -185,7 +246,7 @@ impl ManualSession {
     let result = Arc::new(OnceLock::new());
     let stopped = Arc::new(OnceLock::new());
     let names = Names::default();
-    let origin = Instant::now();
+    let clock = SessionClock::new(read_nanoseconds);
     let sink = Capture {
       dictionary: Dictionary::new(&summary.metrics),
       directory: config.directory,
@@ -195,7 +256,7 @@ impl ManualSession {
       limit: config.max_events,
       result: result.clone(),
       stopped: stopped.clone(),
-      origin,
+      clock,
     };
     let recorder = Recorder::with_sink(config.threads, config.capacity, sink)
       .map_err(SessionError::Recorder)?;
@@ -203,7 +264,7 @@ impl ManualSession {
       recorder,
       result,
       names,
-      origin,
+      clock,
       session,
       stopped,
       _reservation: reservation,
@@ -218,12 +279,21 @@ impl ManualSession {
     return self.session;
   }
 
-  /// Read the recording's monotonic origin.
+  /// Read the portable clock origin captured at session start.
   ///
   /// # Returns
-  /// A copy of the instant used for elapsed timestamps.
+  /// A reference instant for sessions started with [`Self::start`].
+  /// Use [`Self::clock`] for timestamps when a platform clock is selected.
   pub fn origin(&self) -> Instant {
-    return self.origin;
+    return self.clock.origin;
+  }
+
+  /// Obtain a producer clock anchored to the start of this recording.
+  ///
+  /// # Returns
+  /// A copy of the same clock used to finalize the summary.
+  pub fn clock(&self) -> SessionClock {
+    return self.clock;
   }
 
   /// Register the current thread before it enters measured work.
@@ -260,7 +330,7 @@ impl ManualSession {
   /// # Returns
   /// A completion handle. The next recording may start before it finishes.
   pub fn stop(self) -> Completion {
-    let _ = self.stopped.set(self.origin.elapsed().as_nanos() as u64);
+    let _ = self.stopped.set(self.clock.elapsed_ns());
     self.recorder.shared.stopping.store(true, Ordering::SeqCst);
     return Completion {
       recorder: self.recorder,
@@ -329,7 +399,7 @@ struct Capture {
   limit: usize,
   result: Arc<OnceLock<Outcome>>,
   stopped: Arc<OnceLock<u64>>,
-  origin: Instant,
+  clock: SessionClock,
 }
 
 impl Capture {
@@ -387,7 +457,7 @@ impl Sink for Capture {
       .stopped
       .get()
       .copied()
-      .unwrap_or_else(|| self.origin.elapsed().as_nanos() as u64);
+      .unwrap_or_else(|| self.clock.elapsed_ns());
     let result = self
       .names
       .lock()

@@ -11,6 +11,10 @@ use args::{
   ArgumentParser,
   ArgumentType,
 };
+use lambda::profiling::{
+  self,
+  ProfilerBuilder,
+};
 use serde_json::{
   json,
   Value,
@@ -43,6 +47,10 @@ fn initial_bodies() -> Vec<Body> {
 }
 
 /// Advance one fixed step, independent of the time the host took to run it.
+///
+/// Keep the simulation in its own function so adding a probe to the caller
+/// cannot change register allocation and branching inside the body loop.
+#[inline(never)]
 fn advance(bodies: &mut [Body]) {
   const CEILING: i32 = 65_535;
   for body in bodies.iter_mut() {
@@ -59,7 +67,7 @@ fn advance(bodies: &mut [Body]) {
 }
 
 /// Validate the requested configuration before allocating sample storage.
-fn measured_frames(arguments: &[String]) -> Result<usize, String> {
+fn configuration(arguments: &[String]) -> Result<(usize, String), String> {
   let parsed = ArgumentParser::new("profiler_overhead")
     .with_argument(Argument::new("--scene").is_required(true))
     .with_argument(Argument::new("--mode").is_required(true))
@@ -74,11 +82,20 @@ fn measured_frames(arguments: &[String]) -> Result<usize, String> {
   if parsed.get_string("--scene").as_deref() != Some("simulation") {
     return Err("expected --scene simulation".into());
   }
-  if parsed.get_string("--mode").as_deref() != Some("off") {
-    return Err("expected --mode off for the compiled-out baseline".into());
+  let mode = parsed.get_string("--mode").unwrap_or_default();
+  match (mode.as_str(), cfg!(feature = "profiling-core")) {
+    ("off", false) | ("inactive" | "recording", true) => {}
+    (_, false) => {
+      return Err("use --mode off or build with profiling-core".into())
+    }
+    (_, true) => {
+      return Err(
+        "use --mode inactive or --mode recording with profiling-core".into(),
+      )
+    }
   }
   match parsed.get_i64("--frames") {
-    Some(count @ 1..=MAXIMUM_FRAMES) => return Ok(count as usize),
+    Some(count @ 1..=MAXIMUM_FRAMES) => return Ok((count as usize, mode)),
     _ => return Err(format!("expected --frames in 1..={MAXIMUM_FRAMES}")),
   }
 }
@@ -95,20 +112,40 @@ fn measured_frames(arguments: &[String]) -> Result<usize, String> {
 ///
 /// # Errors
 /// Returns a diagnostic for invalid arguments or an invalid clock interval.
-pub(super) fn run(
+pub(super) fn measure(
   arguments: &[String],
   mut now: impl FnMut() -> Duration,
 ) -> Result<Value, String> {
-  let frames = measured_frames(arguments)?;
+  let (frames, mode) = configuration(arguments)?;
+  // Allocate identical simulation and sample storage before any
+  // mode-specific preparation can influence their placement.
   let mut bodies = initial_bodies();
   let mut intervals = Vec::with_capacity(frames);
+  let profiler = if mode == "off" {
+    None
+  } else {
+    Some(
+      ProfilerBuilder::new()
+        .build()
+        .map_err(|error| error.to_string())?,
+    )
+  };
   for _ in 0..WARMUP_FRAMES {
     advance(&mut bodies);
   }
 
+  let recording = match profiler.as_ref() {
+    Some(handle) if mode == "recording" => {
+      Some(handle.start().map_err(|error| error.to_string())?)
+    }
+    _ => None,
+  };
   let mut start = now();
   for _ in 0..frames {
-    advance(&mut bodies);
+    {
+      let _scope = profiling::scope!("benchmark.simulation");
+      advance(&mut bodies);
+    }
     let end = now();
     let interval = end.checked_sub(start).ok_or("clock moved backwards")?;
     let nanoseconds = u64::try_from(interval.as_nanos())
@@ -118,6 +155,23 @@ pub(super) fn run(
   }
 
   // No sorting, serialization, or checksum work inside the measured loop.
+  let capture = if let Some(recording) = recording {
+    let directory = recording
+      .stop()
+      .and_then(|completion| completion.wait())
+      .map_err(|error| error.to_string())?;
+    let summary = std::fs::File::open(directory.join("summary.json"))
+      .map_err(|error| error.to_string())?;
+    let saved: Value =
+      serde_json::from_reader(summary).map_err(|error| error.to_string())?;
+    Some(json!({
+      "directory": directory,
+      "scopes": saved["scopes"],
+      "gaps": saved["gaps"],
+    }))
+  } else {
+    None
+  };
   let mut ordered = intervals.clone();
   ordered.sort_unstable();
   let percentile = |rank: usize| ordered[(rank * frames).div_ceil(100) - 1];
@@ -135,7 +189,8 @@ pub(super) fn run(
 
   return Ok(json!({
     "scene": "simulation",
-    "mode": "off",
+    "mode": mode,
+    "capture": capture,
     "seed": SEED,
     "bodies": BODY_COUNT,
     "checksum": format!("{checksum:016x}"),

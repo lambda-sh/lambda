@@ -37,6 +37,7 @@ pub use manual::{
   Completion,
   ManualConfig,
   ManualSession,
+  SessionClock,
   SessionError,
 };
 
@@ -67,6 +68,8 @@ pub enum Payload {
     start: Timestamp,
     /// Number of children entered, including any lost completions.
     child_count: u32,
+    /// One-based component instance in the runtime stack, when applicable.
+    component: Option<usize>,
   },
 }
 
@@ -230,6 +233,7 @@ impl Producer {
   /// # Returns
   /// True when the buffer accepts the event.
   #[must_use]
+  #[inline]
   pub fn record_named(&mut self, event: Event<&'static str>) -> bool {
     return self.submit(
       Some(Observation::Named(self.thread, event)),
@@ -251,6 +255,7 @@ impl Producer {
   }
 
   /// Share the close handshake across accepted events and explicit losses.
+  #[inline]
   fn submit(
     &mut self,
     observation: Option<Observation>,

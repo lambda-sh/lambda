@@ -4,8 +4,8 @@
 use std::{
   cell::RefCell,
   collections::HashSet,
+  num::NonZeroU64,
   thread,
-  time::Instant,
 };
 
 use lambda_profiler::{
@@ -15,8 +15,10 @@ use lambda_profiler::{
     ManualSession,
     Payload,
     Producer,
+    SessionClock,
   },
   Aggregation,
+  FrameId,
   MetricDefinition,
   MetricId,
   MetricKind,
@@ -80,25 +82,36 @@ pub(super) fn build(
       },
     });
   }
-  return Ok(Profiler { config });
+  return Ok(Profiler {
+    config: config.into(),
+  });
 }
 
 /// Identity retained by the guard across early returns and session changes.
+/// Scope numbers start at one, leaving zero for an inactive guard without
+/// carrying an extra tag across every instrumented call.
 pub(super) struct Token {
   session: SessionId,
-  scope: ScopeId,
+  scope: NonZeroU64,
 }
 
 struct OpenScope {
   label: &'static str,
-  identity: ScopeId,
+  identity: NonZeroU64,
   start: Timestamp,
   children: u32,
+  stream: Stream,
+  component: Option<usize>,
 }
 
 struct State {
+  #[cfg(feature = "profiling-runtime")]
+  owner: Profiler,
+  #[cfg(feature = "profiling-runtime")]
+  next_frame: u64,
+  frame: Option<FrameId>,
   session: SessionId,
-  origin: Instant,
+  clock: SessionClock,
   producer: Producer,
   stack: Vec<OpenScope>,
   next: u64,
@@ -109,14 +122,22 @@ thread_local! {
 }
 
 /// Allocate the bounded stack during thread registration.
-pub(super) fn attach(session: &ManualSession) -> Result<(), ProfilerError> {
+pub(super) fn attach(
+  session: &ManualSession,
+  _profiler: &Profiler,
+) -> Result<(), ProfilerError> {
   let name = thread::current();
   let producer = session
     .register(name.name().unwrap_or("application"))
     .map_err(translate)?;
   CURRENT.replace(Some(State {
+    #[cfg(feature = "profiling-runtime")]
+    owner: _profiler.clone(),
+    #[cfg(feature = "profiling-runtime")]
+    next_frame: 1,
+    frame: None,
     session: session.id(),
-    origin: session.origin(),
+    clock: session.clock(),
     producer,
     stack: Vec::with_capacity(128),
     next: 1,
@@ -157,15 +178,21 @@ fn with_state<ResultValue>(
 
 impl State {
   fn now(&self) -> Timestamp {
-    return Timestamp(self.origin.elapsed().as_nanos() as u64);
+    return Timestamp(self.clock.elapsed_ns());
   }
 
   /// The recorder accounts for rejected writes in its loss report.
-  fn emit(&mut self, label: &'static str, time: Timestamp, payload: Payload) {
+  fn emit(
+    &mut self,
+    stream: Stream,
+    label: &'static str,
+    time: Timestamp,
+    payload: Payload,
+  ) {
     let _ = self.producer.record_named(Event {
       metric: label,
-      stream: Stream::Application,
-      frame: None,
+      stream,
+      frame: self.frame,
       time,
       payload,
     });
@@ -173,8 +200,8 @@ impl State {
 
   /// A manually dropped outer guard invalidates its unfinished children.
   fn abandon(&mut self, index: usize, time: Timestamp) {
-    for _ in self.stack.drain(index..) {
-      self.producer.report_loss(Stream::Application, time);
+    for scope in self.stack.drain(index..) {
+      self.producer.report_loss(scope.stream, time);
     }
   }
 }
@@ -183,65 +210,247 @@ impl State {
 pub(super) fn sample(label: &'static str, value: Option<f64>) {
   with_state(|state| {
     let payload = value.map_or(Payload::Marker, Payload::Counter);
-    state.emit(label, state.now(), payload);
+    state.emit(Stream::Application, label, state.now(), payload);
   });
 }
 
-/// Reserve one entry without growing the preallocated stack.
+/// Start an application measurement, inheriting its component if present.
 pub(super) fn enter(label: &'static str) -> Option<Token> {
   return with_state(|state| {
-    let start = state.now();
-    if let Some(parent) = state.stack.last_mut() {
+    let component = state.stack.last().and_then(|scope| scope.component);
+    return state.open(label, Stream::Application, component);
+  })
+  .flatten();
+}
+
+impl State {
+  /// Reserve one entry without growing the preallocated stack.
+  fn open(
+    &mut self,
+    label: &'static str,
+    stream: Stream,
+    component: Option<usize>,
+  ) -> Option<Token> {
+    let start = self.now();
+    if let Some(parent) = self.stack.last_mut() {
       parent.children = parent.children.saturating_add(1);
     }
-    if state.stack.len() == state.stack.capacity() {
-      state.producer.report_loss(Stream::Application, start);
+    if self.stack.len() == self.stack.capacity() {
+      self.producer.report_loss(stream, start);
       return None;
     }
-    let identity = ScopeId(state.next);
-    state.next += 1;
-    state.stack.push(OpenScope {
+    let Some(identity) = NonZeroU64::new(self.next) else {
+      self.producer.report_loss(stream, start);
+      return None;
+    };
+    // If the identifier space is exhausted, reject subsequent scopes
+    // instead of reusing identifiers referenced by live guards.
+    self.next = self.next.wrapping_add(1);
+    self.stack.push(OpenScope {
       label,
       identity,
       start,
+      stream,
+      component,
       children: 0,
     });
     return Some(Token {
-      session: state.session,
+      session: self.session,
       scope: identity,
     });
-  })
-  .flatten();
+  }
+
+  /// Finish the top scope or account for an out-of-order drop.
+  #[inline]
+  fn close(&mut self, token: Token) {
+    let time = self.now();
+    if self.stack.last().map(|scope| scope.identity) != Some(token.scope) {
+      if let Some(index) = self
+        .stack
+        .iter()
+        .position(|scope| scope.identity == token.scope)
+      {
+        self.abandon(index, time);
+      }
+      return;
+    }
+    if let Some(scope) = self.stack.pop() {
+      self.emit(
+        scope.stream,
+        scope.label,
+        time,
+        Payload::Scope {
+          id: ScopeId(scope.identity.get()),
+          parent: self
+            .stack
+            .last()
+            .map(|parent| ScopeId(parent.identity.get())),
+          start: scope.start,
+          child_count: scope.children,
+          component: scope.component,
+        },
+      );
+    }
+  }
 }
 
 /// Complete only a scope owned by this registration and session.
 pub(super) fn exit(token: Token) {
   with_state(|state| {
-    if state.session != token.session {
-      return;
-    }
-    let time = state.now();
-    if state.stack.last().map(|scope| scope.identity) != Some(token.scope) {
-      if let Some(index) = state
-        .stack
-        .iter()
-        .position(|scope| scope.identity == token.scope)
-      {
-        state.abandon(index, time);
-      }
-      return;
-    }
-    if let Some(scope) = state.stack.pop() {
-      state.emit(
-        scope.label,
-        time,
-        Payload::Scope {
-          id: scope.identity,
-          parent: state.stack.last().map(|parent| parent.identity),
-          start: scope.start,
-          child_count: scope.children,
-        },
-      );
+    if state.session == token.session {
+      state.close(token);
     }
   });
+}
+
+/// One logical update across the component stack. This scope measures
+/// active work only. Pacing uses the time between successive starts.
+#[cfg(feature = "profiling-runtime")]
+pub(crate) struct RuntimeFrame {
+  guard: super::ScopeGuard,
+}
+
+#[cfg(feature = "profiling-runtime")]
+impl RuntimeFrame {
+  /// Set the frame identity before entering any component. A separately
+  /// configured runtime must never contribute to another handle's capture.
+  pub(crate) fn begin(profiler: Option<&Profiler>) -> Self {
+    let token = profiler.and_then(|profiler| {
+      if !ManualSession::is_reserved() {
+        return None;
+      }
+      return with_state(|state| {
+        if !std::sync::Arc::ptr_eq(&profiler.config, &state.owner.config)
+          || state.frame.is_some()
+        {
+          return None;
+        }
+        let token = state.open("runtime.frame_work", Stream::Runtime, None)?;
+        state.frame = Some(FrameId(state.next_frame));
+        state.next_frame += 1;
+        return Some(token);
+      })
+      .flatten();
+    });
+    return Self {
+      guard: super::ScopeGuard::from_token(token),
+    };
+  }
+
+  /// Measure one callback with a stable one-based component instance.
+  pub(crate) fn phase(
+    &self,
+    index: usize,
+    name: &'static str,
+  ) -> super::ScopeGuard {
+    let token = self.guard.token.as_ref().and_then(|frame| {
+      return with_state(|state| {
+        if state.session != frame.session {
+          return None;
+        }
+        return state.open(name, Stream::Runtime, Some(index + 1));
+      })
+      .flatten();
+    });
+    return super::ScopeGuard::from_token(token);
+  }
+}
+
+#[cfg(feature = "profiling-runtime")]
+impl Drop for RuntimeFrame {
+  fn drop(&mut self) {
+    // Close the guard and clear its frame in one thread-local access.
+    if let Some(token) = self.guard.token.take() {
+      with_state(|state| {
+        if state.session == token.session {
+          state.close(token);
+          state.frame = None;
+        }
+      });
+    }
+  }
+}
+
+#[cfg(all(test, feature = "profiling-runtime"))]
+mod tests {
+  use std::fs;
+
+  use serde_json::Value;
+
+  use super::*;
+  use crate::profiling;
+
+  /// A guard fits the two identifiers it carries, including the idle case.
+  #[test]
+  fn guards_do_not_store_an_extra_activity_flag() {
+    let identities = std::mem::size_of::<(SessionId, ScopeId)>();
+    assert_eq!(std::mem::size_of::<profiling::ScopeGuard>(), identities);
+    assert_eq!(std::mem::size_of::<RuntimeFrame>(), identities);
+  }
+
+  /// A short-circuiting callback must close both its own and its caller's
+  /// guards, so that later frames cannot inherit their parent or identity.
+  fn failed_update(frame: &RuntimeFrame) -> Result<(), &'static str> {
+    let _update = frame.phase(0, "runtime.component.update");
+    let _child = profiling::scope!("test.child");
+    return Err("deliberate failure");
+  }
+
+  /// Check attachment identity, unwinding on early return and frame cleanup.
+  #[test]
+  fn only_attached_frames_label_application_work() {
+    let root = std::env::temp_dir()
+      .join(format!("lambda-frames-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let profiler = ProfilerBuilder::new()
+      .with_output_directory(&root)
+      .build()
+      .unwrap();
+    let other = ProfilerBuilder::new().build().unwrap();
+    let attached = profiler.clone();
+    let inactive = RuntimeFrame::begin(Some(&attached));
+    assert!(inactive.guard.token.is_none());
+    let previous = profiler.start().unwrap();
+    let stale = RuntimeFrame::begin(Some(&attached));
+    let completion = previous.stop().unwrap();
+    let recording = profiler.start().unwrap();
+    {
+      let unrelated = RuntimeFrame::begin(Some(&other));
+      let _ignored = unrelated.phase(0, "unrelated");
+    }
+    {
+      let frame = RuntimeFrame::begin(Some(&attached));
+      // A delayed drop must leave the new session's first frame intact.
+      drop(stale);
+      drop(inactive);
+      assert!(failed_update(&frame).is_err());
+    }
+    {
+      let frame = RuntimeFrame::begin(Some(&attached));
+      let _render = frame.phase(1, "runtime.component.render");
+      profiling::marker!("test.ready");
+    }
+    profiling::marker!("test.outside");
+    let directory = recording.stop().unwrap().wait().unwrap();
+    completion.wait().unwrap();
+    let trace: Value = serde_json::from_reader(
+      fs::File::open(directory.join("trace.json")).unwrap(),
+    )
+    .unwrap();
+    let events = trace["traceEvents"].as_array().unwrap();
+    let metadata = |name: &str| {
+      return &events.iter().find(|event| event["name"] == name).unwrap()
+        ["lambda"];
+    };
+    assert!(!events.iter().any(|event| event["name"] == "unrelated"));
+    let update = metadata("runtime.component.update");
+    assert_eq!(update["frame"], 1);
+    assert_eq!(update["component"], 1);
+    assert_eq!(metadata("test.child")["parent"], update["scope"]);
+    assert_eq!(metadata("runtime.component.render")["component"], 2);
+    assert_eq!(metadata("test.ready")["frame"], 2);
+    assert!(metadata("test.outside")["frame"].is_null());
+    assert!(trace["lambda"]["gaps"].as_array().unwrap().is_empty());
+    fs::remove_dir_all(root).unwrap();
+  }
 }

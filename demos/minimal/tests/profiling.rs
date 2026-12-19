@@ -56,6 +56,16 @@ fn downstream_probes_follow_the_engine_build() {
       assert_ne!(expected.as_deref(), Some("disabled"));
       std::fs::create_dir(&root).unwrap();
       let recording = profiler.start().unwrap();
+      // A recording elsewhere in the process cannot enable probes on a
+      // thread that has no producer. Exercise literal and computed labels.
+      std::thread::spawn(|| {
+        let unrelated = Cell::new(0);
+        let _scope = profiling::scope!("unregistered");
+        observe(&unrelated);
+        assert_eq!(unrelated.get(), 0);
+      })
+      .join()
+      .unwrap();
       observe(&evaluations);
       assert_eq!(evaluations.get(), 4);
       let completion = recording.stop().unwrap();
@@ -64,6 +74,7 @@ fn downstream_probes_follow_the_engine_build() {
       let directory = completion.wait().unwrap();
       let trace =
         std::fs::read_to_string(directory.join("trace.json")).unwrap();
+      assert!(!trace.contains("unregistered"));
       for label in ["downstream.update", "downstream.count", "downstream.done"]
       {
         assert!(trace.contains(label));

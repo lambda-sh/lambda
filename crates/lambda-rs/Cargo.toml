@@ -42,7 +42,8 @@ with-wgpu-gl=["with-wgpu", "lambda-rs-platform/wgpu-with-gl"]
 # -------------------------------- PROFILING ----------------------------------
 
 profiling-core = ["dep:lambda-rs-profiler", "lambda-rs-profiler/record"]
-profiling = ["profiling-core"]
+profiling-runtime = ["profiling-core"]
+profiling = ["profiling-core", "profiling-runtime"]
 profiling-all = ["profiling"]
 
 # ---------------------------------- AUDIO ------------------------------------

@@ -12,6 +12,7 @@
 pub mod obj;
 pub mod rand;
 pub mod shader;
+pub mod time;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
 pub mod winit;

@@ -9,6 +9,10 @@ use std::{
     File,
   },
   path::PathBuf,
+  sync::atomic::{
+    AtomicU64,
+    Ordering,
+  },
 };
 
 use lambda_profiler::{
@@ -86,6 +90,7 @@ fn observations() -> [Event; 5] {
         parent: Some(ScopeId(1)),
         start: Timestamp(1_000_000),
         child_count: 0,
+        component: None,
       },
       ..marker
     },
@@ -105,6 +110,7 @@ fn observations() -> [Event; 5] {
         parent: None,
         start: Timestamp(0),
         child_count: 1,
+        component: None,
       },
       ..marker
     },
@@ -165,6 +171,7 @@ fn manual_capture_survives_restart_and_reports_storage_errors() {
   });
   fs::create_dir(&root).unwrap();
   let config = configuration(root.clone());
+  assert!(!ManualSession::is_reserved());
   assert!(matches!(
     ManualSession::start(ManualConfig {
       max_events: 0,
@@ -172,7 +179,9 @@ fn manual_capture_survives_restart_and_reports_storage_errors() {
     }),
     Err(SessionError::Invalid(_))
   ));
+  assert!(!ManualSession::is_reserved());
   let first = ManualSession::start(config.clone()).unwrap();
+  assert!(ManualSession::is_reserved());
   assert!(matches!(first.register(""), Err(SessionError::Invalid(_))));
   let mut stale = first.register("main").unwrap();
   assert!(matches!(
@@ -183,16 +192,33 @@ fn manual_capture_survives_restart_and_reports_storage_errors() {
     assert!(stale.record(event));
   }
   let completion = first.stop();
-  let second = ManualSession::start(config.clone()).unwrap();
+  assert!(!ManualSession::is_reserved());
+  // A clock with a nonzero epoch must give all producers and the saved
+  // summary the same elapsed time, even if the clock advances after stop.
+  static CLOCK: AtomicU64 = AtomicU64::new(90_000);
+  let second = ManualSession::start_with_clock(
+    config.clone(),
+    Some(|| CLOCK.load(Ordering::Relaxed)),
+  )
+  .unwrap();
+  let clock = second.clock();
+  assert_eq!(clock.elapsed_ns(), 0);
+  CLOCK.store(90_080, Ordering::Relaxed);
+  assert_eq!(clock.elapsed_ns(), 80);
   assert!(!stale.record(observations()[3]));
   let original = completion.wait().unwrap();
+  assert!(ManualSession::is_reserved());
   verify_capture(&original);
-  let empty = second.stop().wait().unwrap();
+  let stopped = second.stop();
+  CLOCK.store(91_000, Ordering::Relaxed);
+  let empty = stopped.wait().unwrap();
+  assert!(!ManualSession::is_reserved());
   assert_ne!(original, empty);
   let reopened =
     Summary::read(File::open(empty.join("summary.json")).unwrap()).unwrap();
   assert!(reopened.scopes.is_empty());
   assert!(reopened.gaps.is_empty());
+  assert_eq!(reopened.elapsed_ns, 80);
 
   // Use an existing regular file as the root. This fails deterministically
   // even for an account allowed to write anywhere on the machine.

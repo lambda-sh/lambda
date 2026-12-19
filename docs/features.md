@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-19T21:16:46Z"
-version: "0.1.23"
+last_updated: "2026-12-19T21:54:30Z"
+version: "0.1.24"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "8c41b143560d7e749222bf7b1908a97957c21d5b"
+repo_commit: "abc2a4a884d69c06b007aadab8491e05d8bb0115"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -157,12 +157,42 @@ Usage examples
 
 Enable `profiling-core` to start a manual recording and use timed scopes,
 counters, and markers. The `profiling` bundle includes `profiling-core`
-and `profiling-all` includes `profiling`. Both bundles currently provide
-the same manual controls. Compiled-out probes skip argument evaluation.
-When enabled, probes check thread registration and copy events into a
-fixed buffer. The consumer aggregates counters using the latest observed
+and `profiling-runtime`. The `profiling-all` bundle includes `profiling`.
+Compiled-out probes skip argument evaluation. When no session is active,
+compiled probes check a shared flag and skip thread-local lookups, clock
+reads, and argument evaluation. During recording, probes check thread
+registration and copy events into a fixed buffer. The session uses the
+macOS uptime clock where available and Rust's monotonic `Instant` elsewhere.
+The consumer aggregates counters using the latest observed
 value unless the application selects another rule with
 [`ProfilerBuilder::with_counter`](specs/runtime/profiler.md#optional-application-measurements).
+
+With `profiling-runtime`, pass a clone of the profiler to
+`ApplicationRuntimeBuilder::with_profiler` before starting the runtime.
+During a recording, each update assigns a frame identifier and measures
+active work, component updates, and render preparation. Each measured
+phase adds clock reads and a buffered event. A failed update skips
+render preparation. The frame's active work excludes time between updates.
+
+To check a manual capture, run the demo for six updates and use the printed
+directory for `<session>`. The demo accepts a positive update count with
+`--frames N`. Omit the argument to close the window manually.
+Append `--fail-first-update` to both commands to verify the error path.
+Use `--smoke` in place of `--capture` to run without recording.
+
+```sh
+cargo run -p lambda-demos-minimal --bin minimal \
+  --features lambda-rs/profiling-runtime -- --capture --frames 6
+cargo run -p lambda-rs-profiler --example verify_component_trace -- <session>
+```
+
+For the simulation benchmark, run `profiler_overhead` with `--mode off`
+in the default build. Build with `profiling-runtime` to compare
+`--mode inactive` and `--mode recording` using the same inputs. This
+workload measures one application scope per simulation step. Compare
+absolute times alongside percentage changes when a clock tick represents
+a significant fraction of the step. The [release benchmarks](specs/runtime/profiler.md#performance-considerations)
+also cover standard engine probes and frame pacing.
 
 Applications enable `profiling` for standard measurements or select
 individual features. Each profiling feature automatically enables
@@ -200,6 +230,31 @@ for the complete feature relationships.
 | `profiling-continuous`        | Enable `lambda-rs-profiler/segments` for continuous recording.                                      | Queue memory and sustained background disk writes.         |
 | `profiling`                   | Combine standard probes, resource tracking, and continuous recording support.                       | Selected constituent costs only.                           |
 | `profiling-all`               | Compose `profiling`, all detail features, and all allocator features.                               | Selected constituent costs only.                           |
+
+#### Manual scope measurements
+
+On December 19, 2026, the [simulation benchmark](../crates/lambda-rs/benches/profiler_overhead/workload.rs)
+ran on an Apple M4 Max with macOS 27.0 and Rust 1.92.0. Each of 30 matched
+release trials alternated the three modes, advanced 4,096 bodies for 256
+warmup steps, and measured 10,000 steps. The table reports the median of
+the paired changes relative to the compiled-out build at the median and
+99th percentile (p99). The compiled-out median step took 1,625 ns.
+
+| Mode             | Median change | p99 change | Median cost per step |
+| ---------------- | ------------- | ---------- | -------------------- |
+| Inactive         | 0.00%         | −0.05%     | 0 ns                 |
+| Manual recording | +2.52%        | +1.86%     | +41 ns               |
+
+All 300,000 recorded scopes reached the saved summaries. The small negative
+change falls within measurement noise. The manual recording added about one
+clock tick per step. In nine separate paired tests of isolated probes,
+the median time per loop iteration fell from 2.29 ns to 0.25 ns when idle
+and from 62.50 ns to 32.77 ns when recording. The empty loop took 0.26 ns.
+
+This workload measures one optional application scope. Its median increase
+exceeds the 1% target. Step 36 still requires [standard recording](specs/runtime/profiler.md#performance-considerations)
+to add at most **1% at the median and 3% at p99** on each workload with
+**zero unexpected event loss**.
 
 ## lambda-rs-platform
 
@@ -274,6 +329,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.24 (2026-12-19) — Describe idle probe checks, session clocks, runtime
+  component timings, fixed-length demo captures, and measured scope costs.
 - 0.1.23 (2026-12-19) — Describe manual application probes, counter aggregation,
   and the initial profiling bundles.
 - 0.1.22 (2026-12-19) — Document manual capture limits and background output costs.

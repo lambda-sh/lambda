@@ -14,7 +14,11 @@ fn arguments(frames: &str) -> Vec<String> {
     "--scene",
     "simulation",
     "--mode",
-    "off",
+    if cfg!(feature = "profiling-core") {
+      "inactive"
+    } else {
+      "off"
+    },
     "--frames",
     frames,
     "--bench",
@@ -28,7 +32,7 @@ fn arguments(frames: &str) -> Vec<String> {
 #[test]
 fn spike_belongs_to_the_preceding_frame_after_warmup() {
   let mut readings = [500, 516, 596, 612, 628].into_iter();
-  let report = workload::run(&arguments("4"), || {
+  let report = workload::measure(&arguments("4"), || {
     return Duration::from_millis(readings.next().unwrap());
   })
   .unwrap();
@@ -50,7 +54,7 @@ fn spike_belongs_to_the_preceding_frame_after_warmup() {
 fn simulated_state_is_independent_of_the_timer() {
   let run = |count, interval| {
     let mut elapsed = Duration::ZERO;
-    return workload::run(&arguments(count), || {
+    return workload::measure(&arguments(count), || {
       elapsed += Duration::from_nanos(interval);
       return elapsed;
     })
@@ -69,7 +73,15 @@ fn simulated_state_is_independent_of_the_timer() {
 fn invalid_runs_are_rejected_before_timing() {
   for (index, invalid) in [
     (2, "unknown"),
-    (4, "recording"),
+    (4, "invalid-mode"),
+    (
+      4,
+      if cfg!(feature = "profiling-core") {
+        "off"
+      } else {
+        "recording"
+      },
+    ),
     (6, "0"),
     (6, "-1"),
     (6, "not-a-count"),
@@ -77,6 +89,6 @@ fn invalid_runs_are_rejected_before_timing() {
   ] {
     let mut input = arguments("1");
     input[index] = invalid.to_owned();
-    assert!(workload::run(&input, || unreachable!()).is_err());
+    assert!(workload::measure(&input, || unreachable!()).is_err());
   }
 }
