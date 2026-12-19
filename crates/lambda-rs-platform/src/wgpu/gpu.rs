@@ -237,14 +237,19 @@ impl GpuBuilder {
 
     let (device, queue) = block_on(adapter.request_device(&descriptor))?;
 
+    #[cfg(feature = "profile-gpu-timestamps")]
+    let pass_timestamps =
+      self.timestamp_support(descriptor.required_features, || {
+        return queue.get_timestamp_period();
+      });
+    #[cfg(feature = "profile-gpu-timestamps")]
+    let timestamp_pool =
+      super::timestamps::Pool::new(&device, pass_timestamps, &queue, &adapter);
     return Ok(Gpu {
       #[cfg(feature = "profile-gpu-timestamps")]
-      pass_timestamps: self.timestamp_support(
-        descriptor.required_features,
-        || {
-          return queue.get_timestamp_period();
-        },
-      ),
+      pass_timestamps,
+      #[cfg(feature = "profile-gpu-timestamps")]
+      timestamp_pool,
       adapter,
       device,
       queue,
@@ -285,6 +290,8 @@ impl From<wgpu::RequestDeviceError> for GpuBuildError {
 pub struct Gpu {
   #[cfg(feature = "profile-gpu-timestamps")]
   pass_timestamps: PassTimestampSupport,
+  #[cfg(feature = "profile-gpu-timestamps")]
+  pub(super) timestamp_pool: Option<super::timestamps::Pool>,
   adapter: wgpu::Adapter,
   device: wgpu::Device,
   queue: wgpu::Queue,

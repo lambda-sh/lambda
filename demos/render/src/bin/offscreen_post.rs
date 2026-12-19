@@ -1,6 +1,19 @@
 #![allow(clippy::needless_return)]
 
-//! Example: Render to an offscreen target, then sample it to the surface.
+//! Render to an offscreen target, then sample it to the surface.
+//!
+//! Enable `lambda-rs/profiling-gpu` for a 60-frame manual recording.
+//! Use `--no-timestamps` to exercise a device without negotiated queries,
+//! or `--inactive` to prepare the device without recording. Supply
+//! `--frames N` for a bounded run with independent frame interval output.
+//! The default build remains interactive without arguments.
+
+use std::{
+  cell::RefCell,
+  error::Error,
+  num::NonZeroU64,
+  rc::Rc,
+};
 
 use lambda::{
   component::Component,
@@ -9,6 +22,10 @@ use lambda::{
     WindowEvent,
   },
   logging,
+  profiling::{
+    ProfilerBuilder,
+    GPU_TIMING_COMPILED,
+  },
   render::{
     bind::{
       BindGroupBuilder,
@@ -48,7 +65,7 @@ use lambda::{
     RenderContext,
     ResourceId,
   },
-  runtime::start_runtime,
+  runtime::Runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -87,6 +104,7 @@ void main() {
 
 // --------------------------------- COMPONENT ---------------------------------
 
+/// Draw one scene pass followed by one post-processing pass.
 pub struct OffscreenPostExample {
   triangle_vs: Shader,
   triangle_fs: Shader,
@@ -105,6 +123,7 @@ pub struct OffscreenPostExample {
 
   width: u32,
   height: u32,
+  intervals: Option<Rc<RefCell<Vec<u128>>>>,
 }
 
 impl Component<ComponentResult, String> for OffscreenPostExample {
@@ -230,8 +249,12 @@ impl Component<ComponentResult, String> for OffscreenPostExample {
 
   fn on_update(
     &mut self,
-    _last_frame: &std::time::Duration,
+    last_frame: &std::time::Duration,
   ) -> Result<ComponentResult, String> {
+    // The runtime measures start-to-start intervals independently of probes.
+    if let Some(intervals) = &self.intervals {
+      intervals.borrow_mut().push(last_frame.as_nanos());
+    }
     return Ok(ComponentResult::Success);
   }
 
@@ -491,23 +514,73 @@ impl Default for OffscreenPostExample {
       post_pipeline: None,
       post_bind_group: None,
       post_layout: None,
+      intervals: None,
       width: 800,
       height: 600,
     };
   }
 }
 
-fn main() {
-  let runtime = ApplicationRuntimeBuilder::new("Offscreen Post Process")
+/// Keep recording ownership outside the event loop so device draining
+/// and file publication never block a callback.
+fn main() -> Result<(), Box<dyn Error>> {
+  let mut arguments = std::env::args().skip(1);
+  let mut frames: Option<NonZeroU64> = None;
+  let mut inactive = false;
+  let mut timestamps = true;
+  while let Some(argument) = arguments.next() {
+    match argument.as_str() {
+      "--frames" if frames.is_none() => {
+        frames = Some(arguments.next().ok_or("missing frame count")?.parse()?);
+      }
+      "--inactive" if GPU_TIMING_COMPILED => inactive = true,
+      "--no-timestamps" if GPU_TIMING_COMPILED => timestamps = false,
+      _ => {
+        return Err(format!("unknown or unavailable option {argument}").into())
+      }
+    }
+  }
+  let intervals = if let Some(count) = frames {
+    let mut samples = Vec::new();
+    samples.try_reserve_exact(usize::try_from(count.get())?)?;
+    Some(Rc::new(RefCell::new(samples)))
+  } else {
+    None
+  };
+  let mut builder = ApplicationRuntimeBuilder::new("Offscreen Post Process")
     .with_window_configured_as(move |window_builder| {
       return window_builder
         .with_dimensions(1200, 600)
         .with_name("Offscreen Post Process");
     })
-    .with_component(move |runtime, component: OffscreenPostExample| {
+    .with_component(|runtime, mut component: OffscreenPostExample| {
+      component.intervals = intervals.clone();
       return (runtime, component);
-    })
-    .build();
+    });
 
-  start_runtime(runtime);
+  let mut recording = None;
+  if GPU_TIMING_COMPILED {
+    let profiler = ProfilerBuilder::new()
+      .with_gpu_timestamps(timestamps)
+      .build()?;
+    builder = builder.with_profiler(profiler.clone());
+    frames = frames.or(NonZeroU64::new(60));
+    if !inactive {
+      recording = Some(profiler.start()?);
+    }
+  }
+  if let Some(count) = frames {
+    builder = builder.with_frame_limit(count);
+  }
+  let result = builder.build().run();
+  if let Some(recording) = recording {
+    println!("Pending GPU passes {}", recording.pending_gpu_passes());
+    let directory = recording.stop()?.wait()?;
+    println!("Saved session {}", directory.display());
+  }
+  result?;
+  if let Some(intervals) = intervals {
+    println!("Frame intervals (ns) {:?}", intervals.borrow());
+  }
+  return Ok(());
 }

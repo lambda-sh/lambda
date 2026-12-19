@@ -23,9 +23,15 @@
 
 #[cfg(feature = "profiling-core")]
 mod active;
-#[cfg(feature = "profiling-runtime")]
-pub(crate) use active::RuntimeFrame;
 mod probes;
+#[cfg(feature = "profiling-gpu")]
+pub(crate) use active::gpu;
+#[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+pub(crate) use active::RuntimeFrame;
+
+/// True when Lambda can request pass timing at device creation.
+/// Actual availability depends on the selected device.
+pub const GPU_TIMING_COMPILED: bool = cfg!(feature = "profiling-gpu");
 
 use std::{
   error::Error,
@@ -106,6 +112,8 @@ fn translate(error: SessionError) -> ProfilerError {
 #[derive(Default)]
 pub struct ProfilerBuilder {
   directory: Option<PathBuf>,
+  #[cfg(feature = "profiling-gpu")]
+  disable_timestamps: bool,
   counters: Vec<(String, String, CounterAggregation)>,
 }
 
@@ -116,6 +124,27 @@ impl ProfilerBuilder {
   /// A builder using `.cache/lambda/profiles` as the session root.
   pub fn new() -> Self {
     return Self::default();
+  }
+
+  /// Control optional device timestamp negotiation for attached runtimes.
+  ///
+  /// # Arguments
+  /// - `enabled` - Request timestamps when compiled in (the default).
+  ///   Disable to keep recording host events on an uninstrumented device.
+  ///
+  /// # Returns
+  /// The updated builder. This never enables a compiled-out capability.
+  pub fn with_gpu_timestamps(self, enabled: bool) -> Self {
+    #[cfg(feature = "profiling-gpu")]
+    return Self {
+      disable_timestamps: !enabled,
+      ..self
+    };
+    #[cfg(not(feature = "profiling-gpu"))]
+    {
+      let _ = enabled;
+      return self;
+    }
   }
 
   /// Choose where to create session directories.
@@ -175,6 +204,8 @@ impl ProfilerBuilder {
 pub struct Profiler {
   #[cfg(feature = "profiling-core")]
   config: std::sync::Arc<ManualConfig>,
+  #[cfg(feature = "profiling-gpu")]
+  pub(crate) request_timestamps: bool,
 }
 
 impl Profiler {
@@ -190,12 +221,26 @@ impl Profiler {
     return Err(ProfilerError::Unavailable);
     #[cfg(feature = "profiling-core")]
     {
-      let session = ManualSession::start_with_clock(
+      let clock = lambda_platform::time::nanosecond_clock();
+      #[cfg(feature = "profiling-gpu")]
+      let (sender, source) = gpu::channel();
+      #[cfg(feature = "profiling-gpu")]
+      let session = ManualSession::start_with_source(
         (*self.config).clone(),
-        lambda_platform::time::nanosecond_clock(),
+        clock,
+        Some(Box::new(source)),
       )
       .map_err(translate)?;
-      active::attach(&session, self)?;
+      #[cfg(not(feature = "profiling-gpu"))]
+      let session =
+        ManualSession::start_with_clock((*self.config).clone(), clock)
+          .map_err(translate)?;
+      active::attach(
+        &session,
+        self,
+        #[cfg(feature = "profiling-gpu")]
+        sender,
+      )?;
       return Ok(Recording {
         session: Some(session),
         local: PhantomData,
@@ -213,6 +258,17 @@ pub struct Recording {
 }
 
 impl Recording {
+  /// Read the number of submitted passes still awaiting worker processing.
+  ///
+  /// # Returns
+  /// A provisional count for this session, zero without GPU profiling.
+  pub fn pending_gpu_passes(&self) -> usize {
+    #[cfg(feature = "profiling-gpu")]
+    return gpu::pending();
+    #[cfg(not(feature = "profiling-gpu"))]
+    return 0;
+  }
+
   /// Stop collecting and schedule file publication on the consumer.
   ///
   /// # Returns

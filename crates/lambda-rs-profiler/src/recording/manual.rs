@@ -17,6 +17,7 @@ use std::{
     OnceLock,
   },
   time::{
+    Duration,
     Instant,
     SystemTime,
     UNIX_EPOCH,
@@ -27,7 +28,10 @@ use super::{
   dictionary::Dictionary,
   trace,
   Event,
+  GpuPass,
+  GpuSource,
   Observation,
+  PassResult,
   Producer,
   Recorder,
   RecorderError,
@@ -37,6 +41,7 @@ use crate::{
   Gap,
   MetricDefinition,
   SessionId,
+  Stream,
   Summary,
   SummaryError,
   ThreadId,
@@ -218,6 +223,26 @@ impl ManualSession {
     config: ManualConfig,
     read_nanoseconds: Option<fn() -> u64>,
   ) -> Result<Self, SessionError> {
+    return Self::start_with_source(config, read_nanoseconds, None);
+  }
+
+  /// Start a recording with an optional asynchronous device source.
+  ///
+  /// # Arguments
+  /// - `config` - Storage limits, location and registered metrics.
+  /// - `read_nanoseconds` - Optional host clock for this session.
+  /// - `source` - Device results polled exclusively on the worker.
+  ///
+  /// # Returns
+  /// A new session with an independent final drain.
+  ///
+  /// # Errors
+  /// Reports competing starts, invalid configuration and setup failures.
+  pub fn start_with_source(
+    config: ManualConfig,
+    read_nanoseconds: Option<fn() -> u64>,
+    source: Option<Box<dyn GpuSource>>,
+  ) -> Result<Self, SessionError> {
     ACTIVE
       .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
       .map_err(|_| SessionError::Busy)?;
@@ -237,6 +262,7 @@ impl ManualSession {
       gaps: Vec::new(),
       scopes: Vec::new(),
       counters: Vec::new(),
+      gpu: BTreeMap::new(),
     };
     summary.validate().map_err(SessionError::Summary)?;
     let mut events = Vec::new();
@@ -254,6 +280,8 @@ impl ManualSession {
       summary,
       events,
       limit: config.max_events,
+      source,
+      passes: Vec::new(),
       result: result.clone(),
       stopped: stopped.clone(),
       clock,
@@ -397,12 +425,69 @@ struct Capture {
   summary: Summary,
   events: Vec<(ThreadId, Event)>,
   limit: usize,
+  source: Option<Box<dyn GpuSource>>,
+  passes: Vec<GpuPass>,
   result: Arc<OnceLock<Outcome>>,
   stopped: Arc<OnceLock<u64>>,
   clock: SessionClock,
 }
 
 impl Capture {
+  /// Keep device aggregations separate from host scopes and frame time.
+  fn pass(&mut self, pass: GpuPass) {
+    if pass.session != self.summary.session {
+      return;
+    }
+    let gap = Gap {
+      thread: pass.thread,
+      stream: Stream::Gpu,
+      first: pass.submitted,
+      last: pass.submitted,
+      count: 1,
+    };
+    if self.summary.gpu.len() == 1024
+      && !self.summary.gpu.contains_key(&pass.label)
+    {
+      return self.loss(gap);
+    }
+    let totals = self.summary.gpu.entry(pass.label.clone()).or_default();
+    match pass.result {
+      PassResult::Measured { duration_ns } => {
+        totals.measured += 1;
+        totals.total_ns = totals.total_ns.saturating_add(duration_ns);
+      }
+      PassResult::Disabled => totals.disabled += 1,
+      PassResult::Unsupported => totals.unsupported += 1,
+      PassResult::Exhausted => totals.exhausted += 1,
+      PassResult::Invalid => totals.invalid += 1,
+      PassResult::Lost => totals.lost += 1,
+      PassResult::TimedOut => totals.timed_out += 1,
+    }
+    let missing = !matches!(
+      pass.result,
+      PassResult::Measured { .. }
+        | PassResult::Disabled
+        | PassResult::Unsupported
+    );
+    let full = self.events.len() + self.passes.len() >= self.limit;
+    if missing || full {
+      self.loss(gap);
+    }
+    if !full {
+      self.passes.push(pass);
+    }
+  }
+
+  /// Temporarily move the source out while its callback updates this sink.
+  fn collect(&mut self, expire: bool) -> bool {
+    let Some(mut source) = self.source.take() else {
+      return false;
+    };
+    let pending = source.poll(expire, &mut |pass| self.pass(pass));
+    self.source = Some(source);
+    return pending;
+  }
+
   /// Keep one bounded loss report for each affected thread and stream.
   fn loss(&mut self, gap: Gap) {
     if let Some(previous) = self.summary.gaps.iter_mut().find(|previous| {
@@ -438,7 +523,7 @@ impl Sink for Capture {
       }
     };
     self.dictionary.sample(event);
-    if self.events.len() < self.limit {
+    if self.events.len() + self.passes.len() < self.limit {
       self.events.push((thread, event));
     } else {
       self.loss(Gap {
@@ -451,7 +536,24 @@ impl Sink for Capture {
     }
   }
 
+  fn poll(&mut self) {
+    self.collect(false);
+  }
+
   fn finish(mut self) {
+    // Only this session's worker drains. A new recording can start while
+    // the previous device callbacks are still in flight.
+    let start = Instant::now();
+    while self.collect(false) {
+      if start.elapsed() >= Duration::from_millis(250) {
+        self.collect(true);
+        break;
+      }
+      std::thread::sleep(Duration::from_millis(1));
+    }
+    self
+      .passes
+      .sort_unstable_by_key(|pass| (pass.submission, pass.pass));
     self.summary.counters = self.dictionary.into_counters();
     self.summary.elapsed_ns = self
       .stopped
@@ -468,6 +570,7 @@ impl Sink for Capture {
           self.summary,
           &names,
           &mut self.events,
+          &self.passes,
         );
       });
     let _ = self.result.set(result);

@@ -70,6 +70,7 @@ mod active {
       .build()
       .unwrap();
     let recording = profiler.start().unwrap();
+    assert_eq!(recording.pending_gpu_passes(), 0);
     assert!(matches!(profiler.clone().start(), Err(ProfilerError::Busy)));
     update(true);
     for value in [4, 2, 3, 1] {

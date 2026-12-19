@@ -12,6 +12,12 @@ use crate::wgpu::{
     ColorAttachmentTextureBuilder,
     TextureFormat,
   },
+  timestamps::{
+    Progress,
+    Readback,
+    PASSES,
+    SUBMISSIONS,
+  },
 };
 
 /// A pass request must not also request timestamps inside passes or encoders.
@@ -153,6 +159,23 @@ fn real_adapter_reports_pass_timestamps_and_renders() {
       .with_size(4, 4)
       .build(&graphics);
     let mut encoder = CommandEncoder::new(&graphics, Some("timestamp check"));
+    let available = requested && supported;
+    assert_eq!(encoder.enable_pass_timestamps(&graphics), available);
+    if available {
+      // One held lease and seven more fill the pool. Dropping an
+      // unfinished encoder must return its slot without a device wait.
+      let mut occupied: Vec<_> = (1..SUBMISSIONS)
+        .map(|_| {
+          let mut other = CommandEncoder::new(&graphics, None);
+          assert!(other.enable_pass_timestamps(&graphics));
+          return other;
+        })
+        .collect();
+      let mut extra = CommandEncoder::new(&graphics, None);
+      assert!(!extra.enable_pass_timestamps(&graphics));
+      occupied.pop();
+      assert!(extra.enable_pass_timestamps(&graphics));
+    }
     let mut colors = RenderColorAttachments::new();
     colors.push_color(target.view_ref());
     {
@@ -160,6 +183,71 @@ fn real_adapter_reports_pass_timestamps_and_renders() {
         .with_clear_color([0.0, 0.0, 0.0, 1.0])
         .build(&mut encoder, &mut colors, None, None, None, None);
     }
+    let readback = encoder.resolve_pass_timestamps();
     graphics.submit([encoder.finish()]);
+    assert_eq!(readback.is_some(), available);
+    if let Some(mut readback) = readback {
+      // A tiny clear may fall below the clock resolution. The full
+      // two-pass demo separately verifies positive draw durations.
+      let durations = completed(&mut readback);
+      assert!(durations[1..].iter().all(Option::is_none));
+      drop(readback);
+      let mut batch =
+        graphics.timestamp_pool.as_ref().unwrap().acquire().unwrap();
+      for index in 0..PASSES {
+        let pair = batch.pair().unwrap();
+        assert_eq!(pair.beginning_of_pass_write_index, Some(2 * index as u32));
+        assert_eq!(pair.end_of_pass_write_index, Some(2 * index as u32 + 1));
+      }
+      assert!(batch.pair().is_none());
+      drop(batch);
+      if adapter.backend == wgpu::Backend::Metal {
+        verify_metal_pairs(&graphics);
+      }
+    }
+  }
+}
+
+/// Drive asynchronous callbacks in a test with a finite failure deadline.
+fn completed(readback: &mut Readback) -> [Option<u64>; PASSES] {
+  let mut durations = [None; PASSES];
+  let start = std::time::Instant::now();
+  while start.elapsed() < std::time::Duration::from_secs(5) {
+    match readback.poll(&mut durations) {
+      Progress::Pending => std::thread::yield_now(),
+      Progress::Ready => return durations,
+      Progress::Lost => panic!("timestamp mapping failed"),
+    }
+  }
+  panic!("timestamp mapping timed out");
+}
+
+/// A resolve racing the fragment stage can return a zero or the prior
+/// submission's end tick. Reuse a slot across sizeable two-pass batches.
+fn verify_metal_pairs(graphics: &Gpu) {
+  let targets = [0, 1].map(|_| {
+    return ColorAttachmentTextureBuilder::new(TextureFormat::RGBA8_UNORM)
+      .with_size(1024, 1024)
+      .build(graphics);
+  });
+  for submission in 1..=16 {
+    let mut encoder = CommandEncoder::new(graphics, Some("Metal pass pairs"));
+    assert!(encoder.enable_pass_timestamps(graphics));
+    for target in &targets {
+      let mut colors = RenderColorAttachments::new();
+      colors.push_color(target.view_ref());
+      let _pass = RenderPassBuilder::new()
+        .with_clear_color([0.2, 0.3, 0.4, 1.0])
+        .build(&mut encoder, &mut colors, None, None, None, None);
+    }
+    let mut readback = encoder.resolve_pass_timestamps().unwrap();
+    graphics.submit([encoder.finish()]);
+    let durations = completed(&mut readback);
+    assert!(
+      durations[..2].iter().all(Option::is_some),
+      "submission {submission} has stale Metal samples: {:?}",
+      &durations[..2]
+    );
+    assert!(durations[2..].iter().all(Option::is_none));
   }
 }

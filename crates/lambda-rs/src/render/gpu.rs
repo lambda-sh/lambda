@@ -220,6 +220,13 @@ impl GpuBuilder {
     return self;
   }
 
+  /// Forward a profiler request without exposing platform capability types.
+  #[cfg(feature = "profiling-gpu")]
+  pub(crate) fn with_pass_timestamps(mut self, enabled: bool) -> Self {
+    self.inner = self.inner.with_pass_timestamps(enabled);
+    return self;
+  }
+
   /// Force using a fallback/software adapter when available.
   ///
   /// This is useful for CI environments that may provide a virtual adapter but

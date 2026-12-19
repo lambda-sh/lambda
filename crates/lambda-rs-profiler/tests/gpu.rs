@@ -1,0 +1,132 @@
+//! Exercise late device callbacks in an isolated session-owning process.
+
+#![cfg(feature = "record")]
+#![allow(clippy::needless_return)]
+
+use std::{
+  fs::{
+    self,
+    File,
+  },
+  sync::{
+    Arc,
+    OnceLock,
+  },
+};
+
+use lambda_profiler::{
+  recording::{
+    GpuPass,
+    GpuSource,
+    ManualConfig,
+    ManualSession,
+    PassResult,
+  },
+  CoverageStatus,
+  FrameId,
+  SessionId,
+  Stream,
+  Summary,
+  ThreadId,
+  Timestamp,
+};
+
+/// Simulate a device completing a specific submission only after restart.
+struct Delayed {
+  session: Arc<OnceLock<SessionId>>,
+  ready: Arc<OnceLock<()>>,
+  complete: bool,
+}
+
+impl GpuSource for Delayed {
+  fn poll(&mut self, expire: bool, receive: &mut dyn FnMut(GpuPass)) -> bool {
+    if self.complete {
+      return false;
+    }
+    if !expire && self.ready.get().is_none() {
+      return true;
+    }
+    let result = if expire {
+      PassResult::TimedOut
+    } else {
+      PassResult::Measured { duration_ns: 77 }
+    };
+    receive(GpuPass {
+      session: *self.session.get().unwrap(),
+      frame: FrameId(12),
+      submission: 24,
+      pass: 2,
+      label: "post-pass".into(),
+      result,
+      thread: ThreadId(1),
+      submitted: Timestamp(1),
+    });
+    self.complete = true;
+    return false;
+  }
+}
+
+/// Check restart isolation, bounded finalization, coverage and persisted
+/// durations independently of the render backend.
+#[test]
+fn late_passes_stay_in_their_original_recording() {
+  let directory =
+    std::env::temp_dir().join(format!("lambda-passes-{}", std::process::id()));
+  let config = ManualConfig {
+    directory: directory.clone(),
+    ..ManualConfig::default()
+  };
+  let start = || {
+    let session = Arc::new(OnceLock::new());
+    let ready = Arc::new(OnceLock::new());
+    let source = Delayed {
+      session: session.clone(),
+      ready: ready.clone(),
+      complete: false,
+    };
+    let recording = ManualSession::start_with_source(
+      config.clone(),
+      None,
+      Some(Box::new(source)),
+    )
+    .unwrap();
+    session.set(recording.id()).unwrap();
+    return (recording, ready);
+  };
+  let (first, ready) = start();
+  let original = first.id();
+  let previous = first.stop();
+  let (second, _blocked) = start();
+  assert_ne!(original, second.id());
+  ready.set(()).unwrap();
+  let saved = previous.wait().unwrap();
+  let summary =
+    Summary::read(File::open(saved.join("summary.json")).unwrap()).unwrap();
+  assert_eq!(summary.session, original);
+  assert_eq!(summary.gpu["post-pass"].total_ns, 77);
+  assert_eq!(summary.gpu["post-pass"].measured, 1);
+  assert!(summary.gaps.is_empty());
+  let trace: serde_json::Value =
+    serde_json::from_reader(File::open(saved.join("trace.json")).unwrap())
+      .unwrap();
+  let pass = &trace["lambda"]["gpu_passes"][0];
+  assert_eq!(pass["session"], original.0);
+  assert_eq!(pass["frame"], 12);
+  assert_eq!(pass["submission"], 24);
+  assert_eq!(pass["pass"], 2);
+  assert_eq!(pass["duration_ns"], 77);
+  assert!(pass.get("ts").is_none());
+  assert!(trace["traceEvents"].as_array().unwrap().is_empty());
+
+  let saved = second.stop().wait().unwrap();
+  let summary =
+    Summary::read(File::open(saved.join("summary.json")).unwrap()).unwrap();
+  assert_eq!(summary.gpu["post-pass"].timed_out, 1);
+  assert_eq!(summary.gpu["post-pass"].measured, 0);
+  assert_eq!(summary.gaps[0].stream, Stream::Gpu);
+  assert!(summary
+    .coverage
+    .iter()
+    .any(|range| range.status == CoverageStatus::Lost));
+  fs::remove_dir_all(directory).unwrap();
+}

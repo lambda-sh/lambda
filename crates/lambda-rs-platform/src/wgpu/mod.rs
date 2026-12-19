@@ -15,4 +15,6 @@ pub mod pipeline;
 pub mod render_pass;
 pub mod surface;
 pub mod texture;
+#[cfg(feature = "profile-gpu-timestamps")]
+pub mod timestamps;
 pub mod vertex;

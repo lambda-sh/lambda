@@ -24,6 +24,7 @@ use serde_json::{
 
 use super::{
   Event,
+  GpuPass,
   Payload,
   SessionError,
   STREAMS,
@@ -34,6 +35,7 @@ use crate::{
   CoverageStatus,
   MetricKind,
   ScopeSpan,
+  Stream,
   Summary,
   ThreadId,
   Timestamp,
@@ -46,6 +48,7 @@ pub(super) fn save(
   mut summary: Summary,
   names: &BTreeMap<ThreadId, String>,
   events: &mut [(ThreadId, Event)],
+  passes: &[GpuPass],
 ) -> Result<PathBuf, SessionError> {
   let mut metrics = BTreeMap::new();
   for metric in &summary.metrics {
@@ -138,15 +141,21 @@ pub(super) fn save(
       // The validation pass checked every dictionary reference.
       emit(trace_event(thread, event, metrics[&event.metric].0))?;
     }
-    writer.write_all(b"],\"lambda\":")?;
-    serde_json::to_writer(
-      &mut *writer,
-      &json!({
-        "version": 1, "session": summary.session,
-        "time_unit": "ns", "gaps": summary.gaps, "coverage": summary.coverage,
-      }),
+    writer.write_all(
+      b"],\"lambda\":{\"version\":1,\"time_unit\":\"ns\",\"session\":",
     )?;
-    return writer.write_all(b"}\n");
+    serde_json::to_writer(&mut *writer, &summary.session)?;
+    writer.write_all(b",\"gaps\":")?;
+    serde_json::to_writer(&mut *writer, &summary.gaps)?;
+    writer.write_all(b",\"coverage\":")?;
+    serde_json::to_writer(&mut *writer, &summary.coverage)?;
+    if !passes.is_empty() {
+      // The clocks have no shared origin. These are linked durations,
+      // never synthetic trace spans placed on the host clock.
+      writer.write_all(b",\"gpu_passes\":")?;
+      serde_json::to_writer(&mut *writer, passes)?;
+    }
+    return writer.write_all(b"}}\n");
   })?;
   publish(&directory.join("summary.json"), |writer| {
     serde_json::to_writer(&mut *writer, &summary)?;
@@ -166,9 +175,21 @@ fn after(time: Timestamp) -> Result<u64, SessionError> {
 fn coverage(summary: &Summary) -> Vec<Coverage> {
   let mut result = Vec::new();
   for stream in STREAMS {
-    if !summary.metrics.iter().any(|metric| metric.stream == stream) {
+    let device = stream == Stream::Gpu && !summary.gpu.is_empty();
+    if !device
+      && !summary.metrics.iter().any(|metric| metric.stream == stream)
+      && !summary.gaps.iter().any(|gap| gap.stream == stream)
+    {
       continue;
     }
+    let available =
+      if device && summary.gpu.values().any(|total| total.unsupported > 0) {
+        CoverageStatus::Unsupported
+      } else if device && summary.gpu.values().any(|total| total.disabled > 0) {
+        CoverageStatus::Disabled
+      } else {
+        CoverageStatus::Complete
+      };
     let mut ranges: Vec<_> = summary
       .gaps
       .iter()
@@ -188,11 +209,11 @@ fn coverage(summary: &Summary) -> Vec<Coverage> {
       }
     };
     for (start, end) in ranges {
-      append(cursor, start, CoverageStatus::Complete);
+      append(cursor, start, available);
       append(cursor.max(start), end, CoverageStatus::Lost);
       cursor = cursor.max(end);
     }
-    append(cursor, summary.elapsed_ns, CoverageStatus::Complete);
+    append(cursor, summary.elapsed_ns, available);
   }
   return result;
 }

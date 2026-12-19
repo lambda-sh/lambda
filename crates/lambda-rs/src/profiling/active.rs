@@ -1,6 +1,9 @@
 //! All probe state belongs to the registered thread. No global lock, name
 //! lookup or allocation is needed when entering or leaving an operation.
 
+#[cfg(feature = "profiling-gpu")]
+pub(crate) mod gpu;
+
 use std::{
   cell::RefCell,
   collections::HashSet,
@@ -84,6 +87,8 @@ pub(super) fn build(
   }
   return Ok(Profiler {
     config: config.into(),
+    #[cfg(feature = "profiling-gpu")]
+    request_timestamps: !builder.disable_timestamps,
   });
 }
 
@@ -105,10 +110,12 @@ struct OpenScope {
 }
 
 struct State {
-  #[cfg(feature = "profiling-runtime")]
+  #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
   owner: Profiler,
-  #[cfg(feature = "profiling-runtime")]
+  #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
   next_frame: u64,
+  #[cfg(feature = "profiling-gpu")]
+  sender: gpu::Sender,
   frame: Option<FrameId>,
   session: SessionId,
   clock: SessionClock,
@@ -125,16 +132,19 @@ thread_local! {
 pub(super) fn attach(
   session: &ManualSession,
   _profiler: &Profiler,
+  #[cfg(feature = "profiling-gpu")] sender: gpu::Sender,
 ) -> Result<(), ProfilerError> {
   let name = thread::current();
   let producer = session
     .register(name.name().unwrap_or("application"))
     .map_err(translate)?;
   CURRENT.replace(Some(State {
-    #[cfg(feature = "profiling-runtime")]
+    #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
     owner: _profiler.clone(),
-    #[cfg(feature = "profiling-runtime")]
+    #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
     next_frame: 1,
+    #[cfg(feature = "profiling-gpu")]
+    sender,
     frame: None,
     session: session.id(),
     clock: session.clock(),
@@ -305,12 +315,15 @@ pub(super) fn exit(token: Token) {
 
 /// One logical update across the component stack. This scope measures
 /// active work only. Pacing uses the time between successive starts.
-#[cfg(feature = "profiling-runtime")]
+#[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
 pub(crate) struct RuntimeFrame {
+  #[cfg(feature = "profiling-runtime")]
   guard: super::ScopeGuard,
+  #[cfg(not(feature = "profiling-runtime"))]
+  session: Option<SessionId>,
 }
 
-#[cfg(feature = "profiling-runtime")]
+#[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
 impl RuntimeFrame {
   /// Set the frame identity before entering any component. A separately
   /// configured runtime must never contribute to another handle's capture.
@@ -325,7 +338,10 @@ impl RuntimeFrame {
         {
           return None;
         }
+        #[cfg(feature = "profiling-runtime")]
         let token = state.open("runtime.frame_work", Stream::Runtime, None)?;
+        #[cfg(not(feature = "profiling-runtime"))]
+        let token = state.session;
         state.frame = Some(FrameId(state.next_frame));
         state.next_frame += 1;
         return Some(token);
@@ -333,11 +349,15 @@ impl RuntimeFrame {
       .flatten();
     });
     return Self {
+      #[cfg(feature = "profiling-runtime")]
       guard: super::ScopeGuard::from_token(token),
+      #[cfg(not(feature = "profiling-runtime"))]
+      session: token,
     };
   }
 
   /// Measure one callback with a stable one-based component instance.
+  #[cfg(feature = "profiling-runtime")]
   pub(crate) fn phase(
     &self,
     index: usize,
@@ -356,10 +376,19 @@ impl RuntimeFrame {
   }
 }
 
-#[cfg(feature = "profiling-runtime")]
+#[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
 impl Drop for RuntimeFrame {
   fn drop(&mut self) {
     // Close the guard and clear its frame in one thread-local access.
+    #[cfg(not(feature = "profiling-runtime"))]
+    if let Some(session) = self.session {
+      with_state(|state| {
+        if state.session == session {
+          state.frame = None;
+        }
+      });
+    }
+    #[cfg(feature = "profiling-runtime")]
     if let Some(token) = self.guard.token.take() {
       with_state(|state| {
         if state.session == token.session {

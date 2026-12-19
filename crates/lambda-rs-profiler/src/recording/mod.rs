@@ -3,6 +3,7 @@
 
 mod buffer;
 mod dictionary;
+mod gpu;
 mod manual;
 mod trace;
 
@@ -32,6 +33,11 @@ use std::{
 use buffer::{
   Loss,
   Ring,
+};
+pub use gpu::{
+  GpuPass,
+  GpuSource,
+  PassResult,
 };
 pub use manual::{
   Completion,
@@ -297,6 +303,8 @@ impl Drop for Producer {
 trait Sink: Send + 'static {
   fn observe(&mut self, observation: Observation);
 
+  fn poll(&mut self) {}
+
   fn finish(self)
   where
     Self: Sized,
@@ -487,6 +495,7 @@ fn consume(shared: &Shared, cursors: &mut [usize], mut sink: impl Sink) {
         slot.state.store(FREE, Ordering::Release);
       }
     }
+    sink.poll();
     if stopping && !pending {
       sink.finish();
       return;

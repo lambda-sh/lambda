@@ -80,6 +80,8 @@ pub(crate) struct RenderPassDestinationInfo {
 /// The encoder owns the underlying platform encoder and manages its lifetime.
 pub struct CommandEncoder {
   inner: platform::command::CommandEncoder,
+  #[cfg(feature = "profiling-gpu")]
+  submission: Option<crate::profiling::gpu::Submission>,
 }
 
 impl CommandEncoder {
@@ -92,6 +94,16 @@ impl CommandEncoder {
       render_context.gpu().platform(),
       Some(label),
     );
+    #[cfg(feature = "profiling-gpu")]
+    {
+      let mut inner = inner;
+      let submission = crate::profiling::gpu::Submission::begin(
+        render_context.gpu().platform(),
+        &mut inner,
+      );
+      return CommandEncoder { inner, submission };
+    }
+    #[cfg(not(feature = "profiling-gpu"))]
     return CommandEncoder { inner };
   }
 
@@ -126,6 +138,10 @@ impl CommandEncoder {
     PassFn:
       FnOnce(&mut RenderPassEncoder<'_>) -> Result<Output, RenderPassError>,
   {
+    #[cfg(feature = "profiling-gpu")]
+    if let Some(submission) = &mut self.submission {
+      submission.pass(pass.profiling_label());
+    }
     let pass_encoder = RenderPassEncoder::new(
       &mut self.inner,
       pass,
@@ -142,11 +158,21 @@ impl CommandEncoder {
   /// This consumes the encoder and submits the recorded commands for
   /// execution.
   pub fn finish(self, render_context: &RenderContext) {
-    let buffer = self.inner.finish();
+    #[cfg(feature = "profiling-gpu")]
+    let mut encoder = self.inner;
+    #[cfg(feature = "profiling-gpu")]
+    let readback = encoder.resolve_pass_timestamps();
+    #[cfg(not(feature = "profiling-gpu"))]
+    let encoder = self.inner;
+    let buffer = encoder.finish();
     render_context
       .gpu()
       .platform()
       .submit(std::iter::once(buffer));
+    #[cfg(feature = "profiling-gpu")]
+    if let Some(submission) = self.submission {
+      submission.submit(readback);
+    }
   }
 }
 

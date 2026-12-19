@@ -57,7 +57,7 @@ pub enum ComponentResult {
 /// and render access.
 pub struct ApplicationRuntimeBuilder {
   frame_limit: Option<NonZeroU64>,
-  #[cfg(feature = "profiling-runtime")]
+  #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
   profiler: Option<crate::profiling::Profiler>,
   app_name: String,
   render_context_builder: RenderContextBuilder,
@@ -71,7 +71,7 @@ impl ApplicationRuntimeBuilder {
   pub fn new(app_name: &str) -> Self {
     return Self {
       frame_limit: None,
-      #[cfg(feature = "profiling-runtime")]
+      #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
       profiler: None,
       app_name: app_name.to_string(),
       render_context_builder: RenderContextBuilder::new(app_name),
@@ -138,6 +138,7 @@ impl ApplicationRuntimeBuilder {
   /// Attach a profiler before the runtime creates rendering resources.
   ///
   /// Enable `profiling-runtime` for automatic component measurements.
+  /// With `profiling-gpu`, attachment also prepares supported pass queries.
   /// Attachment alone does not start a manual session.
   ///
   /// # Arguments
@@ -146,12 +147,12 @@ impl ApplicationRuntimeBuilder {
   /// # Returns
   /// The configured builder. Without runtime probes the builder is unchanged.
   pub fn with_profiler(self, profiler: crate::profiling::Profiler) -> Self {
-    #[cfg(feature = "profiling-runtime")]
+    #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
     return Self {
       profiler: Some(profiler),
       ..self
     };
-    #[cfg(not(feature = "profiling-runtime"))]
+    #[cfg(not(any(feature = "profiling-runtime", feature = "profiling-gpu")))]
     {
       let _ = profiler;
       return self;
@@ -177,7 +178,7 @@ impl ApplicationRuntimeBuilder {
   pub fn build(self) -> ApplicationRuntime {
     ApplicationRuntime {
       frame_limit: self.frame_limit,
-      #[cfg(feature = "profiling-runtime")]
+      #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
       profiler: self.profiler,
       name: self.app_name,
       render_context_builder: self.render_context_builder,
@@ -192,7 +193,7 @@ impl ApplicationRuntimeBuilder {
 /// scene on the primary GPU across Windows, MacOS, and Linux.
 pub struct ApplicationRuntime {
   frame_limit: Option<NonZeroU64>,
-  #[cfg(feature = "profiling-runtime")]
+  #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
   profiler: Option<crate::profiling::Profiler>,
   name: String,
   render_context_builder: RenderContextBuilder,
@@ -329,7 +330,7 @@ impl Runtime<(), String> for ApplicationRuntime {
   /// else relevant to the runtime.
   fn run(self) -> Result<(), String> {
     let mut remaining_frames = self.frame_limit;
-    #[cfg(feature = "profiling-runtime")]
+    #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
     let profiler = self.profiler;
     let name = self.name;
     let event_loop_policy = self.event_loop_policy;
@@ -351,7 +352,14 @@ impl Runtime<(), String> for ApplicationRuntime {
     let window = self.window_builder.build(&mut event_loop);
     let mut component_stack = self.component_stack;
     let listener_index = build_event_listener_index(&component_stack);
-    let render_context = match self.render_context_builder.build(&window) {
+    let renderer = self.render_context_builder;
+    #[cfg(feature = "profiling-gpu")]
+    let renderer = renderer.with_pass_timestamps(
+      profiler
+        .as_ref()
+        .is_some_and(|handle| handle.request_timestamps),
+    );
+    let render_context = match renderer.build(&window) {
       Ok(ctx) => ctx,
       Err(err) => {
         let msg = format!("Failed to initialize render context: {}", err);
@@ -518,9 +526,17 @@ impl Runtime<(), String> for ApplicationRuntime {
             let last_frame = current_frame;
             current_frame = Instant::now();
             let duration = &current_frame.duration_since(last_frame);
-            #[cfg(feature = "profiling-runtime")]
+            #[cfg(any(
+              feature = "profiling-runtime",
+              feature = "profiling-gpu"
+            ))]
             let frame =
               crate::profiling::RuntimeFrame::begin(profiler.as_ref());
+            #[cfg(all(
+              feature = "profiling-gpu",
+              not(feature = "profiling-runtime")
+            ))]
+            let _frame = frame;
 
             let active_render_context = active_render_context
               .as_mut()

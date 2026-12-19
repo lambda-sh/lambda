@@ -111,6 +111,8 @@ pub struct RenderContextBuilder {
   /// Not currently enforced; kept for forward compatibility with runtime controls.
   _render_timeout: u64,
   present_mode: Option<PresentMode>,
+  #[cfg(feature = "profiling-gpu")]
+  pass_timestamps: bool,
 }
 
 impl RenderContextBuilder {
@@ -120,7 +122,16 @@ impl RenderContextBuilder {
       name: name.to_string(),
       _render_timeout: 1_000_000_000,
       present_mode: None,
+      #[cfg(feature = "profiling-gpu")]
+      pass_timestamps: false,
     }
+  }
+
+  /// Prepare optional pass queries before creating the runtime device.
+  #[cfg(feature = "profiling-gpu")]
+  pub(crate) fn with_pass_timestamps(mut self, enabled: bool) -> Self {
+    self.pass_timestamps = enabled;
+    return self;
   }
 
   /// Set how long rendering may take before timing out (nanoseconds).
@@ -179,7 +190,10 @@ impl RenderContextBuilder {
       ))
     })?;
 
-    let gpu = gpu::GpuBuilder::new()
+    let builder = gpu::GpuBuilder::new();
+    #[cfg(feature = "profiling-gpu")]
+    let builder = builder.with_pass_timestamps(self.pass_timestamps);
+    let gpu = builder
       .with_label(&format!("{} Device", name))
       .build(&instance, Some(&surface))
       .map_err(|e| {

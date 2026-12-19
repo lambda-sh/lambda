@@ -2,6 +2,7 @@
 
 use std::{
   collections::{
+    BTreeMap,
     HashMap,
     HashSet,
   },
@@ -89,6 +90,27 @@ pub struct CounterValue {
   pub value: f64,
 }
 
+/// Final pass totals grouped by render pass label.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GpuTotals {
+  /// Number of valid durations.
+  pub measured: u64,
+  /// Sum of valid durations, independent of host frame time.
+  pub total_ns: u64,
+  /// Passes with device timing disabled.
+  pub disabled: u64,
+  /// Passes on unsupported hardware.
+  pub unsupported: u64,
+  /// Passes skipped because query storage was full.
+  pub exhausted: u64,
+  /// Invalid timestamp pairs or periods.
+  pub invalid: u64,
+  /// Device or mapping failures.
+  pub lost: u64,
+  /// Results missing when the final drain expired.
+  pub timed_out: u64,
+}
+
 /// Session metadata and cumulative measurements independent of event storage.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Summary {
@@ -110,6 +132,9 @@ pub struct Summary {
   /// Observed counters in metric order.
   #[serde(default)]
   pub counters: Vec<CounterValue>,
+  /// Device durations and unavailable results by pass name.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub gpu: BTreeMap<String, GpuTotals>,
 }
 
 impl Summary {
@@ -166,6 +191,17 @@ impl Summary {
         return Err(SummaryError::Invalid(format!(
           "scope {} requires summed nanoseconds, found {:?} {}",
           metric.key, metric.aggregation, metric.unit
+        )));
+      }
+    }
+    for (label, totals) in &self.gpu {
+      if label.trim().is_empty()
+        || label.len() > 256
+        || (totals.measured == 0) != (totals.total_ns == 0)
+        || totals.total_ns < totals.measured
+      {
+        return Err(SummaryError::Invalid(format!(
+          "invalid pass totals for {label}"
         )));
       }
     }

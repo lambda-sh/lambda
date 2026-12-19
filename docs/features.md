@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-19T21:57:35Z"
-version: "0.1.25"
+last_updated: "2026-12-19T22:31:54Z"
+version: "0.1.26"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "0c71588f42521e336d7a4a72f0ffcaeb394de5a8"
+repo_commit: "63d2316ad19b9005dfa8b833c2aedc1ee498d808"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -156,8 +156,9 @@ Usage examples
 ### Profiling
 
 Enable `profiling-core` to start a manual recording and use timed scopes,
-counters, and markers. The `profiling` bundle includes `profiling-core`
-and `profiling-runtime`. The `profiling-all` bundle includes `profiling`.
+counters, and markers. The `profiling` bundle includes `profiling-core`,
+`profiling-runtime`, and `profiling-gpu`. The `profiling-all` bundle
+includes `profiling`.
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -185,6 +186,39 @@ cargo run -p lambda-demos-minimal --bin minimal \
   --features lambda-rs/profiling-runtime -- --capture --frames 6
 cargo run -p lambda-rs-profiler --example verify_component_trace -- <session>
 ```
+
+Enable `profiling-gpu` and attach a profiler before device creation to
+measure render passes independently of CPU phase timing. The two-pass
+demo records 60 updates with this feature and prints the session path.
+
+```sh
+cargo run -p lambda-demos-render --bin offscreen_post --features \
+  lambda-rs/profiling-gpu,lambda-rs/profiling-runtime
+```
+
+Inspect `gpu` in `summary.json` for counts and total nanoseconds per label.
+In `trace.json`, `lambda.gpu_passes` links each duration to its session,
+frame, submission, and pass. A device duration alone cannot place the
+pass on the CPU timeline. Check `Recording::pending_gpu_passes()` during
+recording. The worker allows up to 250 ms for final readbacks and reports
+timeouts, invalid results, exhausted queries, and failed maps separately.
+A full handoff queue or capture buffer produces a gap.
+
+Append `-- --no-timestamps` to exercise
+`ProfilerBuilder::with_gpu_timestamps(false)`. The demo keeps the CPU
+trace and marks pass timing disabled. An adapter without timestamp
+support reports unsupported passes. Use `-- --inactive` to prepare a
+device without recording. The optional `--frames N` argument also prints
+update intervals for comparison with a build that omits profiling.
+
+Keep the two-pass demo visible during release comparisons. On macOS,
+prefix the benchmark command with `caffeinate -d` to prevent display
+sleep during the run. Check every run for render errors, including the
+inactive and compiled-out controls. If the renderer reports
+`Surface(Occluded)`, discard the comparison and repeat with the window
+visible. The runtime can finish all updates without submitting any GPU
+work. For a supported recording of `N` updates, verify `N` measured
+durations for each pass and zero gaps before comparing frame intervals.
 
 For the simulation benchmark, run `profiler_overhead` with `--mode off`
 in the default build. Build with `profiling-runtime` to compare
@@ -301,12 +335,18 @@ The builder checks required rendering features first. If the adapter lacks
 timestamp support, rendering continues and `Gpu::pass_timestamps()` returns
 `Unsupported`. A supported request reports nanoseconds per device tick or
 `InvalidPeriod` for an unusable clock. Without a request, the result is
-`Disabled` and the builder skips the clock lookup. Negotiation allocates
-no query buffers and records no events.
+`Disabled` and the builder skips the clock lookup. A supported request
+reserves eight batches of 32 pass pairs per device. Each batch uses a
+query set and two 512-byte buffers. Lambda resolves all written pairs in
+one batch per submission. On Metal, resolving in the render command buffer
+can read an earlier frame's end timestamp. The worker waits for a queue
+completion callback before it submits a separate resolve and copy on Metal.
+It polls without blocking and maps the results asynchronously. If all
+slots are busy, rendering proceeds and the profiler reports the gap.
 
 | Feature                       | Purpose                                               | Expected runtime cost                     |
 | ----------------------------- | ----------------------------------------------------- | ----------------------------------------- |
-| `profile-gpu-timestamps`      | Negotiate optional pass timestamps with `wgpu`.       | Device setup and one period lookup.       |
+| `profile-gpu-timestamps`      | Measure pass durations with optional queries.         | Pooled queries and asynchronous readback. |
 | `profile-gpu-draw-timestamps` | Extend `profile-gpu-timestamps` with in-pass queries. | Extra queries per draw.                   |
 | `profile-process-memory`      | Process memory measurement.                           | Platform calls at the sample interval.    |
 | `profile-stack-capture`       | Bounded platform stack walker.                        | Work proportional to sampled stack depth. |
@@ -339,6 +379,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.26 (2026-12-19) — Document GPU pass recording, pooled readback,
+  Metal completion ordering, and two-pass demo verification.
 - 0.1.25 (2026-12-19) — Document optional pass timestamp negotiation,
   capability reports, and the initial platform probe bundle.
 - 0.1.24 (2026-12-19) — Describe idle probe checks, session clocks, runtime

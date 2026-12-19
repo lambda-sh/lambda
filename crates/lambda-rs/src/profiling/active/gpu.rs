@@ -1,0 +1,325 @@
+//! Per-session handoff from render encoding to the recording worker.
+
+use std::sync::{
+  atomic::{
+    AtomicUsize,
+    Ordering,
+  },
+  mpsc::{
+    sync_channel,
+    Receiver,
+    SyncSender,
+  },
+  Arc,
+};
+
+use lambda_platform::wgpu::{
+  command::CommandEncoder,
+  gpu::{
+    Gpu,
+    PassTimestampSupport,
+  },
+  timestamps::{
+    Progress,
+    Readback,
+    PASSES,
+    SUBMISSIONS,
+  },
+};
+use lambda_profiler::{
+  recording::{
+    GpuPass,
+    GpuSource,
+    ManualSession,
+    PassResult,
+  },
+  FrameId,
+  SessionId,
+  Stream,
+  ThreadId,
+  Timestamp,
+};
+
+use super::with_state;
+
+/// The render thread never waits for readback or channel space.
+pub(crate) struct Sender {
+  queue: SyncSender<Submission>,
+  pending: Arc<AtomicUsize>,
+  next: u64,
+}
+
+/// Worker endpoint for the bounded queue and outstanding maps.
+pub(crate) struct Source {
+  queue: Receiver<Submission>,
+  pending: Arc<AtomicUsize>,
+  batches: Vec<Submission>,
+}
+
+/// Preallocate both sides before starting the recording.
+pub(crate) fn channel() -> (Sender, Source) {
+  let (sender, receiver) = sync_channel(SUBMISSIONS);
+  let pending = Arc::new(AtomicUsize::new(0));
+  return (
+    Sender {
+      queue: sender,
+      pending: pending.clone(),
+      next: 1,
+    },
+    Source {
+      queue: receiver,
+      pending,
+      batches: Vec::with_capacity(SUBMISSIONS),
+    },
+  );
+}
+
+/// Report unprocessed passes without driving device callbacks.
+pub(crate) fn pending() -> usize {
+  return with_state(|state| state.sender.pending.load(Ordering::Relaxed))
+    .unwrap_or(0);
+}
+
+/// One encoder's original identifiers and labels, retained across frames.
+pub(crate) struct Submission {
+  session: SessionId,
+  frame: FrameId,
+  thread: ThreadId,
+  submitted: Timestamp,
+  number: u64,
+  labels: [Option<Arc<str>>; PASSES],
+  count: usize,
+  unavailable: Option<PassResult>,
+  readback: Option<Readback>,
+}
+
+impl Submission {
+  /// Start only inside a frame belonging to the attached profiler.
+  pub(crate) fn begin(
+    graphics: &Gpu,
+    encoder: &mut CommandEncoder,
+  ) -> Option<Self> {
+    if !ManualSession::is_reserved() {
+      return None;
+    }
+    return with_state(|state| {
+      let frame = state.frame?;
+      let unavailable = match graphics.pass_timestamps() {
+        PassTimestampSupport::Disabled => Some(PassResult::Disabled),
+        PassTimestampSupport::Unsupported => Some(PassResult::Unsupported),
+        PassTimestampSupport::InvalidPeriod => Some(PassResult::Invalid),
+        PassTimestampSupport::Available { .. } => {
+          if encoder.enable_pass_timestamps(graphics) {
+            None
+          } else {
+            Some(PassResult::Exhausted)
+          }
+        }
+      };
+      return Some(Self {
+        session: state.session,
+        frame,
+        thread: state.producer.thread(),
+        submitted: Timestamp(0),
+        number: 0,
+        labels: std::array::from_fn(|_| None),
+        count: 0,
+        unavailable,
+        readback: None,
+      });
+    })
+    .flatten();
+  }
+
+  /// Keep names in query order. Additional passes still render normally.
+  pub(crate) fn pass(&mut self, label: Option<Arc<str>>) {
+    if let Some(slot) = self.labels.get_mut(self.count) {
+      *slot = label;
+    } else {
+      with_state(|state| {
+        if state.session == self.session {
+          let time = state.now();
+          state.producer.report_loss(Stream::Gpu, time);
+        }
+      });
+    }
+    self.count += 1;
+  }
+
+  /// Hand off only after queue submission. A stale encoder has no right
+  /// to publish results to a new recording on the same thread.
+  pub(crate) fn submit(mut self, readback: Option<Readback>) {
+    if self.count == 0 {
+      return;
+    }
+    with_state(|state| {
+      if state.session != self.session {
+        return;
+      }
+      self.submitted = state.now();
+      self.number = state.sender.next;
+      state.sender.next += 1;
+      self.readback = readback;
+      let count = self.count.min(PASSES);
+      if !state.sender.enqueue(self) {
+        let time = state.now();
+        for _ in 0..count {
+          state.producer.report_loss(Stream::Gpu, time);
+        }
+      }
+    });
+  }
+
+  /// Retire a batch once, even if completion arrives during the final drain.
+  fn collect(
+    &mut self,
+    expire: bool,
+    receive: &mut dyn FnMut(GpuPass),
+  ) -> bool {
+    let mut durations = [None; PASSES];
+    let unavailable = if let Some(reason) = self.unavailable {
+      Some(reason)
+    } else if expire {
+      Some(PassResult::TimedOut)
+    } else {
+      match self
+        .readback
+        .as_mut()
+        .map(|batch| batch.poll(&mut durations))
+      {
+        Some(Progress::Ready) => None,
+        Some(Progress::Pending) => return false,
+        Some(Progress::Lost) | None => Some(PassResult::Lost),
+      }
+    };
+    for (index, duration) in durations.into_iter().take(self.count).enumerate()
+    {
+      let label = self.labels[index]
+        .as_deref()
+        .filter(|name| name.len() <= 256 && !name.trim().is_empty())
+        .unwrap_or("unnamed");
+      let result = unavailable.unwrap_or(match duration {
+        Some(duration_ns) => PassResult::Measured { duration_ns },
+        None => PassResult::Invalid,
+      });
+      receive(GpuPass {
+        session: self.session,
+        frame: self.frame,
+        submission: self.number,
+        pass: index + 1,
+        label: label.to_owned(),
+        result,
+        thread: self.thread,
+        submitted: self.submitted,
+      });
+    }
+    return true;
+  }
+}
+
+impl Sender {
+  /// Count before sending so a fast consumer cannot underflow the gauge.
+  fn enqueue(&self, batch: Submission) -> bool {
+    let count = batch.count.min(PASSES);
+    self.pending.fetch_add(count, Ordering::Relaxed);
+    if self.queue.try_send(batch).is_err() {
+      self.pending.fetch_sub(count, Ordering::Relaxed);
+      return false;
+    }
+    return true;
+  }
+}
+
+impl GpuSource for Source {
+  fn poll(&mut self, expire: bool, receive: &mut dyn FnMut(GpuPass)) -> bool {
+    // Bound each visit, including when unsupported devices produce an
+    // uninterrupted stream of immediately available status reports.
+    for _ in 0..SUBMISSIONS {
+      let Ok(mut batch) = self.queue.try_recv() else {
+        break;
+      };
+      if self.batches.len() == SUBMISSIONS {
+        batch.unavailable = Some(PassResult::Exhausted);
+        batch.collect(expire, receive);
+        self
+          .pending
+          .fetch_sub(batch.count.min(PASSES), Ordering::Relaxed);
+      } else {
+        self.batches.push(batch);
+      }
+    }
+    self.batches.retain_mut(|batch| {
+      if !batch.collect(expire, receive) {
+        return true;
+      }
+      self
+        .pending
+        .fetch_sub(batch.count.min(PASSES), Ordering::Relaxed);
+      return false;
+    });
+    return !self.batches.is_empty();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// A submission with one named pass and no physical device.
+  fn submission(number: u64, unavailable: Option<PassResult>) -> Submission {
+    let mut batch = Submission {
+      session: SessionId(44),
+      frame: FrameId(7),
+      thread: ThreadId(1),
+      submitted: Timestamp(100),
+      number,
+      labels: std::array::from_fn(|_| None),
+      count: 0,
+      unavailable,
+      readback: None,
+    };
+    batch.pass(Some(Arc::from("offscreen-pass")));
+    return batch;
+  }
+
+  /// A paused worker cannot block rendering or leave a phantom pending count.
+  #[test]
+  fn bounded_queue_reports_pending_and_recovers_after_saturation() {
+    let (sender, mut source) = channel();
+    for number in 1..=SUBMISSIONS {
+      assert!(
+        sender.enqueue(submission(number as u64, Some(PassResult::Exhausted)))
+      );
+    }
+    assert!(!sender.enqueue(submission(99, None)));
+    assert_eq!(sender.pending.load(Ordering::Relaxed), SUBMISSIONS);
+    let mut results = Vec::new();
+    assert!(!source.poll(false, &mut |pass| results.push(pass)));
+    assert_eq!(results.len(), SUBMISSIONS);
+    assert_eq!(sender.pending.load(Ordering::Relaxed), 0);
+    for (index, pass) in results.iter().enumerate() {
+      assert_eq!(pass.session, SessionId(44));
+      assert_eq!(pass.frame, FrameId(7));
+      assert_eq!(pass.submission, index as u64 + 1);
+      assert_eq!(pass.pass, 1);
+      assert_eq!(pass.result, PassResult::Exhausted);
+    }
+    assert!(sender.enqueue(submission(100, None)));
+    assert!(!source.poll(false, &mut |pass| results.push(pass)));
+    assert_eq!(results.last().unwrap().result, PassResult::Lost);
+  }
+
+  /// Cancellation preserves terminal capability reports and expires only
+  /// outstanding measurements. A second drain cannot send duplicates.
+  #[test]
+  fn expiration_distinguishes_unavailable_and_unfinished_passes() {
+    let (sender, mut source) = channel();
+    assert!(sender.enqueue(submission(1, Some(PassResult::Unsupported))));
+    assert!(sender.enqueue(submission(2, None)));
+    let mut results = Vec::new();
+    assert!(!source.poll(true, &mut |pass| results.push(pass.result)));
+    assert!(!source.poll(true, &mut |pass| results.push(pass.result)));
+    assert_eq!(results, [PassResult::Unsupported, PassResult::TimedOut]);
+    assert_eq!(sender.pending.load(Ordering::Relaxed), 0);
+  }
+}
