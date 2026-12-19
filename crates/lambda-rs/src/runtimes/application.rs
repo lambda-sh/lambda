@@ -441,14 +441,15 @@ fn div_ceil_u64(numerator: u64, denominator: u64) -> u64 {
   return div + 1;
 }
 
-impl Runtime<(), String> for ApplicationRuntime {
-  type Component = Box<dyn Component<ComponentResult, String>>;
-  /// Runs the event loop for the Application Runtime which takes ownership
-  /// of all components, the windowing the render context, and anything
-  /// else relevant to the runtime.
-  fn run(self) -> Result<(), String> {
-    let name = self.name;
-    let event_loop_policy = self.event_loop_policy;
+/// Drives one update and render cycle per wakeup. The loop policy affects
+/// frame time warnings but never the lifetime of a mapped transition.
+struct FrameLoop {
+  warning_threshold: Option<Duration>,
+}
+
+impl FrameLoop {
+  /// Computes the policy's warning threshold once at startup.
+  fn new(event_loop_policy: EventLoopPolicy) -> Self {
     let frame_warn_threshold: Option<Duration> = match event_loop_policy {
       EventLoopPolicy::Poll => Some(Duration::from_millis(32)),
       EventLoopPolicy::Wait => None,
@@ -463,6 +464,55 @@ impl Runtime<(), String> for ApplicationRuntime {
       }
       EventLoopPolicy::WaitUntil { .. } => None,
     };
+    return Self {
+      warning_threshold: frame_warn_threshold,
+    };
+  }
+
+  /// Updates and renders in stack order. Defer cleanup until every component
+  /// has had a chance to read the frame's input, including on update errors.
+  fn run_frame(
+    &self,
+    components: &mut [Box<dyn Component<ComponentResult, String>>],
+    duration: &Duration,
+    mut render: impl FnMut(&mut dyn Component<ComponentResult, String>),
+    mut report_error: impl FnMut(String),
+  ) {
+    for component in components.iter_mut() {
+      if let Err(error) = component.on_update(duration) {
+        report_error(error);
+        continue;
+      }
+      render(component.as_mut());
+    }
+
+    #[cfg(feature = "input-mapping")]
+    for component in components {
+      if let Some(state) = component.input_state() {
+        state.end_frame();
+      }
+    }
+
+    if let Some(threshold) = self.warning_threshold {
+      if *duration > threshold {
+        logging::warn!(
+          "Frame took too long to render: {:?} ms",
+          duration.as_millis()
+        );
+      }
+    }
+  }
+}
+
+impl Runtime<(), String> for ApplicationRuntime {
+  type Component = Box<dyn Component<ComponentResult, String>>;
+  /// Runs the event loop for the Application Runtime which takes ownership
+  /// of all components, the windowing the render context, and anything
+  /// else relevant to the runtime.
+  fn run(self) -> Result<(), String> {
+    let name = self.name;
+    let event_loop_policy = self.event_loop_policy;
+    let frames = FrameLoop::new(event_loop_policy);
     let mut component_stack = self.component_stack;
     #[cfg(feature = "input-mapping")]
     validate_input_masks(&mut component_stack)?;
@@ -602,34 +652,21 @@ impl Runtime<(), String> for ApplicationRuntime {
             let active_render_context = active_render_context
               .as_mut()
               .expect("Couldn't get the active render context. ");
-            for component in &mut component_stack {
-              let update_result = component.on_update(duration);
-              if let Err(error) = update_result {
+            frames.run_frame(
+              &mut component_stack,
+              duration,
+              |component| {
+                let commands = component.on_render(active_render_context);
+                active_render_context.render(commands);
+              },
+              |error| {
                 logging::error!("{}", error);
                 publisher.publish_event(Events::Runtime {
                   event: RuntimeEvent::ComponentPanic { message: error },
                   issued_at: Instant::now(),
                 });
-                continue;
-              }
-              let commands = component.on_render(active_render_context);
-              active_render_context.render(commands);
-            }
-
-            // Warn if the time between frames significantly exceeds the expected
-            // interval for the selected event loop policy.
-            //
-            // - Poll: uses a fixed 32 ms threshold (~30 fps).
-            // - WaitUntil: uses a threshold derived from the target FPS.
-            // - Wait: disabled (duration includes idle sleep time).
-            if let Some(threshold) = frame_warn_threshold {
-              if *duration > threshold {
-                logging::warn!(
-                  "Frame took too long to render: {:?} ms",
-                  duration.as_millis()
-                );
-              }
-            }
+              },
+            );
 
             None
           }

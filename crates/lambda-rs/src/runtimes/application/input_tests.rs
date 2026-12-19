@@ -33,6 +33,8 @@ struct InputComponent {
   action: &'static str,
   observations: Observations,
   fail_keyboard: bool,
+  fail_update: bool,
+  simulation_steps: usize,
   raw_only: bool,
 }
 
@@ -74,6 +76,16 @@ impl Component<ComponentResult, String> for InputComponent {
   }
 
   fn on_update(&mut self, _: &Duration) -> Result<ComponentResult, String> {
+    let mut observations = self.observations.borrow_mut();
+    observations
+      .push((self.action, self.input.is_action_just_pressed(self.action)));
+    if self.fail_update {
+      return Err("update failure".into());
+    }
+    for _ in 0..self.simulation_steps {
+      observations
+        .push(("step", self.input.is_action_just_pressed(self.action)));
+    }
     return Ok(ComponentResult::Success);
   }
 
@@ -257,6 +269,83 @@ fn input_repeat_preserves_raw_delivery_and_filters_synthetic_keys() {
       state.reset();
     } else {
       state.end_frame();
+    }
+  }
+}
+
+/// A failed component must still lose its edges. The following component
+/// reads both transitions on update and render, even if no simulation runs.
+#[test]
+fn input_frame_clears_edges_after_render_for_every_policy() {
+  for policy in [
+    EventLoopPolicy::Poll,
+    EventLoopPolicy::Wait,
+    EventLoopPolicy::WaitUntil { target_fps: 60 },
+  ] {
+    for simulation_steps in [0, 3] {
+      let frames = FrameLoop::new(policy);
+      let observations = Observations::default();
+      let mut components: Vec<Box<dyn Component<ComponentResult, String>>> =
+        Vec::new();
+      for fail_update in [true, false] {
+        let mut input = mixed_input();
+        // A quick tap followed by a hold sets both edges and the axis.
+        for change in [
+          ElementState::Pressed,
+          ElementState::Released,
+          ElementState::Pressed,
+        ] {
+          let event = translate_key(
+            WinitPhysicalKey::Code(VirtualKey::Space),
+            change,
+            false,
+            false,
+          )
+          .unwrap();
+          input.process_event(&event.event);
+        }
+        components.push(Box::new(InputComponent {
+          action: "select",
+          mask: input.required_event_mask(),
+          input,
+          simulation_steps,
+          fail_update,
+          observations: observations.clone(),
+          ..Default::default()
+        }));
+      }
+      for edge in [true, false] {
+        frames.run_frame(
+          &mut components,
+          &Duration::from_millis(8),
+          |component| {
+            let state = component.input_state().unwrap();
+            assert_eq!(state.is_action_just_released("select"), edge);
+            observations
+              .borrow_mut()
+              .push(("render", state.is_action_just_pressed("select")));
+          },
+          |error| {
+            assert_eq!(error, "update failure");
+            observations.borrow_mut().push(("failure", false));
+          },
+        );
+        let mut expected =
+          vec![("select", edge), ("failure", false), ("select", edge)];
+        for _ in 0..simulation_steps {
+          expected.push(("step", edge));
+        }
+        expected.push(("render", edge));
+        assert_eq!(*observations.borrow(), expected, "{policy:?}");
+        observations.borrow_mut().clear();
+        for component in &mut components {
+          let state = component.input_state().unwrap();
+          assert!(state.is_action_held("select"));
+          assert_eq!(state.get_axis("horizontal"), 1.0);
+          assert!(!state.is_action_just_pressed("select"));
+          assert!(!state.is_action_just_released("select"));
+        }
+      }
     }
   }
 }
