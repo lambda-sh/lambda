@@ -1,4 +1,124 @@
 //! Named digital controls for keyboard and mouse input.
+//!
+//! Enable the `input-mapping` feature on `lambda-rs`. Each component can use
+//! its own bindings. A press on the first binding activates an action, and
+//! releasing the last binding deactivates it.
+//!
+//! # Automatic component input
+//!
+//! Configure the state before startup. The runtime checks the event mask,
+//! updates the state before raw callbacks, and clears transitions after
+//! every component has finished updating and rendering. It resets the state
+//! on focus loss. Components can still inspect individual clicks in
+//! [`on_mouse_event`](crate::component::Component::on_mouse_event).
+//!
+//! ```rust
+//! use lambda::{
+//!   component::Component,
+//!   events::{Button, EventMask, VirtualKey},
+//!   input::{InputBinding, InputMap, InputMapError, InputState},
+//!   runtimes::{application::ComponentResult, ApplicationRuntimeBuilder},
+//! };
+//! # use lambda::render::{command::RenderCommand, RenderContext};
+//!
+//! #[derive(Default)]
+//! struct Player {
+//!   input: InputState,
+//!   position: f32,
+//!   selections: u32,
+//! }
+//!
+//! impl Component<ComponentResult, String> for Player {
+//!   fn event_mask(&self) -> EventMask {
+//!     return self.input.required_event_mask();
+//!   }
+//!
+//!   fn input_state(&mut self) -> Option<&mut InputState> {
+//!     return Some(&mut self.input);
+//!   }
+//!
+//!   fn on_update(
+//!     &mut self,
+//!     elapsed: &std::time::Duration,
+//!   ) -> Result<ComponentResult, String> {
+//!     self.position += self.input.get_axis("move") * elapsed.as_secs_f32();
+//!     if self.input.is_action_just_pressed("select") {
+//!       self.selections += 1;
+//!     }
+//!     return Ok(ComponentResult::Success);
+//!   }
+//! # fn on_attach(&mut self, _: &mut RenderContext)
+//! #   -> Result<ComponentResult, String> {
+//! #   return Ok(ComponentResult::Success);
+//! # }
+//! # fn on_detach(&mut self, _: &mut RenderContext)
+//! #   -> Result<ComponentResult, String> {
+//! #   return Ok(ComponentResult::Success);
+//! # }
+//! # fn on_render(&mut self, _: &mut RenderContext) -> Vec<RenderCommand> {
+//! #   return Vec::new();
+//! # }
+//! }
+//!
+//! # fn main() -> Result<(), InputMapError> {
+//! let mut map = InputMap::new();
+//! map.add_action("select", &[
+//!   InputBinding::Key(VirtualKey::Space),
+//!   InputBinding::MouseButton(Button::Left),
+//! ])?;
+//! map.add_axis(
+//!   "move",
+//!   &[InputBinding::Key(VirtualKey::KeyD)],
+//!   &[InputBinding::Key(VirtualKey::KeyA)],
+//! )?;
+//! let input = InputState::new(map);
+//! let categories = EventMask::KEYBOARD | EventMask::MOUSE;
+//! assert_eq!(input.required_event_mask(), categories);
+//! let runtime = ApplicationRuntimeBuilder::new("Player")
+//!   .with_component(move |builder, mut player: Player| {
+//!     player.input = input;
+//!     return (builder, player);
+//!   })
+//!   .build();
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Standalone input
+//!
+//! A custom runtime forwards events in order, filters platform repeats and
+//! calls [`InputState::reset`] on focus loss. Resume forwarding on refocus.
+//! A tap can set both transitions before the next update. Reads leave those
+//! flags intact until [`InputState::end_frame`] or a reset.
+//!
+//! ```rust
+//! use lambda::{
+//!   events::{Events, Key, VirtualKey},
+//!   input::{InputBinding, InputMap, InputMapError, InputState},
+//! };
+//! # fn main() -> Result<(), InputMapError> {
+//! let mut map = InputMap::new();
+//! map.add_action("select", &[InputBinding::Key(VirtualKey::Space)])?;
+//! let mut input = InputState::new(map);
+//! let virtual_key = Some(VirtualKey::Space);
+//! for event in [
+//!   Key::Pressed { scan_code: 0, virtual_key },
+//!   Key::Released { scan_code: 0, virtual_key },
+//! ] {
+//!   input.process_event(&Events::Keyboard {
+//!     event,
+//!     issued_at: std::time::Instant::now(),
+//!   });
+//! }
+//! assert!(!input.is_action_held("select"));
+//! assert!(input.is_action_just_pressed("select"));
+//! assert!(input.is_action_just_released("select"));
+//! input.end_frame();
+//! assert!(!input.is_action_just_pressed("select"));
+//! assert!(!input.is_action_just_released("select"));
+//! # Ok(())
+//! # }
+//! ```
 
 mod state;
 

@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-02-23T00:00:00Z"
-version: "0.1.2"
+last_updated: "2026-12-19T20:59:25Z"
+version: "0.1.3"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "23b883f8e8509a8fa6343ee55abafb10c4f7a86a"
+winit_version: "0.29.15"
+repo_commit: "0866429912b15e2385e83d0d7c1c8be22c7e671c"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -85,7 +85,34 @@ cargo run -p lambda-demos-render --bin triangle --features validation-strict
 cargo run -p lambda-demos-render --bin triangle --features validation-all
 ```
 
+### Input mapping
+
+The [input mapping demo](render/src/bin/input_mapping.rs) requires the
+`input-mapping` feature. Run it from the workspace root.
+
+```sh
+cargo run -p lambda-demos-render --features input-mapping --bin input_mapping
+```
+
+- Hold D or Right to move the marker right. Add A or Left to stop. Release
+  the rightward key to move left.
+- Hold Space and click the left mouse button. The counter increments once.
+  Release both controls before starting another selection.
+- Drag across the window. Each press and release in the log should match
+  the preceding movement sample in physical pixels.
+- Switch windows while holding a movement key and release it outside the
+  demo. The marker should remain still when the window regains focus.
+
+The default loop uses `Poll`. Append `-- wait` to update on events or
+`-- wait-until` to request 60 updates per second. In `Wait` mode, check
+selection on each wakeup. Continuous motion requires regular updates.
+
 ## Workspace Behavior
 
 - `cargo build` at the repository root MUST NOT build demo crates.
 - `cargo build -p <demo-package>` MUST build the selected demo crate.
+
+## Changelog
+
+- 0.1.3 (2026-12-19) — Add the input mapping demo, controls, and loop
+  policy options.
