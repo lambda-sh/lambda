@@ -15,6 +15,11 @@ path = "src/lib.rs"
 name = "profiler_overhead"
 harness = false
 
+# Isolate the test global allocator from the rest of the integration suite.
+[[test]]
+name = "profiling_allocator"
+path = "tests/profiling/allocator.rs"
+
 [dependencies]
 lambda-rs-platform = { path = "../lambda-rs-platform", version = "2023.1.30"}
 lambda-rs-logging = { path = "../lambda-rs-logging", version = "2023.1.30" }
@@ -43,9 +48,10 @@ with-wgpu-gl=["with-wgpu", "lambda-rs-platform/wgpu-with-gl"]
 
 profiling-core = ["dep:lambda-rs-profiler", "lambda-rs-profiler/record"]
 profiling-runtime = ["profiling-core"]
+profiling-allocator = ["profiling-core"]
 profiling-gpu = ["profiling-core", "lambda-rs-platform/profile-gpu-timestamps"]
 profiling = ["profiling-core", "profiling-runtime", "profiling-gpu"]
-profiling-all = ["profiling"]
+profiling-all = ["profiling", "profiling-allocator"]
 
 # ---------------------------------- AUDIO ------------------------------------
 

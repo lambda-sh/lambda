@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-19T22:31:54Z"
-version: "0.1.26"
+last_updated: "2026-12-19T23:02:33Z"
+version: "0.1.27"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "63d2316ad19b9005dfa8b833c2aedc1ee498d808"
+repo_commit: "211214e3ddd14bacb7a57c95838a7e19964434dc"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -158,7 +158,7 @@ Usage examples
 Enable `profiling-core` to start a manual recording and use timed scopes,
 counters, and markers. The `profiling` bundle includes `profiling-core`,
 `profiling-runtime`, and `profiling-gpu`. The `profiling-all` bundle
-includes `profiling`.
+includes `profiling` and `profiling-allocator`.
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -219,6 +219,25 @@ inactive and compiled-out controls. If the renderer reports
 visible. The runtime can finish all updates without submitting any GPU
 work. For a supported recording of `N` updates, verify `N` measured
 durations for each pass and zero gaps before comparing frame intervals.
+
+Enable `profiling-allocator` to wrap the application's global allocator.
+If the application already installs one, wrap that allocator in its existing
+declaration. For example, an application using Rust's system allocator
+can install the wrapper once at crate scope.
+
+```rust
+use std::alloc::System;
+use lambda::profiling::ProfilingAllocator;
+
+#[global_allocator]
+static ALLOCATOR: ProfilingAllocator<System> =
+  ProfilingAllocator::new(System);
+```
+
+The installed wrapper checks one shared flag while idle. During recording,
+it guards against recursive observation with fixed thread-local storage
+and forwards every request to the inner allocator. The wrapper alone
+does not collect allocation totals or stacks.
 
 For the simulation benchmark, run `profiler_overhead` with `--mode off`
 in the default build. Build with `profiling-runtime` to compare
@@ -379,6 +398,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.27 (2026-12-19) — Document opt-in allocator installation, forwarding,
+  and the cost of idle and active checks.
 - 0.1.26 (2026-12-19) — Document GPU pass recording, pooled readback,
   Metal completion ordering, and two-pass demo verification.
 - 0.1.25 (2026-12-19) — Document optional pass timestamp negotiation,

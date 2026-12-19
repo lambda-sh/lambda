@@ -23,6 +23,10 @@
 
 #[cfg(feature = "profiling-core")]
 mod active;
+#[cfg(feature = "profiling-allocator")]
+mod allocator;
+#[cfg(feature = "profiling-allocator")]
+pub use allocator::ProfilingAllocator;
 mod probes;
 #[cfg(feature = "profiling-gpu")]
 pub(crate) use active::gpu;
