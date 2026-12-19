@@ -2,10 +2,16 @@
 //!
 //! Persisted identifiers belong to one session. Compare separate sessions by
 //! metric definition, never by the order in which a program registered names.
+//!
+//! The default build only reads and analyzes measurements. The optional
+//! `record` feature adds bounded thread buffers and a background consumer.
+//! The `record-all` bundle enables all recorder features.
 
 #![allow(clippy::needless_return)]
 
 mod model;
+#[cfg(feature = "record")]
+pub mod recording;
 mod scopes;
 mod summary;
 

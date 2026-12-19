@@ -1,0 +1,429 @@
+//! Bounded transport for enabled probes. Prepare the recorder and register
+//! each producer outside measured work. Only the consumer invokes the sink.
+
+mod buffer;
+
+use std::{
+  cell::Cell,
+  error::Error,
+  fmt,
+  io,
+  marker::PhantomData,
+  rc::Rc,
+  sync::{
+    atomic::{
+      AtomicBool,
+      AtomicU32,
+      AtomicU8,
+      Ordering,
+    },
+    Arc,
+  },
+  thread::{
+    self,
+    JoinHandle,
+  },
+  time::Duration,
+};
+
+use buffer::{
+  Loss,
+  Ring,
+};
+
+use crate::{
+  FrameId,
+  MetricId,
+  ScopeId,
+  Stream,
+  ThreadId,
+  Timestamp,
+};
+
+/// Data carried by a probe without owning strings or allocating storage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Payload {
+  /// An instantaneous occurrence.
+  Marker,
+  /// A numeric sample in the definition's unit.
+  Counter(f64),
+  /// A completed scope. The enclosing event carries its end timestamp.
+  Scope {
+    /// Entry order on this producer.
+    id: ScopeId,
+    /// Enclosing scope on the same thread.
+    parent: Option<ScopeId>,
+    /// Monotonic entry timestamp.
+    start: Timestamp,
+    /// Number of children entered, including any lost completions.
+    child_count: u32,
+  },
+}
+
+/// A fixed-size observation using pre-registered identifiers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Event {
+  /// Coverage domain, also retained when a full ring rejects the event.
+  pub stream: Stream,
+  /// Dictionary reference for this observation.
+  pub metric: MetricId,
+  /// Initiating frame, if any.
+  pub frame: Option<FrameId>,
+  /// Timestamp of emission relative to the recording origin.
+  pub time: Timestamp,
+  /// Probe-specific value.
+  pub payload: Payload,
+}
+
+/// Rejections from one producer and stream since the last loss report.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Gap {
+  /// Producer that ran out of capacity.
+  pub thread: ThreadId,
+  /// Affected coverage domain.
+  pub stream: Stream,
+  /// Timestamp of the first rejected event.
+  pub first: Timestamp,
+  /// Timestamp of the last rejected event, inclusive.
+  pub last: Timestamp,
+  /// Number of rejected events in this report.
+  pub count: u64,
+}
+
+/// The consumer receives events in producer order. Loss reports travel
+/// independently and carry their original timestamps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Observation {
+  /// Accepted measurement and its registered owner.
+  Event(ThreadId, Event),
+  /// Affected interval and count, even if no further event fits.
+  Gap(Gap),
+}
+
+/// Failures during setup, registration or final draining.
+#[derive(Debug)]
+pub enum RecorderError {
+  /// A limit was zero or storage could not be reserved.
+  Capacity,
+  /// No drained thread slot remains.
+  Full,
+  /// The consumer cannot become a source of observations.
+  InternalThread,
+  /// Producer identifiers cannot be reused within a recording.
+  IdentifiersExhausted,
+  /// The operating system could not start the consumer.
+  Spawn(io::Error),
+  /// The sink panicked during processing.
+  ConsumerFailed,
+}
+
+impl fmt::Display for RecorderError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    return match self {
+      Self::Capacity => formatter.write_str(
+        "choose positive thread and event limits that fit in memory",
+      ),
+      Self::Full => formatter.write_str(
+        "no free producer slot, drain retired threads or raise the limit",
+      ),
+      Self::InternalThread => formatter.write_str(
+        "register application threads outside the profiler consumer",
+      ),
+      Self::IdentifiersExhausted => formatter
+        .write_str("thread identifiers exhausted, start a new recording"),
+      Self::Spawn(error) => write!(formatter, "cannot start consumer: {error}"),
+      Self::ConsumerFailed => formatter
+        .write_str("profiler consumer panicked, recording is incomplete"),
+    };
+  }
+}
+
+impl Error for RecorderError {}
+
+thread_local! {
+  static INTERNAL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Identify work performed by the recorder itself.
+///
+/// # Returns
+/// True on the consumer thread, where probes must skip instrumentation.
+pub fn is_recorder_thread() -> bool {
+  return INTERNAL.get();
+}
+
+// The registering thread exclusively claims a free slot. On exit it
+// hands ownership to the reader, which drains before allowing reuse.
+const FREE: u8 = 0;
+const REGISTERING: u8 = 1;
+const ACTIVE: u8 = 2;
+const WRITING: u8 = 3;
+const RETIRED: u8 = 4;
+
+/// Keep the loss array in stream discriminant order.
+const STREAMS: [Stream; 10] = [
+  Stream::Application,
+  Stream::Runtime,
+  Stream::Render,
+  Stream::Gpu,
+  Stream::Physics,
+  Stream::Audio,
+  Stream::Resources,
+  Stream::Allocations,
+  Stream::AllocationScopes,
+  Stream::AllocationStacks,
+];
+
+/// Storage lives through thread exit so a stalled reader can still drain it.
+struct Slot {
+  state: AtomicU8,
+  thread: AtomicU32,
+  ring: Ring,
+  losses: [Loss; STREAMS.len()],
+}
+
+struct Shared {
+  slots: Box<[Slot]>,
+  next_thread: AtomicU32,
+  stopping: AtomicBool,
+  capacity: usize,
+}
+
+/// One thread's exclusive write endpoint. Dropping it retires its slot.
+pub struct Producer {
+  shared: Arc<Shared>,
+  slot: usize,
+  thread: ThreadId,
+  cursor: usize,
+  // Prevent moving the endpoint to a different thread or sharing it.
+  local: PhantomData<Rc<()>>,
+}
+
+impl Producer {
+  /// Identify the owner of observations emitted by this endpoint.
+  ///
+  /// # Returns
+  /// A stable identifier never reassigned during the recording.
+  pub fn thread(&self) -> ThreadId {
+    return self.thread;
+  }
+
+  /// Attempt one write without allocating, waiting or calling the sink.
+  ///
+  /// # Arguments
+  /// - `event` - A prepared measurement on the session clock.
+  ///
+  /// # Returns
+  /// True on admission. Full rings count losses. A closed recorder ignores
+  /// stale producers without changing the completed recording.
+  #[must_use]
+  pub fn record(&mut self, event: Event) -> bool {
+    if self.shared.stopping.load(Ordering::Relaxed) {
+      return false;
+    }
+    let slot = &self.shared.slots[self.slot];
+    // Pair with the stop flag and the consumer's final state check. Either
+    // the consumer observes this writer, or the writer observes closure.
+    slot.state.store(WRITING, Ordering::SeqCst);
+    let mut accepted = false;
+    if !self.shared.stopping.load(Ordering::SeqCst) {
+      // SAFETY: Registration assigned this slot exclusively to this
+      // thread-bound endpoint. Retirement happens only after its last use.
+      accepted = unsafe { slot.ring.push(&mut self.cursor, event) };
+      if !accepted {
+        slot.losses[event.stream as usize].reject(event.time);
+      }
+    }
+    slot.state.store(ACTIVE, Ordering::Release);
+    return accepted;
+  }
+}
+
+impl Drop for Producer {
+  fn drop(&mut self) {
+    self.shared.slots[self.slot]
+      .state
+      .store(RETIRED, Ordering::Release);
+  }
+}
+
+/// Fixed-capacity per-thread buffers and their single background consumer.
+/// Drop requests asynchronous shutdown. Use `finish` outside callbacks to
+/// wait for all accepted events and trailing losses.
+pub struct Recorder {
+  shared: Arc<Shared>,
+  worker: Option<JoinHandle<()>>,
+}
+
+impl Recorder {
+  /// Reserve all thread slots and start the isolated consumer.
+  ///
+  /// # Arguments
+  /// - `threads` - Maximum simultaneous producers, including draining slots.
+  /// - `capacity` - Event entries per producer.
+  /// - `sink` - Invoked only by the background thread.
+  ///
+  /// # Returns
+  /// A recorder ready for registration.
+  ///
+  /// # Errors
+  /// Rejects invalid capacities, failed reservations and thread spawn errors.
+  pub fn new(
+    threads: usize,
+    capacity: usize,
+    sink: impl FnMut(Observation) + Send + 'static,
+  ) -> Result<Self, RecorderError> {
+    if threads == 0 || capacity == 0 || threads > u32::MAX as usize {
+      return Err(RecorderError::Capacity);
+    }
+    let mut slots = Vec::new();
+    slots
+      .try_reserve_exact(threads)
+      .map_err(|_| RecorderError::Capacity)?;
+    for _ in 0..threads {
+      slots.push(Slot {
+        state: AtomicU8::new(FREE),
+        thread: AtomicU32::new(0),
+        ring: Ring::new(capacity)?,
+        losses: std::array::from_fn(|_| Loss::default()),
+      });
+    }
+    let shared = Arc::new(Shared {
+      slots: slots.into_boxed_slice(),
+      next_thread: AtomicU32::new(1),
+      stopping: AtomicBool::new(false),
+      capacity,
+    });
+    let mut cursors = vec![0; threads];
+    let consumer = shared.clone();
+    let worker = thread::Builder::new()
+      .name("lambda-profiler".into())
+      .spawn(move || {
+        INTERNAL.set(true);
+        consume(&consumer, &mut cursors, sink);
+      })
+      .map_err(RecorderError::Spawn)?;
+    return Ok(Self {
+      shared,
+      worker: Some(worker),
+    });
+  }
+
+  /// Register a producer on the current thread outside measured callbacks.
+  ///
+  /// # Returns
+  /// A thread-bound endpoint with an empty ring and a fresh identifier.
+  ///
+  /// # Errors
+  /// Reports registry exhaustion, attempted self-instrumentation or a
+  /// failed consumer.
+  pub fn register(&self) -> Result<Producer, RecorderError> {
+    if is_recorder_thread() {
+      return Err(RecorderError::InternalThread);
+    }
+    if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+      return Err(RecorderError::ConsumerFailed);
+    }
+    for (index, slot) in self.shared.slots.iter().enumerate() {
+      if slot
+        .state
+        .compare_exchange(
+          FREE,
+          REGISTERING,
+          Ordering::Acquire,
+          Ordering::Relaxed,
+        )
+        .is_err()
+      {
+        continue;
+      }
+      let Ok(identity) = self.shared.next_thread.fetch_update(
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+        |current| {
+          return current.checked_add(1);
+        },
+      ) else {
+        slot.state.store(FREE, Ordering::Release);
+        return Err(RecorderError::IdentifiersExhausted);
+      };
+      slot.thread.store(identity, Ordering::Relaxed);
+      slot.state.store(ACTIVE, Ordering::Release);
+      return Ok(Producer {
+        shared: self.shared.clone(),
+        slot: index,
+        thread: ThreadId(identity),
+        cursor: 0,
+        local: PhantomData,
+      });
+    }
+    return Err(RecorderError::Full);
+  }
+
+  /// Close admission and join the consumer after the final drain.
+  ///
+  /// # Returns
+  /// Success once the sink has processed every admitted event and gap.
+  ///
+  /// # Errors
+  /// Reports a consumer panic.
+  pub fn finish(mut self) -> Result<(), RecorderError> {
+    self.shared.stopping.store(true, Ordering::SeqCst);
+    if let Some(worker) = self.worker.take() {
+      worker.join().map_err(|_| RecorderError::ConsumerFailed)?;
+    }
+    return Ok(());
+  }
+}
+
+impl Drop for Recorder {
+  fn drop(&mut self) {
+    self.shared.stopping.store(true, Ordering::SeqCst);
+  }
+}
+
+/// Limit each pass to one ring per producer so a busy thread cannot starve
+/// its peers. Polling avoids waking a sleeping thread from an audio callback.
+fn consume(
+  shared: &Shared,
+  cursors: &mut [usize],
+  mut sink: impl FnMut(Observation),
+) {
+  loop {
+    let stopping = shared.stopping.load(Ordering::SeqCst);
+    let mut pending = false;
+    let mut progress = false;
+    for (slot, cursor) in shared.slots.iter().zip(cursors.iter_mut()) {
+      let state = slot.state.load(Ordering::SeqCst);
+      if state == FREE || state == REGISTERING {
+        continue;
+      }
+      pending |= state == WRITING;
+      let thread = ThreadId(slot.thread.load(Ordering::Relaxed));
+      for _ in 0..shared.capacity {
+        // SAFETY: This worker owns the sole read cursor for this slot.
+        let Some(event) = (unsafe { slot.ring.pop(cursor) }) else {
+          break;
+        };
+        progress = true;
+        sink(Observation::Event(thread, event));
+      }
+      for stream in STREAMS {
+        if let Some(gap) = slot.losses[stream as usize].take(thread, stream) {
+          progress = true;
+          sink(Observation::Gap(gap));
+        }
+      }
+      if state == RETIRED {
+        *cursor = 0;
+        slot.state.store(FREE, Ordering::Release);
+      }
+    }
+    if stopping && !pending {
+      return;
+    }
+    if !progress {
+      thread::sleep(Duration::from_millis(1));
+    }
+  }
+}

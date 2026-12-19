@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-19T20:33:21Z"
-version: "0.1.20"
+last_updated: "2026-12-19T21:06:39Z"
+version: "0.1.21"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "4313b4be0ae9b36c16dcf5152265a087bf81e223"
+repo_commit: "011162375218f5191bf477dcb9a5ef010e08b574"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -240,17 +240,26 @@ Each probe checks platform support before collecting data.
 
 ## lambda-rs-profiler
 
-The shared crate reads, compares, and exports saved sessions with all
-features disabled. The offline tool uses these operations without linking
-the engine or starting a recorder.
+The shared crate reads summaries without linking the engine or starting
+a recorder. Both recording features default to **off in debug and release**.
+Enabling `record` compiles the recorder. Creating it reserves one fixed
+buffer and per-stream loss counters for each configured thread slot.
+The consumer runs on one background thread. A full buffer rejects events
+and reports the count and timestamps without delaying the producer.
 
-| Feature      | Purpose                                 | Expected runtime cost                    |
-| ------------ | --------------------------------------- | ---------------------------------------- |
-| `record`     | Enable producers and aggregation.       | Buffers, clock reads, and consumer work. |
-| `segments`   | Extend `record` with the binary writer. | Encoding, queue memory, and disk writes. |
-| `record-all` | Compose `record` and `segments`.        | Selected constituent costs only.         |
+| Feature      | Purpose                                            | Expected runtime cost                        |
+| ------------ | -------------------------------------------------- | -------------------------------------------- |
+| `record`     | Collect events from registered threads.            | Fixed buffers, atomics, and a worker thread. |
+| `record-all` | Enable all recorder features (currently `record`). | Same as `record`.                            |
+| `segments`   | Extend `record` with the binary writer.            | Encoding, queue memory, and disk writes.     |
+
+The [continuous recording specification](specs/runtime/profiler.md#cargo-features)
+defines `segments` for continuous output. It joins `record-all` when
+the binary writer is available.
 
 ## Changelog
+- 0.1.21 (2026-12-19) — Describe thread buffer costs and the recording features
+  enabled by the current shared crate.
 - 0.1.20 (2026-12-19) — Group profiling features by crate and clarify
   automatic dependencies and runtime activation.
 - 0.1.19 (2026-12-19) — Document profiler features, defaults, dependencies,
