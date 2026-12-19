@@ -150,8 +150,21 @@ pub struct ApplicationRuntime {
 
 impl ApplicationRuntime {}
 
-/// Checks the subscriptions used by the fixed listener index before opening
-/// a window. A missing category would silently drop all matching bindings.
+/// Checks input subscriptions before the runtime builds its listener index.
+///
+/// A missing category would prevent the component's state from receiving
+/// matching events. Components without a mapped state are skipped.
+///
+/// # Arguments
+/// - `components`: Component stack to validate in registration order.
+///
+/// # Returns
+/// `Ok(())` when every participating component declares all categories
+/// required by its input state.
+///
+/// # Errors
+/// Identifies the first component with an incomplete event mask and lists
+/// the missing categories.
 #[cfg(feature = "input-mapping")]
 fn validate_input_masks(
   components: &mut [Box<dyn Component<ComponentResult, String>>],
@@ -190,15 +203,28 @@ fn validate_input_masks(
   return Ok(());
 }
 
-/// Last physical cursor position reported for the runtime's window.
+/// Stores the last physical cursor position reported for the window.
+///
+/// Defaults to the origin and retains its coordinates until another
+/// movement event supplies a new sample. Button events copy the last
+/// sample because their platform representation carries no coordinates.
 #[derive(Default)]
 struct CursorPosition {
+  /// Horizontal coordinate in physical pixels from the window's left edge.
   x: f64,
+  /// Vertical coordinate in physical pixels from the window's top edge.
   y: f64,
 }
 
 impl CursorPosition {
   /// Records movement before listener filtering and snapshots the coordinates.
+  ///
+  /// # Arguments
+  /// - `x`: New horizontal cursor coordinate in physical pixels.
+  /// - `y`: New vertical cursor coordinate in physical pixels.
+  ///
+  /// # Returns
+  /// A raw [`Mouse::Moved`] event containing the supplied coordinates.
   fn moved(&mut self, x: f64, y: f64) -> Mouse {
     self.x = x;
     self.y = y;
@@ -212,7 +238,15 @@ impl CursorPosition {
     };
   }
 
-  /// Uses the most recent move because button events carry no position.
+  /// Translates a mouse button change using the last reported cursor position.
+  ///
+  /// # Arguments
+  /// - `state`: Whether the platform button was pressed or released.
+  /// - `button`: Platform button identifier to translate.
+  ///
+  /// # Returns
+  /// A [`Mouse::Pressed`] or [`Mouse::Released`] event with the corresponding
+  /// Lambda button identifier and a copy of the cached physical coordinates.
   fn button(&self, state: ElementState, button: MouseButton) -> Mouse {
     let button = match button {
       MouseButton::Left => Button::Left,
@@ -240,17 +274,30 @@ impl CursorPosition {
   }
 }
 
-/// Mapping starts active. Losing window focus can hide the physical release
-/// of a held key or button, so all participating components reset together.
+/// Tracks whether mapped input is suspended by window focus.
+///
+/// Mapping starts active. Losing focus can hide the physical release of a
+/// held key or button, so all participating components reset together.
 #[cfg(feature = "input-mapping")]
 #[derive(Default)]
 struct InputFocus {
+  /// Whether new events must bypass mapped state until focus returns.
   suspended: bool,
 }
 
 #[cfg(feature = "input-mapping")]
 impl InputFocus {
-  /// Focus changes apply to every map, regardless of window subscriptions.
+  /// Applies a focus change to every component with mapped input.
+  ///
+  /// On loss of focus, resets all participating states even if they did not
+  /// subscribe to raw window events. Regaining focus resumes mapping.
+  ///
+  /// # Arguments
+  /// - `focused`: Whether the runtime's window has gained or lost focus.
+  /// - `components`: Full component stack whose states may need resetting.
+  ///
+  /// # Returns
+  /// Returns unit after updating the focus flag and any affected states.
   fn set_focused(
     &mut self,
     focused: bool,
@@ -267,7 +314,13 @@ impl InputFocus {
     }
   }
 
-  /// Preserve raw delivery and any repeat filter set during translation.
+  /// Applies the focus filter while preserving any existing repeat filter.
+  ///
+  /// # Arguments
+  /// - `event`: Translated event to mark for raw-only delivery if suspended.
+  ///
+  /// # Returns
+  /// The event with its raw payload intact and updated delivery metadata.
   fn filter(&self, mut event: TranslatedEvent) -> TranslatedEvent {
     event.raw_only |= self.suspended;
 
@@ -275,15 +328,28 @@ impl InputFocus {
   }
 }
 
-/// Keeps platform delivery rules private while preserving the raw event.
+/// Encapsulates a Lambda event and private input delivery metadata.
+///
+/// Platform focus and repeat rules can suppress mapping without changing
+/// the event delivered to the component's raw callbacks.
 struct TranslatedEvent {
+  /// Public Lambda event delivered to subscribers.
   event: Events,
 
+  /// Whether the event must bypass mapped state due to focus loss or
+  /// a platform key repeat.
   #[cfg(feature = "input-mapping")]
   raw_only: bool,
 }
 
 impl From<Events> for TranslatedEvent {
+  /// Wraps an event with normal mapped and raw delivery.
+  ///
+  /// # Arguments
+  /// - `event`: Public Lambda event to retain.
+  ///
+  /// # Returns
+  /// The event with no raw-only delivery restriction.
   fn from(event: Events) -> Self {
     return Self {
       event,
@@ -294,8 +360,21 @@ impl From<Events> for TranslatedEvent {
   }
 }
 
-/// Drops synthetic input entirely. A platform repeat remains visible to raw
-/// handlers, even when a reset has cleared all knowledge of the held key.
+/// Translates a platform keyboard event with its delivery rules.
+///
+/// Synthetic events are discarded. Platform repeats remain visible to raw
+/// listeners and skip input mapping, including immediately after a reset.
+///
+/// # Arguments
+/// - `physical_key`: Physical platform key identity, which may be unknown.
+/// - `state`: Press or release reported by the platform.
+/// - `is_synthetic`: Whether the platform generated a synthetic event.
+/// - `repeat`: Whether a real key event is a repeat, available when
+///   `input-mapping` is enabled.
+///
+/// # Returns
+/// A translated keyboard event, or `None` for synthetic input. Unknown
+/// physical keys are retained as raw events with no virtual key.
 fn translate_key(
   physical_key: WinitPhysicalKey,
   state: ElementState,
@@ -332,6 +411,13 @@ fn translate_key(
   });
 }
 
+/// Produces the diagnostic reported when a component event handler fails.
+///
+/// # Arguments
+/// - `error`: Message returned by the raw component callback.
+///
+/// # Returns
+/// A diagnostic string containing the original handler error.
 fn format_component_handler_failure(error: &String) -> String {
   return format!(
     "A component has panicked while handling an event. {:?}",
@@ -339,8 +425,20 @@ fn format_component_handler_failure(error: &String) -> String {
   );
 }
 
-/// Visits the indexed listeners in stack order and reports each handler
-/// failure independently so later subscribers can process the same event.
+/// Delivers a translated event to indexed component listeners in stack order.
+///
+/// Handler failures are reported independently so later subscribers still
+/// receive the event. An invalid event category or listener index stops
+/// dispatch after reporting the error.
+///
+/// # Arguments
+/// - `event`: Translated event and its mapping delivery metadata.
+/// - `listener_index`: Startup-built array of component indices by category.
+/// - `components`: Component stack addressed by those listener indices.
+/// - `report_error`: Callback for reporting handler or index failures.
+///
+/// # Returns
+/// Returns unit after dispatch completes or encounters an invalid index.
 fn dispatch_event(
   event: &TranslatedEvent,
   listener_index: &[Vec<usize>; EVENT_CATEGORY_COUNT],
@@ -368,7 +466,23 @@ fn dispatch_event(
   }
 }
 
-/// Updates mapped controls before the corresponding raw callback observes them.
+/// Delivers an event to one subscribed component.
+///
+/// Bound presses and releases update the component's input state before
+/// its raw handler runs, unless delivery metadata suppresses mapping.
+/// The subscription mask is checked before either operation.
+///
+/// # Arguments
+/// - `translated`: Raw event and its mapping delivery metadata.
+/// - `event_mask`: Category of the event being dispatched.
+/// - `component`: Component to update and notify.
+///
+/// # Returns
+/// `Ok(())` when the handler succeeds or the component is unsubscribed.
+///
+/// # Errors
+/// Returns a formatted diagnostic if the component's raw handler fails.
+/// Mapped state reflects the event even when its handler returns an error.
 fn dispatch_event_to_component(
   translated: &TranslatedEvent,
   event_mask: EventMask,
@@ -492,14 +606,29 @@ fn div_ceil_u64(numerator: u64, denominator: u64) -> u64 {
   return div + 1;
 }
 
-/// Drives one update and render cycle per wakeup. The loop policy affects
-/// frame time warnings but never the lifetime of a mapped transition.
+/// Drives one update and render cycle per event loop wakeup.
+///
+/// The loop policy determines frame time warnings. Input transitions last
+/// until all components have completed their frame callbacks.
 struct FrameLoop {
+  /// Elapsed frame duration above which a slow-frame warning is emitted,
+  /// or `None` when the loop policy disables the warning.
   warning_threshold: Option<Duration>,
 }
 
 impl FrameLoop {
-  /// Computes the policy's warning threshold once at startup.
+  /// Computes the policy's frame time warning threshold once at startup.
+  ///
+  /// Polling warns after 32 milliseconds. Timed waiting allows 25 percent
+  /// beyond the expected interval, with the target rate capped at
+  /// `MAX_TARGET_FPS`. Indefinite waiting and a zero target rate disable
+  /// warnings.
+  ///
+  /// # Arguments
+  /// - `event_loop_policy`: Configured strategy for event loop wakeups.
+  ///
+  /// # Returns
+  /// A frame loop configured with the appropriate warning threshold.
   fn new(event_loop_policy: EventLoopPolicy) -> Self {
     let frame_warn_threshold: Option<Duration> = match event_loop_policy {
       EventLoopPolicy::Poll => Some(Duration::from_millis(32)),
@@ -522,8 +651,20 @@ impl FrameLoop {
     };
   }
 
-  /// Updates and renders in stack order. Defer cleanup until every component
-  /// has had a chance to read the frame's input, including on update errors.
+  /// Updates and renders components in stack order for a single frame.
+  ///
+  /// A failed update is reported and that component's render is skipped.
+  /// Input transitions are cleared only after every component has had a
+  /// chance to read them, including when an update fails.
+  ///
+  /// # Arguments
+  /// - `components`: Component stack to update and render.
+  /// - `duration`: Time elapsed since the preceding frame.
+  /// - `render`: Callback that renders a component after a successful update.
+  /// - `report_error`: Callback for reporting failed component updates.
+  ///
+  /// # Returns
+  /// Returns unit after processing the frame and clearing input transitions.
   fn run_frame(
     &self,
     components: &mut [Box<dyn Component<ComponentResult, String>>],
@@ -560,9 +701,22 @@ impl FrameLoop {
 
 impl Runtime<(), String> for ApplicationRuntime {
   type Component = Box<dyn Component<ComponentResult, String>>;
-  /// Runs the event loop for the Application Runtime which takes ownership
-  /// of all components, the windowing the render context, and anything
-  /// else relevant to the runtime.
+  /// Runs the application event loop and owns the component stack and renderer.
+  ///
+  /// Validates input subscriptions before creating a native window when
+  /// `input-mapping` is enabled. Translates events, advances mapped input
+  /// and drives each frame until the event loop exits.
+  ///
+  /// # Returns
+  /// `Ok(())` after the event loop returns normally.
+  ///
+  /// # Errors
+  /// Returns a diagnostic if input subscription validation or render context
+  /// initialization fails.
+  ///
+  /// # Panics
+  /// Native window or event loop creation may panic when the platform
+  /// cannot initialize them.
   fn run(self) -> Result<(), String> {
     let name = self.name;
     let event_loop_policy = self.event_loop_policy;
@@ -954,14 +1108,22 @@ mod tests {
     ));
   }
 
+  /// Legacy component that counts raw events for dispatch assertions.
   #[derive(Default)]
   pub(super) struct RecordingComponent {
+    /// Event categories the fixture subscribes to.
     mask: EventMask,
+    /// Number of raw window callbacks invoked.
     window_event_count: u32,
+    /// Number of raw keyboard callbacks invoked.
     keyboard_event_count: u32,
+    /// Number of raw mouse callbacks invoked.
     mouse_event_count: u32,
+    /// Number of raw runtime callbacks invoked.
     runtime_event_count: u32,
+    /// Number of raw component callbacks invoked.
     component_event_count: u32,
+    /// Whether the window callback should return a test error.
     fail_window: bool,
   }
 

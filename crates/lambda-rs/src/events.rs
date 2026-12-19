@@ -112,12 +112,20 @@ pub enum Key {
   },
 }
 
-/// Mouse buttons.
+/// Identifies the physical button associated with a mouse event.
+///
+/// Button values can be compared and hashed for use as digital input
+/// bindings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Button {
+  /// Left mouse button.
   Left,
+  /// Right mouse button.
   Right,
+  /// Middle mouse button, commonly the scroll wheel press.
   Middle,
+  /// Additional button identified by its numeric code. The application
+  /// runtime assigns 8 and 9 to back and forward buttons, respectively.
   Other(u16),
 }
 
@@ -126,36 +134,64 @@ pub enum Button {
 /// Right and down are positive. Button events use the most recent cursor
 /// position, or `(0.0, 0.0)` before the first movement. The position can be
 /// stale until the next move, including after a resize or scale change.
+/// The application runtime currently reports `device_id` as zero for
+/// every mouse event, and zero movement deltas.
 #[derive(Debug, Clone)]
 pub enum Mouse {
   /// Emitted when the mouse cursor is moved within the window.
   Moved {
+    /// Horizontal cursor coordinate in physical pixels.
     x: f64,
+    /// Vertical cursor coordinate in physical pixels.
     y: f64,
+    /// Horizontal movement delta in physical pixels, currently zero
+    /// when emitted by the application runtime.
     dx: f64,
+    /// Vertical movement delta in physical pixels, currently zero
+    /// when emitted by the application runtime.
     dy: f64,
+    /// Identifier of the device reporting the movement.
     device_id: u32,
   },
   /// Emitted when the mouse wheel is scrolled.
-  Scrolled { device_id: u32 },
+  Scrolled {
+    /// Identifier of the device reporting the scroll.
+    device_id: u32,
+  },
+
   /// Emitted when a mouse button is pressed.
   Pressed {
+    /// Last reported horizontal cursor coordinate at press time.
     x: f64,
+    /// Last reported vertical cursor coordinate at press time.
     y: f64,
+    /// Button that changed to the pressed state.
     button: Button,
+    /// Identifier of the device reporting the press.
     device_id: u32,
   },
   /// Emitted when a mouse button is released.
   Released {
+    /// Last reported horizontal cursor coordinate at release time.
     x: f64,
+    /// Last reported vertical cursor coordinate at release time.
     y: f64,
+    /// Button that changed to the released state.
     button: Button,
+    /// Identifier of the device reporting the release.
     device_id: u32,
   },
   /// Emitted when the mouse cursor leaves the window.
-  LeftWindow { device_id: u32 },
+  LeftWindow {
+    /// Identifier of the device whose cursor left the window.
+    device_id: u32,
+  },
+
   /// Emitted when the mouse cursor enters the window.
-  EnteredWindow { device_id: u32 },
+  EnteredWindow {
+    /// Identifier of the device whose cursor entered the window.
+    device_id: u32,
+  },
 }
 
 /// Generic Event Enum which encapsulates all possible events that will be

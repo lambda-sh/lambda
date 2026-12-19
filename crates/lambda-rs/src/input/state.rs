@@ -13,36 +13,77 @@ use crate::events::{
   Mouse,
 };
 
-/// Each binding transitions once, even when several controls share it.
+/// Tracks one physical input shared by every action and axis that uses it.
+///
+/// A repeated press or release leaves this state unchanged. Actions use
+/// the stored indices to update only the mappings affected by a transition.
 #[derive(Debug, Default)]
 struct BindingState {
+  /// Whether the key or mouse button is currently down.
   held: bool,
+
+  /// Indices into `InputState::actions` for every action using this binding.
+  /// Axis-only bindings leave this list empty.
   actions: Vec<usize>,
 }
 
-/// Current count and transitions accumulated since the last frame.
+/// Tracks the combined state of all bindings for one named action.
+///
+/// An action is held while at least one of its bindings is down. Both
+/// transition flags can be set during the same frame.
 #[derive(Debug, Default)]
 struct ActionState {
+  /// Number of distinct bindings currently held. Zero means the action
+  /// is idle.
   active_bindings: usize,
+
+  /// Whether the action changed from idle to held during this frame.
   just_pressed: bool,
+
+  /// Whether the action changed from held to idle during this frame.
   just_released: bool,
 }
 
 /// Tracks the digital controls of one component or standalone event stream.
+///
+/// Construct a state from an [`InputMap`] to compile its named controls and
+/// initialize every binding as released. The default state has an empty
+/// configuration. Each state owns its configuration and progresses
+/// independently, even when another state receives the same events.
+///
+/// Components can expose their state to the application runtime through
+/// [`Component::input_state`](crate::component::Component::input_state).
+/// Standalone consumers advance it with [`Self::process_event`],
+/// [`Self::end_frame`] and [`Self::reset`]. Reads never consume transitions.
 #[derive(Debug, Default)]
 pub struct InputState {
+  /// Combined event categories required by all configured actions and axes.
+  /// Computed at construction for startup validation and subscriptions.
   required_mask: EventMask,
 
+  /// State for each distinct key or mouse button in the map. Shared
+  /// bindings have one held flag regardless of how many controls use them.
   bindings: HashMap<InputBinding, BindingState>,
 
+  /// Maps case-sensitive action names to stable indices in `actions`.
   action_indices: HashMap<String, usize>,
+
+  /// Held counts and frame transitions for registered actions. Indexed
+  /// by `action_indices` and by the action lists in `bindings`.
   actions: Vec<ActionState>,
 
+  /// Named digital axes stored as pairs of binding lists, positive at
+  /// index zero and negative at index one. Queries resolve their held
+  /// values through `bindings`.
   axes: HashMap<String, [Vec<InputBinding>; 2]>,
 }
 
 impl InputState {
   /// Compiles a map into neutral state with direct binding lookups.
+  ///
+  /// Builds the reverse binding-to-action index and determines which event
+  /// categories the state needs. The configuration remains fixed for the
+  /// lifetime of this state.
   ///
   /// # Arguments
   /// - `map`: Completed configuration consumed by this state.
@@ -98,12 +139,14 @@ impl InputState {
   ///
   /// Unknown keys, unbound inputs, unrelated events and repeated states
   /// have no effect. Each bound key or button contributes at most once.
+  /// Standalone consumers should filter platform repeat events and stop
+  /// applying input while their window is unfocused.
   ///
   /// # Arguments
   /// - `event`: The borrowed Lambda event to process.
   ///
   /// # Returns
-  /// Updates the affected controls in place.
+  /// Returns unit after updating the affected controls in place.
   pub fn process_event(&mut self, event: &Events) {
     let (binding, pressed) = match event {
       Events::Keyboard { event, .. } => match event {
@@ -155,6 +198,12 @@ impl InputState {
   }
 
   /// Resolves an action name without allocating during updates.
+  ///
+  /// # Arguments
+  /// - `name`: Case-sensitive name of a configured action.
+  ///
+  /// # Returns
+  /// The action's current state, or `None` if the name is unregistered.
   fn action(&self, name: &str) -> Option<&ActionState> {
     let index = *self.action_indices.get(name)?;
 
@@ -176,6 +225,8 @@ impl InputState {
 
   /// Checks for a transition from idle to held in the current frame.
   ///
+  /// The flag remains set until [`Self::end_frame`] or [`Self::reset`].
+  ///
   /// # Arguments
   /// - `name`: Case-sensitive action name.
   ///
@@ -187,6 +238,8 @@ impl InputState {
   }
 
   /// Checks for a transition from held to idle in the current frame.
+  ///
+  /// The flag remains set until [`Self::end_frame`] or [`Self::reset`].
   ///
   /// # Arguments
   /// - `name`: Case-sensitive action name.
@@ -204,8 +257,9 @@ impl InputState {
   /// - `name`: Case-sensitive axis name.
   ///
   /// # Returns
-  /// Each active side contributes once. Opposing sides cancel, and an
-  /// unknown or inactive axis returns zero.
+  /// `1.0` if only the positive side is held, `-1.0` if only the negative
+  /// side is held, or `0.0` if both or neither side is held. Unknown axis
+  /// names return `0.0`. Each side contributes at most once.
   pub fn get_axis(&self, name: &str) -> f32 {
     let Some([positive, negative]) = self.axes.get(name) else {
       return 0.0;
@@ -227,8 +281,11 @@ impl InputState {
 
   /// Clears both transition flags while preserving held inputs.
   ///
+  /// Call after consumers finish reading the current frame. The application
+  /// runtime performs this automatically after all updates and renders.
+  ///
   /// # Returns
-  /// Advances this state to the next input frame in place.
+  /// Returns unit after advancing this state to the next input frame.
   pub fn end_frame(&mut self) {
     for action in &mut self.actions {
       action.just_pressed = false;
@@ -238,8 +295,11 @@ impl InputState {
 
   /// Clears held inputs and pending transitions without emitting releases.
   ///
+  /// Use when input delivery can be interrupted, such as on focus loss.
+  /// The next physical press is needed to activate a control again.
+  ///
   /// # Returns
-  /// Restores neutral state and retains the original configuration.
+  /// Returns unit after restoring neutral state and retaining the map.
   pub fn reset(&mut self) {
     for binding in self.bindings.values_mut() {
       binding.held = false;

@@ -34,7 +34,16 @@ use lambda::{
   },
 };
 
-/// Set the complete map before the runtime indexes component subscriptions.
+/// Creates the movement and selection bindings for the demo.
+///
+/// Arrow keys and A/D drive the horizontal axis. Space and the left
+/// mouse button activate the same selection action.
+///
+/// # Returns
+/// A neutral mapped state ready to be assigned before runtime startup.
+///
+/// # Errors
+/// Returns the registration error if either control definition is invalid.
 fn controls() -> Result<InputState, InputMapError> {
   let mut map = InputMap::new();
 
@@ -61,27 +70,51 @@ fn controls() -> Result<InputState, InputMapError> {
   return Ok(InputState::new(map));
 }
 
-/// Own the input state alongside the position and count that it controls.
+/// Presents the movement and selection controls in a rendered demo window.
 #[derive(Default)]
 struct InputDemo {
+  /// Component-owned state updated automatically by the runtime.
   input: InputState,
 
+  /// Normalized horizontal marker position, clamped to `[-1.0, 1.0]`.
   position: f32,
+  /// Most recently observed axis value, retained for logging direction changes.
   direction: f32,
+  /// Number of frames in which the selection action became held.
   selections: u32,
 
+  /// Rendering resources created on attachment and cleared on detachment.
   display: Option<display::Display>,
 }
 
 impl Component<ComponentResult, String> for InputDemo {
+  /// Returns the categories required by the movement and selection bindings.
+  ///
+  /// # Returns
+  /// The combined keyboard and mouse subscription mask.
   fn event_mask(&self) -> EventMask {
     return self.input.required_event_mask();
   }
 
+  /// Exposes the demo's state for automatic runtime input processing.
+  ///
+  /// # Returns
+  /// A mutable reference to the component-owned input state.
   fn input_state(&mut self) -> Option<&mut InputState> {
     return Some(&mut self.input);
   }
 
+  /// Logs individual cursor moves and button events with their coordinates.
+  ///
+  /// # Arguments
+  /// - `event`: Raw mouse event, whose position is measured in physical pixels.
+  ///
+  /// # Returns
+  /// `Ok(())` after logging a move, press, or release, or ignoring other
+  /// mouse activity.
+  ///
+  /// # Errors
+  /// This handler does not return errors.
   fn on_mouse_event(&mut self, event: &Mouse) -> Result<(), String> {
     // Keep every click's coordinates, even across several events per frame.
     match event {
@@ -98,6 +131,17 @@ impl Component<ComponentResult, String> for InputDemo {
     return Ok(());
   }
 
+  /// Advances marker movement and counts newly pressed selection actions.
+  ///
+  /// # Arguments
+  /// - `elapsed`: Time since the previous update, capped at 100 milliseconds
+  ///   for movement so a long idle wait cannot cause a large jump.
+  ///
+  /// # Returns
+  /// `ComponentResult::Success` after updating the demo state.
+  ///
+  /// # Errors
+  /// This handler does not return errors.
   fn on_update(
     &mut self,
     elapsed: &Duration,
@@ -121,6 +165,20 @@ impl Component<ComponentResult, String> for InputDemo {
     return Ok(ComponentResult::Success);
   }
 
+  /// Creates the demo's rendering resources when attached to the runtime.
+  ///
+  /// # Arguments
+  /// - `context`: Active render context that will own the pass and pipeline.
+  ///
+  /// # Returns
+  /// `ComponentResult::Success` after creating the display.
+  ///
+  /// # Errors
+  /// This handler does not return errors.
+  ///
+  /// # Panics
+  /// May panic if the renderer cannot compile the shaders or create
+  /// the display pipeline.
   fn on_attach(
     &mut self,
     context: &mut RenderContext,
@@ -130,6 +188,13 @@ impl Component<ComponentResult, String> for InputDemo {
     return Ok(ComponentResult::Success);
   }
 
+  /// Builds render commands for the current marker and selection count.
+  ///
+  /// # Arguments
+  /// - `context`: Active render context used to obtain the surface dimensions.
+  ///
+  /// # Returns
+  /// Commands for drawing the display, or an empty vector before attachment.
   fn on_render(&mut self, context: &mut RenderContext) -> Vec<RenderCommand> {
     let Some(display) = &self.display else {
       return Vec::new();
@@ -143,6 +208,16 @@ impl Component<ComponentResult, String> for InputDemo {
     );
   }
 
+  /// Discards the demo's display handles on detachment.
+  ///
+  /// # Arguments
+  /// - The active render context, unused because it owns the resources.
+  ///
+  /// # Returns
+  /// `ComponentResult::Success` after discarding the display.
+  ///
+  /// # Errors
+  /// This handler does not return errors.
   fn on_detach(
     &mut self,
     _: &mut RenderContext,
@@ -153,6 +228,20 @@ impl Component<ComponentResult, String> for InputDemo {
   }
 }
 
+/// Runs the demo with the event loop policy selected on the command line.
+///
+/// The optional argument accepts `poll`, `wait`, or `wait-until`.
+///
+/// # Returns
+/// `Ok(())` after the runtime finishes normally.
+///
+/// # Errors
+/// Returns a message for an unknown policy, invalid input configuration,
+/// or runtime initialization error.
+///
+/// # Panics
+/// May panic if the platform cannot initialize a native window or event
+/// loop, or the demo renderer cannot create its resources.
 fn main() -> Result<(), String> {
   let policy = match std::env::args().nth(1).as_deref() {
     None | Some("poll") => EventLoopPolicy::Poll,

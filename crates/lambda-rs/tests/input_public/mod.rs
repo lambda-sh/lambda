@@ -1,4 +1,9 @@
 //! Exercise input mapping entirely through Lambda's public API.
+//!
+//! This integration test module is compiled outside the library crate. It
+//! checks independent maps and compares bounded event sequences against a
+//! separate reference model. The library's `input::tests` module contains
+//! focused cases for validation and individual input rules.
 
 use std::time::Instant;
 
@@ -22,17 +27,28 @@ use self::Operation::*;
 const SPACE: InputBinding = InputBinding::Key(VirtualKey::Space);
 const LEFT: InputBinding = InputBinding::MouseButton(Button::Left);
 
-/// One standalone input operation. True denotes a physical press.
+/// One operation in the standalone input stream supplied to the model.
 #[derive(Clone, Copy, Debug)]
 enum Operation {
+  /// Space key transition. True is a press and false is a release.
   Space(bool),
+  /// Left mouse button transition. True is a press and false is a release.
   Left(bool),
+  /// Advance the frame while preserving held inputs.
   EndFrame,
+  /// Reset held inputs and pending transitions.
   Reset,
 }
 
 impl Operation {
-  /// Delivers a real Lambda event or advances the standalone lifecycle.
+  /// Delivers a Lambda event or advances the standalone state lifecycle.
+  ///
+  /// # Arguments
+  /// - `state`: Public input state receiving the operation.
+  ///
+  /// # Returns
+  /// Returns unit after processing the event, ending the frame or resetting
+  /// the state.
   fn apply(self, state: &mut InputState) {
     let issued_at = Instant::now();
 
@@ -82,7 +98,18 @@ impl Operation {
   }
 }
 
-/// Expose the same names in two independent configurations.
+/// Builds an independent state with the common action and axis names.
+///
+/// # Arguments
+/// - `bindings`: Inputs that activate the `select` action.
+/// - `positive`: Input that contributes positively to `horizontal`.
+/// - `negative`: Input that contributes negatively to `horizontal`.
+///
+/// # Returns
+/// A neutral state with the supplied bindings in its own configuration.
+///
+/// # Panics
+/// Panics if the supplied test configuration fails registration.
 fn controls(
   bindings: &[InputBinding],
   positive: InputBinding,
@@ -99,7 +126,14 @@ fn controls(
   return InputState::new(map);
 }
 
-/// Read the held value, both edges and the signed axis as one observation.
+/// Reads the configured action and axis as one observable snapshot.
+///
+/// # Arguments
+/// - `state`: Public input state to query.
+///
+/// # Returns
+/// A tuple containing the `select` held, just-pressed and just-released
+/// flags, followed by the `horizontal` axis value.
 fn read(state: &InputState) -> (bool, bool, bool, f32) {
   return (
     state.is_action_held("select"),

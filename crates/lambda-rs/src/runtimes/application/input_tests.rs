@@ -1,4 +1,8 @@
 //! Input mapping tests that exercise the runtime without opening a window.
+//!
+//! These tests use the private runtime helpers for mask validation, raw
+//! dispatch, repeat filtering, focus changes and frame cleanup. They verify
+//! automatic component integration alongside the standalone state tests.
 
 use std::{
   cell::RefCell,
@@ -22,24 +26,42 @@ use crate::{
   },
 };
 
-/// Action names and press flags observed in callback order.
+/// Shared log of action names and press flags observed in callback order.
+///
+/// Multiple fixture components can append to the same log to verify
+/// dispatch order and whether callbacks observe the latest mapped input.
 type Observations = Rc<RefCell<Vec<(&'static str, bool)>>>;
 
 /// Component with an explicit subscription and a component-owned state.
 #[derive(Default)]
 struct InputComponent {
+  /// Event categories explicitly declared by this fixture.
   mask: EventMask,
+  /// Owned state exposed to automatic mapping when enabled.
   input: InputState,
+  /// Name of the action sampled inside callbacks.
   action: &'static str,
+  /// Shared record of callback order and observed press edges.
   observations: Observations,
 
+  /// Whether the raw keyboard callback should return a fixture error.
   fail_keyboard: bool,
+  /// Whether the update callback should return a fixture error.
   fail_update: bool,
+  /// Number of simulation steps to record during a successful update.
   simulation_steps: usize,
+  /// Whether the fixture opts out of mapping while retaining raw delivery.
   raw_only: bool,
 }
 
 impl Component<ComponentResult, String> for InputComponent {
+  /// Rejects attachment to ensure startup validation runs first.
+  ///
+  /// # Arguments
+  /// - The render context, unused because attachment must never succeed.
+  ///
+  /// # Panics
+  /// Always panics. The input runtime fixtures must never open a window.
   fn on_attach(
     &mut self,
     _: &mut RenderContext,
@@ -47,6 +69,16 @@ impl Component<ComponentResult, String> for InputComponent {
     panic!("invalid subscriptions must fail before attachment");
   }
 
+  /// Completes detachment without renderer resources.
+  ///
+  /// # Arguments
+  /// - The unused render context.
+  ///
+  /// # Returns
+  /// `ComponentResult::Success`.
+  ///
+  /// # Errors
+  /// This handler does not return errors.
   fn on_detach(
     &mut self,
     _: &mut RenderContext,
@@ -54,10 +86,18 @@ impl Component<ComponentResult, String> for InputComponent {
     return Ok(ComponentResult::Success);
   }
 
+  /// Returns the fixture's configured subscription mask.
+  ///
+  /// # Returns
+  /// The mask assigned by the test scenario.
   fn event_mask(&self) -> EventMask {
     return self.mask;
   }
 
+  /// Exposes the mapped input state unless the fixture is raw-only.
+  ///
+  /// # Returns
+  /// A mutable state reference, or `None` for a raw-only listener.
   fn input_state(&mut self) -> Option<&mut InputState> {
     if self.raw_only {
       return None;
@@ -66,6 +106,16 @@ impl Component<ComponentResult, String> for InputComponent {
     return Some(&mut self.input);
   }
 
+  /// Records the mapped press edge observed by the raw keyboard handler.
+  ///
+  /// # Arguments
+  /// - The raw key event, unused because the test inspects the mapped state.
+  ///
+  /// # Returns
+  /// `Ok(())` after adding an observation to the shared log.
+  ///
+  /// # Errors
+  /// Returns the fixture's keyboard failure when `fail_keyboard` is set.
   fn on_keyboard_event(&mut self, _: &Key) -> Result<(), String> {
     self
       .observations
@@ -79,6 +129,16 @@ impl Component<ComponentResult, String> for InputComponent {
     return Ok(());
   }
 
+  /// Records a frame observation and one observation per simulation step.
+  ///
+  /// # Arguments
+  /// - The elapsed frame duration, unused by the simulated update.
+  ///
+  /// # Returns
+  /// `ComponentResult::Success` after recording the observations.
+  ///
+  /// # Errors
+  /// Returns the fixture's update failure when `fail_update` is set.
   fn on_update(&mut self, _: &Duration) -> Result<ComponentResult, String> {
     let mut observations = self.observations.borrow_mut();
     observations
@@ -96,12 +156,26 @@ impl Component<ComponentResult, String> for InputComponent {
     return Ok(ComponentResult::Success);
   }
 
+  /// Leaves actual rendering to the injected frame callback in the test.
+  ///
+  /// # Arguments
+  /// - The unused render context.
+  ///
+  /// # Returns
+  /// An empty command list.
   fn on_render(&mut self, _: &mut RenderContext) -> Vec<RenderCommand> {
     return Vec::new();
   }
 }
 
-/// A keyboard action plus an axis whose negative side needs the mouse.
+/// Creates a state with a keyboard action and a mixed keyboard/mouse axis.
+///
+/// # Returns
+/// Neutral `select` and `horizontal` controls that require keyboard and
+/// mouse event categories.
+///
+/// # Panics
+/// Panics if either fixed test definition fails registration.
 fn mixed_input() -> InputState {
   let mut map = InputMap::new();
   let key = InputBinding::Key(VirtualKey::Space);
@@ -169,7 +243,17 @@ fn input_mask_validation_accepts_empty_maps_and_supersets() {
   assert_eq!(validate_input_masks(&mut components), Ok(()));
 }
 
-/// A subscriber records its own action as observed inside the raw handler.
+/// Creates a subscriber that records its mapped action in raw callbacks.
+///
+/// # Arguments
+/// - `action`: Name of the action to bind to Space and observe.
+///
+/// # Returns
+/// A fixture with a neutral keyboard-only input map and empty observation
+/// log.
+///
+/// # Panics
+/// Panics if action registration fails.
 fn keyboard_component(action: &'static str) -> InputComponent {
   let mut map = InputMap::new();
 

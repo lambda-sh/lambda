@@ -38,19 +38,35 @@ void main() {
 }
 "#;
 
+/// Fragment shader that outputs the interpolated rectangle color.
 const FRAGMENT: &str = include_str!(concat!(
   env!("CARGO_MANIFEST_DIR"),
   "/../../crates/lambda-rs/assets/shaders/triangles.frag"
 ));
 
-/// Rendering resources owned by the demo's render context.
+/// References the rendering resources owned by the demo's render context.
+///
+/// A single pass and pipeline render the track, selection marker and
+/// counter. Rectangles supply their own immediate color and geometry data.
 pub(super) struct Display {
+  /// Handle to the render pass that clears and draws the demo surface.
   pass: ResourceId,
+  /// Handle to the pipeline that draws colored rectangles.
   pipeline: ResourceId,
 }
 
 impl Display {
-  /// Create the reusable rectangle pipeline during attachment.
+  /// Creates the reusable rectangle pipeline during attachment.
+  ///
+  /// # Arguments
+  /// - `context`: Active render context used for surface formats, shader
+  ///   pipeline creation and resource attachment.
+  ///
+  /// # Returns
+  /// Display handles referencing the attached pass and pipeline.
+  ///
+  /// # Panics
+  /// May panic if shader compilation or render pipeline creation fails.
   pub(super) fn new(context: &mut RenderContext) -> Self {
     let mut shaders = ShaderBuilder::new();
 
@@ -92,7 +108,18 @@ impl Display {
     };
   }
 
-  /// Keep the marker on the track and highlight it while either input is held.
+  /// Builds the track, marker and selection counter render commands.
+  ///
+  /// # Arguments
+  /// - `(width, height)`: Surface dimensions in physical pixels.
+  /// - `position`: Horizontal marker position in the normalized range
+  ///   `[-1.0, 1.0]`.
+  /// - `selections`: Number of selection presses to display as decimal digits.
+  /// - `held`: Whether the selection action is held, which changes the
+  ///   accent color of the marker and counter.
+  ///
+  /// # Returns
+  /// A complete render pass command sequence that draws the current demo.
   pub(super) fn draw(
     &self,
     (width, height): (u32, u32),

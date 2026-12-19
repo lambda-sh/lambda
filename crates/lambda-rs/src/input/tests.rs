@@ -1,4 +1,9 @@
-//! Contract tests for named digital controls.
+//! Unit tests for input registration and state transitions.
+//!
+//! These focused cases run inside the library crate and cover individual
+//! validation rules, held values, frame transitions, digital axes, and
+//! required event categories. The external `input_public` integration tests
+//! exercise complete input sequences using only the exported API.
 
 use std::time::Instant;
 
@@ -126,7 +131,15 @@ fn input_axis_registration_rejects_invalid_definitions_in_order() {
   assert_eq!(map.axis("move").unwrap().negative, [LEFT_BUTTON]);
 }
 
-/// Produces a borrowed-event test fixture for either kind of binding.
+/// Constructs an event for a simulated physical binding transition.
+///
+/// # Arguments
+/// - `binding`: Key or button to press or release.
+/// - `pressed`: True for a press, false for a release.
+///
+/// # Returns
+/// A keyboard or mouse event with deterministic fixture data and the
+/// current timestamp.
 fn transition(binding: InputBinding, pressed: bool) -> Events {
   let issued_at = Instant::now();
 
@@ -170,7 +183,13 @@ fn transition(binding: InputBinding, pressed: bool) -> Events {
   };
 }
 
-/// Configures two alternative bindings for a single action.
+/// Configures Space and the left mouse button for one selection action.
+///
+/// # Returns
+/// A neutral input state containing the `select` action.
+///
+/// # Panics
+/// Panics if this fixed test registration is rejected.
 fn selection_state() -> InputState {
   let mut map = InputMap::new();
   map.add_action("select", &[SPACE, LEFT_BUTTON]).unwrap();
@@ -237,7 +256,16 @@ fn input_held_ignores_unrelated_events() {
   }
 }
 
-/// Reads twice to check that observing either edge never consumes it.
+/// Reads the selection state twice to verify that queries preserve edges.
+///
+/// # Arguments
+/// - `state`: Configured input state to inspect.
+/// - `held`: Expected held value of the `select` action.
+/// - `pressed`: Expected press transition in the current frame.
+/// - `released`: Expected release transition in the current frame.
+///
+/// # Panics
+/// Panics if either read differs from the expected values.
 fn assert_selection(
   state: &InputState,
   held: bool,
