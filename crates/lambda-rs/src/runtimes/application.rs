@@ -150,6 +150,28 @@ pub struct ApplicationRuntime {
 
 impl ApplicationRuntime {}
 
+/// Last physical cursor position reported for the runtime's window.
+#[derive(Default)]
+struct CursorPosition {
+  x: f64,
+  y: f64,
+}
+
+impl CursorPosition {
+  /// Records movement before listener filtering and snapshots the coordinates.
+  fn moved(&mut self, x: f64, y: f64) -> Mouse {
+    self.x = x;
+    self.y = y;
+    return Mouse::Moved {
+      x,
+      y,
+      dx: 0.0,
+      dy: 0.0,
+      device_id: 0,
+    };
+  }
+}
+
 fn format_component_handler_failure(error: &String) -> String {
   return format!(
     "A component has panicked while handling an event. {:?}",
@@ -305,6 +327,7 @@ impl Runtime<(), String> for ApplicationRuntime {
     });
 
     let mut current_frame = Instant::now();
+    let mut cursor = CursorPosition::default();
     let mut runtime_result: Box<Result<(), String>> = Box::new(Ok(()));
 
     event_loop.run_forever_with_policy(
@@ -380,13 +403,7 @@ impl Runtime<(), String> for ApplicationRuntime {
               device_id: _,
               position,
             } => Some(Events::Mouse {
-              event: Mouse::Moved {
-                x: position.x,
-                y: position.y,
-                dx: 0.0,
-                dy: 0.0,
-                device_id: 0,
-              },
+              event: cursor.moved(position.x, position.y),
               issued_at: Instant::now(),
             }),
             WinitWindowEvent::CursorEntered { device_id: _ } => {
@@ -630,6 +647,33 @@ mod tests {
     },
     render::RenderContext,
   };
+
+  /// Translation retains fractional positions even without any listeners.
+  #[test]
+  fn cursor_sample_keeps_each_move_and_tracks_the_latest_position() {
+    let mut cursor = CursorPosition::default();
+    assert_eq!((cursor.x, cursor.y), (0.0, 0.0));
+    let first = cursor.moved(12.5, -3.25);
+    assert_eq!((cursor.x, cursor.y), (12.5, -3.25));
+    let second = cursor.moved(40.0, 50.0);
+    assert_eq!((cursor.x, cursor.y), (40.0, 50.0));
+    assert!(matches!(
+      first,
+      Mouse::Moved {
+        x: 12.5,
+        y: -3.25,
+        ..
+      }
+    ));
+    assert!(matches!(
+      second,
+      Mouse::Moved {
+        x: 40.0,
+        y: 50.0,
+        ..
+      }
+    ));
+  }
 
   #[derive(Default)]
   struct RecordingComponent {
