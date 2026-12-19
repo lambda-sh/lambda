@@ -1631,6 +1631,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lambda-rs-profiler"
+version = "2023.1.30"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

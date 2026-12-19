@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "session": 73,
+  "elapsed_ns": 12000000,
+  "metrics": [
+    {"id": 1, "key": "game.update", "stream": "runtime", "kind": "scope", "unit": "ns", "aggregation": "sum"},
+    {"id": 2, "key": "physics.step", "stream": "physics", "kind": "scope", "unit": "ns", "aggregation": "sum"},
+    {"id": 3, "key": "game.worker", "stream": "application", "kind": "scope", "unit": "ns", "aggregation": "sum"}
+  ],
+  "coverage": [
+    {"stream": "runtime", "start_ns": 0, "end_ns": 12000000, "status": "complete"},
+    {"stream": "physics", "start_ns": 0, "end_ns": 12000000, "status": "complete"},
+    {"stream": "application", "start_ns": 0, "end_ns": 12000000, "status": "complete"}
+  ],
+  "scopes": [
+    {"metric": 1, "count": 1, "inclusive_ns": 12000000, "self_ns": 3000000},
+    {"metric": 2, "count": 1, "inclusive_ns": 9000000, "self_ns": 9000000},
+    {"metric": 3, "count": 1, "inclusive_ns": 8000000, "self_ns": 8000000}
+  ]
+}

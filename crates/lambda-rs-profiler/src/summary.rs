@@ -1,0 +1,176 @@
+//! Versioned summary input for offline analysis and application history.
+
+use std::{
+  collections::{
+    HashMap,
+    HashSet,
+  },
+  error::Error,
+  fmt,
+  io::{
+    self,
+    Read,
+  },
+};
+
+use serde::{
+  Deserialize,
+  Serialize,
+};
+
+use crate::{
+  Aggregation,
+  Coverage,
+  MetricDefinition,
+  MetricKind,
+  ScopeTotals,
+  SessionId,
+};
+
+/// File format understood by the summary reader.
+pub const SUMMARY_VERSION: u32 = 1;
+
+/// A summary is a bounded overview, separate from detailed captures.
+const MAXIMUM_SUMMARY_BYTES: u64 = 16 * 1024 * 1024;
+
+/// An invalid measurement or an unreadable summary.
+#[derive(Debug)]
+pub enum SummaryError {
+  /// Reading the source failed.
+  Input(io::Error),
+  /// The JSON payload is malformed or missing required fields.
+  Decode(serde_json::Error),
+  /// This file requires a different reader version.
+  UnsupportedVersion(u32),
+  /// The data violates a measurement invariant.
+  Invalid(String),
+}
+
+impl fmt::Display for SummaryError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    return match self {
+      Self::Input(error) => write!(formatter, "cannot read summary: {error}"),
+      Self::Decode(error) => write!(formatter, "invalid summary: {error}"),
+      Self::UnsupportedVersion(version) => write!(
+        formatter,
+        "unsupported summary version {version}, expected {SUMMARY_VERSION}"
+      ),
+      Self::Invalid(message) => formatter.write_str(message),
+    };
+  }
+}
+
+impl Error for SummaryError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    return match self {
+      Self::Input(error) => Some(error),
+      Self::Decode(error) => Some(error),
+      _ => None,
+    };
+  }
+}
+
+/// Read the version before interpreting any version-specific fields.
+#[derive(Deserialize)]
+struct Header {
+  version: u32,
+}
+
+/// Session metadata and cumulative measurements independent of event storage.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Summary {
+  /// Format revision of this summary.
+  pub version: u32,
+  /// Recording that owns every local identifier.
+  pub session: SessionId,
+  /// Wall duration on the monotonic session clock, including observed waits.
+  pub elapsed_ns: u64,
+  /// Metric definitions in registration order.
+  pub metrics: Vec<MetricDefinition>,
+  /// Intervals describing stream availability.
+  pub coverage: Vec<Coverage>,
+  /// Measurements aggregated by scope definition.
+  pub scopes: Vec<ScopeTotals>,
+}
+
+impl Summary {
+  /// Read and validate a summary without opening capture data.
+  ///
+  /// # Arguments
+  /// - `source` - A finite JSON stream of at most 16 MiB.
+  ///
+  /// # Returns
+  /// The supported summary with checked definitions, coverage, and totals.
+  ///
+  /// # Errors
+  /// Returns a source, decoding, version, or measurement validation error.
+  pub fn read(source: impl Read) -> Result<Self, SummaryError> {
+    let mut bytes = Vec::new();
+    source
+      .take(MAXIMUM_SUMMARY_BYTES + 1)
+      .read_to_end(&mut bytes)
+      .map_err(SummaryError::Input)?;
+    if bytes.len() as u64 > MAXIMUM_SUMMARY_BYTES {
+      return Err(SummaryError::Invalid(
+        "summary exceeds the 16 MiB input limit".into(),
+      ));
+    }
+    let header: Header =
+      serde_json::from_slice(&bytes).map_err(SummaryError::Decode)?;
+    if header.version != SUMMARY_VERSION {
+      return Err(SummaryError::UnsupportedVersion(header.version));
+    }
+    let summary: Self =
+      serde_json::from_slice(&bytes).map_err(SummaryError::Decode)?;
+    summary.validate()?;
+    return Ok(summary);
+  }
+
+  /// Check dictionary uniqueness and all references before aggregation.
+  fn validate(&self) -> Result<(), SummaryError> {
+    let mut definitions = HashMap::new();
+    let mut names = HashSet::new();
+    for metric in &self.metrics {
+      if metric.key.trim().is_empty()
+        || metric.unit.trim().is_empty()
+        || !names.insert(metric.key.as_str())
+        || definitions.insert(metric.id, metric.kind).is_some()
+      {
+        return Err(SummaryError::Invalid(format!(
+          "empty or conflicting metric definition for {:?} ({})",
+          metric.id, metric.key
+        )));
+      }
+      if metric.kind == MetricKind::Scope
+        && (metric.unit != "ns" || metric.aggregation != Aggregation::Sum)
+      {
+        return Err(SummaryError::Invalid(format!(
+          "scope {} requires summed nanoseconds, found {:?} {}",
+          metric.key, metric.aggregation, metric.unit
+        )));
+      }
+    }
+    for range in &self.coverage {
+      if range.start_ns > range.end_ns || range.end_ns.0 > self.elapsed_ns {
+        return Err(SummaryError::Invalid(format!(
+          "invalid coverage range for {:?}",
+          range.stream
+        )));
+      }
+    }
+    let mut seen = HashSet::new();
+    for scope in &self.scopes {
+      if definitions.get(&scope.metric) != Some(&MetricKind::Scope)
+        || !seen.insert(scope.metric)
+        || scope.count == 0
+        || scope.self_ns.is_some_and(|time| time > scope.inclusive_ns)
+      {
+        return Err(SummaryError::Invalid(format!(
+          "unknown, duplicate, or inconsistent scope total for {:?}",
+          scope.metric
+        )));
+      }
+    }
+    return Ok(());
+  }
+}
