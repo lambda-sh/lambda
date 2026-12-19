@@ -42,19 +42,24 @@
 //!     elapsed: &std::time::Duration,
 //!   ) -> Result<ComponentResult, String> {
 //!     self.position += self.input.get_axis("move") * elapsed.as_secs_f32();
+//!
 //!     if self.input.is_action_just_pressed("select") {
 //!       self.selections += 1;
 //!     }
+//!
 //!     return Ok(ComponentResult::Success);
 //!   }
+//!
 //! # fn on_attach(&mut self, _: &mut RenderContext)
 //! #   -> Result<ComponentResult, String> {
 //! #   return Ok(ComponentResult::Success);
 //! # }
+//!
 //! # fn on_detach(&mut self, _: &mut RenderContext)
 //! #   -> Result<ComponentResult, String> {
 //! #   return Ok(ComponentResult::Success);
 //! # }
+//!
 //! # fn on_render(&mut self, _: &mut RenderContext) -> Vec<RenderCommand> {
 //! #   return Vec::new();
 //! # }
@@ -62,24 +67,30 @@
 //!
 //! # fn main() -> Result<(), InputMapError> {
 //! let mut map = InputMap::new();
+//!
 //! map.add_action("select", &[
 //!   InputBinding::Key(VirtualKey::Space),
 //!   InputBinding::MouseButton(Button::Left),
 //! ])?;
+//!
 //! map.add_axis(
 //!   "move",
 //!   &[InputBinding::Key(VirtualKey::KeyD)],
 //!   &[InputBinding::Key(VirtualKey::KeyA)],
 //! )?;
+//!
 //! let input = InputState::new(map);
 //! let categories = EventMask::KEYBOARD | EventMask::MOUSE;
 //! assert_eq!(input.required_event_mask(), categories);
+//!
 //! let runtime = ApplicationRuntimeBuilder::new("Player")
 //!   .with_component(move |builder, mut player: Player| {
 //!     player.input = input;
+//!
 //!     return (builder, player);
 //!   })
 //!   .build();
+//!
 //! # Ok(())
 //! # }
 //! ```
@@ -98,9 +109,12 @@
 //! };
 //! # fn main() -> Result<(), InputMapError> {
 //! let mut map = InputMap::new();
+//!
 //! map.add_action("select", &[InputBinding::Key(VirtualKey::Space)])?;
+//!
 //! let mut input = InputState::new(map);
 //! let virtual_key = Some(VirtualKey::Space);
+//!
 //! for event in [
 //!   Key::Pressed { scan_code: 0, virtual_key },
 //!   Key::Released { scan_code: 0, virtual_key },
@@ -110,12 +124,15 @@
 //!     issued_at: std::time::Instant::now(),
 //!   });
 //! }
+//!
 //! assert!(!input.is_action_held("select"));
 //! assert!(input.is_action_just_pressed("select"));
 //! assert!(input.is_action_just_released("select"));
+//!
 //! input.end_frame();
 //! assert!(!input.is_action_just_pressed("select"));
 //! assert!(!input.is_action_just_released("select"));
+//!
 //! # Ok(())
 //! # }
 //! ```
@@ -139,6 +156,7 @@ use crate::events::{
 pub enum InputBinding {
   /// A key identified by its physical position.
   Key(VirtualKey),
+
   /// A mouse button, including additional numbered buttons.
   MouseButton(Button),
 }
@@ -148,6 +166,7 @@ pub enum InputBinding {
 pub struct InputAction {
   /// Exact, case-sensitive name.
   pub name: String,
+
   /// Distinct bindings in registration order.
   pub bindings: Vec<InputBinding>,
 }
@@ -157,8 +176,10 @@ pub struct InputAction {
 pub struct InputAxis {
   /// Exact, case-sensitive name.
   pub name: String,
+
   /// Bindings contributing positive movement.
   pub positive: Vec<InputBinding>,
+
   /// Bindings contributing negative movement.
   pub negative: Vec<InputBinding>,
 }
@@ -168,6 +189,7 @@ pub struct InputAxis {
 pub enum InputKind {
   /// A Boolean action.
   Action,
+
   /// A signed digital axis.
   Axis,
 }
@@ -177,10 +199,13 @@ pub enum InputKind {
 pub enum InputMapError {
   /// The name is empty or contains only whitespace.
   BlankName { name: String, kind: InputKind },
+
   /// A control of the same kind already uses this exact name.
   DuplicateName { name: String, kind: InputKind },
+
   /// The control has no bindings.
   EmptyBindings { name: String, kind: InputKind },
+
   /// The same input occurs on both sides of an axis.
   ConflictingBinding {
     name: String,
@@ -195,9 +220,11 @@ impl fmt::Display for InputMapError {
       Self::BlankName { name, kind } => {
         write!(formatter, "{kind:?} name {name:?} must contain text")
       }
+
       Self::DuplicateName { name, kind } => {
         write!(formatter, "{kind:?} {name:?} is already registered")
       }
+
       Self::ConflictingBinding {
         name,
         kind,
@@ -208,6 +235,7 @@ impl fmt::Display for InputMapError {
           "{kind:?} {name:?} uses {binding:?} on both sides"
         )
       }
+
       Self::EmptyBindings { name, kind } => {
         write!(formatter, "{kind:?} {name:?} needs at least one binding")
       }
@@ -237,24 +265,28 @@ fn validate_control(
       kind,
     });
   }
+
   if duplicate {
     return Err(InputMapError::DuplicateName {
       name: name.to_owned(),
       kind,
     });
   }
+
   if empty {
     return Err(InputMapError::EmptyBindings {
       name: name.to_owned(),
       kind,
     });
   }
+
   return Ok(());
 }
 
 /// Keeps the first occurrence of each binding in declaration order.
 fn unique_bindings(bindings: &[InputBinding]) -> Vec<InputBinding> {
   let mut seen = HashSet::new();
+
   return bindings
     .iter()
     .copied()
@@ -305,10 +337,12 @@ impl InputMap {
       self.action(name).is_some(),
       bindings.is_empty(),
     )?;
+
     self.actions.push(InputAction {
       name: name.to_owned(),
       bindings: unique_bindings(bindings),
     });
+
     return Ok(self);
   }
 
@@ -343,12 +377,14 @@ impl InputMap {
     negative: &[InputBinding],
   ) -> Result<&mut Self, InputMapError> {
     let kind = InputKind::Axis;
+
     validate_control(
       name,
       kind,
       self.axis(name).is_some(),
       positive.is_empty() && negative.is_empty(),
     )?;
+
     if let Some(&binding) =
       negative.iter().find(|binding| positive.contains(binding))
     {
@@ -358,11 +394,13 @@ impl InputMap {
         binding,
       });
     }
+
     self.axes.push(InputAxis {
       name: name.to_owned(),
       positive: unique_bindings(positive),
       negative: unique_bindings(negative),
     });
+
     return Ok(self);
   }
 }

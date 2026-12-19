@@ -32,6 +32,7 @@ struct InputComponent {
   input: InputState,
   action: &'static str,
   observations: Observations,
+
   fail_keyboard: bool,
   fail_update: bool,
   simulation_steps: usize,
@@ -61,6 +62,7 @@ impl Component<ComponentResult, String> for InputComponent {
     if self.raw_only {
       return None;
     }
+
     return Some(&mut self.input);
   }
 
@@ -69,9 +71,11 @@ impl Component<ComponentResult, String> for InputComponent {
       .observations
       .borrow_mut()
       .push((self.action, self.input.is_action_just_pressed(self.action)));
+
     if self.fail_keyboard {
       return Err("keyboard failure".into());
     }
+
     return Ok(());
   }
 
@@ -79,13 +83,16 @@ impl Component<ComponentResult, String> for InputComponent {
     let mut observations = self.observations.borrow_mut();
     observations
       .push((self.action, self.input.is_action_just_pressed(self.action)));
+
     if self.fail_update {
       return Err("update failure".into());
     }
+
     for _ in 0..self.simulation_steps {
       observations
         .push(("step", self.input.is_action_just_pressed(self.action)));
     }
+
     return Ok(ComponentResult::Success);
   }
 
@@ -98,6 +105,7 @@ impl Component<ComponentResult, String> for InputComponent {
 fn mixed_input() -> InputState {
   let mut map = InputMap::new();
   let key = InputBinding::Key(VirtualKey::Space);
+
   map.add_action("select", &[key]).unwrap();
   map
     .add_axis(
@@ -106,6 +114,7 @@ fn mixed_input() -> InputState {
       &[InputBinding::MouseButton(Button::Left)],
     )
     .unwrap();
+
   return InputState::new(map);
 }
 
@@ -121,10 +130,13 @@ fn input_mask_validation_reports_every_missing_category_before_startup() {
       .with_component(|builder, mut component: InputComponent| {
         component.mask = mask;
         component.input = mixed_input();
+
         return (builder, component);
       })
       .build();
+
     let error = runtime.run().unwrap_err();
+
     assert!(error.contains("Component 1"));
     assert_eq!(
       error.contains("EventMask::KEYBOARD"),
@@ -143,6 +155,7 @@ fn input_mask_validation_reports_every_missing_category_before_startup() {
 fn input_mask_validation_accepts_empty_maps_and_supersets() {
   let mut legacy = RecordingComponent::default();
   assert!(legacy.input_state().is_none());
+
   let mut components: Vec<Box<dyn Component<ComponentResult, String>>> = vec![
     Box::new(legacy),
     Box::new(InputComponent::default()),
@@ -152,15 +165,18 @@ fn input_mask_validation_accepts_empty_maps_and_supersets() {
       ..Default::default()
     }),
   ];
+
   assert_eq!(validate_input_masks(&mut components), Ok(()));
 }
 
 /// A subscriber records its own action as observed inside the raw handler.
 fn keyboard_component(action: &'static str) -> InputComponent {
   let mut map = InputMap::new();
+
   map
     .add_action(action, &[InputBinding::Key(VirtualKey::Space)])
     .unwrap();
+
   return InputComponent {
     mask: EventMask::KEYBOARD,
     input: InputState::new(map),
@@ -176,16 +192,20 @@ fn input_dispatch_updates_subscribers_in_order_before_raw_handlers() {
   let mut first = keyboard_component("jump");
   let observations = first.observations.clone();
   first.fail_keyboard = true;
+
   let mut second = keyboard_component("select");
   second.observations = observations.clone();
+
   let window = InputComponent {
     mask: EventMask::WINDOW,
     observations: observations.clone(),
     ..Default::default()
   };
+
   let mut components: Vec<Box<dyn Component<ComponentResult, String>>> =
     vec![Box::new(first), Box::new(window), Box::new(second)];
   let listeners = build_event_listener_index(&components);
+
   let event = Events::Keyboard {
     event: Key::Pressed {
       scan_code: 0,
@@ -193,10 +213,12 @@ fn input_dispatch_updates_subscribers_in_order_before_raw_handlers() {
     },
     issued_at: Instant::now(),
   };
+
   let mut errors = Vec::new();
   dispatch_event(&event.into(), &listeners, &mut components, |error| {
     errors.push(error)
   });
+
   assert_eq!(errors.len(), 1);
   assert!(errors[0].contains("keyboard failure"));
   assert_eq!(*observations.borrow(), [("jump", true), ("select", true)]);
@@ -210,6 +232,7 @@ fn input_dispatch_applies_mouse_buttons_only_after_the_mask_check() {
     input: mixed_input(),
     ..Default::default()
   };
+
   let event = TranslatedEvent::from(Events::Mouse {
     event: Mouse::Pressed {
       button: Button::Left,
@@ -219,9 +242,11 @@ fn input_dispatch_applies_mouse_buttons_only_after_the_mask_check() {
     },
     issued_at: Instant::now(),
   });
+
   dispatch_event_to_component(&event, EventMask::MOUSE, &mut component)
     .unwrap();
   assert_eq!(component.input.get_axis("horizontal"), 0.0);
+
   component.mask = EventMask::MOUSE;
   dispatch_event_to_component(&event, EventMask::MOUSE, &mut component)
     .unwrap();
@@ -234,6 +259,7 @@ fn input_dispatch_applies_mouse_buttons_only_after_the_mask_check() {
 fn input_repeat_preserves_raw_delivery_and_filters_synthetic_keys() {
   let mapped = keyboard_component("jump");
   let observations = mapped.observations.clone();
+
   let raw = InputComponent {
     action: "raw",
     raw_only: true,
@@ -241,15 +267,19 @@ fn input_repeat_preserves_raw_delivery_and_filters_synthetic_keys() {
     observations: observations.clone(),
     ..Default::default()
   };
+
   let mut components: Vec<Box<dyn Component<ComponentResult, String>>> =
     vec![Box::new(mapped), Box::new(raw)];
   let listeners = build_event_listener_index(&components);
   let key = WinitPhysicalKey::Code(VirtualKey::Space);
+
   for state in [ElementState::Pressed, ElementState::Released] {
     assert!(translate_key(key, state, true, false).is_none());
   }
+
   let press = translate_key(key, ElementState::Pressed, false, false).unwrap();
   let repeat = translate_key(key, ElementState::Pressed, false, true).unwrap();
+
   for (event, held, edge) in [
     (&press, true, true),
     (&repeat, true, false),
@@ -259,12 +289,15 @@ fn input_repeat_preserves_raw_delivery_and_filters_synthetic_keys() {
     dispatch_event(event, &listeners, &mut components, |error| {
       panic!("{error}")
     });
+
     assert_eq!(*observations.borrow(), [("jump", edge), ("raw", false)]);
     observations.borrow_mut().clear();
+
     let state = components[0].input_state().unwrap();
     assert_eq!(state.is_action_held("jump"), held);
     assert_eq!(state.is_action_just_pressed("jump"), edge);
     assert!(!state.is_action_just_released("jump"));
+
     if held && !edge {
       state.reset();
     } else {
@@ -287,8 +320,10 @@ fn input_frame_clears_edges_after_render_for_every_policy() {
       let observations = Observations::default();
       let mut components: Vec<Box<dyn Component<ComponentResult, String>>> =
         Vec::new();
+
       for fail_update in [true, false] {
         let mut input = mixed_input();
+
         // A quick tap followed by a hold sets both edges and the axis.
         for change in [
           ElementState::Pressed,
@@ -302,8 +337,10 @@ fn input_frame_clears_edges_after_render_for_every_policy() {
             false,
           )
           .unwrap();
+
           input.process_event(&event.event);
         }
+
         components.push(Box::new(InputComponent {
           action: "select",
           mask: input.required_event_mask(),
@@ -314,6 +351,7 @@ fn input_frame_clears_edges_after_render_for_every_policy() {
           ..Default::default()
         }));
       }
+
       for edge in [true, false] {
         frames.run_frame(
           &mut components,
@@ -330,14 +368,17 @@ fn input_frame_clears_edges_after_render_for_every_policy() {
             observations.borrow_mut().push(("failure", false));
           },
         );
+
         let mut expected =
           vec![("select", edge), ("failure", false), ("select", edge)];
         for _ in 0..simulation_steps {
           expected.push(("step", edge));
         }
         expected.push(("render", edge));
+
         assert_eq!(*observations.borrow(), expected, "{policy:?}");
         observations.borrow_mut().clear();
+
         for component in &mut components {
           let state = component.input_state().unwrap();
           assert!(state.is_action_held("select"));
@@ -362,10 +403,12 @@ fn input_focus_resets_all_maps_and_waits_for_a_fresh_press() {
     ..Default::default()
   };
   let observations = first.observations.clone();
+
   let mut components: Vec<Box<dyn Component<ComponentResult, String>>> =
     vec![Box::new(first), Box::new(keyboard_component("select"))];
   let listeners = build_event_listener_index(&components);
   let mut focus = InputFocus::default();
+
   let send =
     |components: &mut [Box<dyn Component<ComponentResult, String>>],
      focus: &InputFocus,
@@ -373,10 +416,12 @@ fn input_focus_resets_all_maps_and_waits_for_a_fresh_press() {
      repeat| {
       let key = WinitPhysicalKey::Code(VirtualKey::Space);
       let event = translate_key(key, change, false, repeat).unwrap();
+
       dispatch_event(&focus.filter(event), &listeners, components, |error| {
         panic!("{error}");
       });
     };
+
   let check =
     |components: &mut [Box<dyn Component<ComponentResult, String>>],
      held,
@@ -387,6 +432,7 @@ fn input_focus_resets_all_maps_and_waits_for_a_fresh_press() {
         assert_eq!(state.is_action_just_pressed("select"), held);
         assert_eq!(state.is_action_just_released("select"), released);
       }
+
       let state = components[0].input_state().unwrap();
       assert_eq!(state.get_axis("horizontal"), if held { 1.0 } else { 0.0 });
     };
@@ -395,16 +441,21 @@ fn input_focus_resets_all_maps_and_waits_for_a_fresh_press() {
   send(&mut components, &focus, ElementState::Released, false);
   send(&mut components, &focus, ElementState::Pressed, false);
   check(&mut components, true, true);
+
   focus.set_focused(false, &mut components);
   check(&mut components, false, false);
+
   observations.borrow_mut().clear();
   send(&mut components, &focus, ElementState::Pressed, false);
   assert_eq!(*observations.borrow(), [("select", false)]);
   check(&mut components, false, false);
+
   focus.set_focused(true, &mut components);
   check(&mut components, false, false);
+
   send(&mut components, &focus, ElementState::Pressed, true);
   check(&mut components, false, false);
+
   send(&mut components, &focus, ElementState::Pressed, false);
   check(&mut components, true, false);
 }
@@ -418,9 +469,11 @@ fn input_focus_keeps_drags_on_exit_and_blocks_unfocused_clicks() {
     ..Default::default()
   };
   let mut focus = InputFocus::default();
+
   let press = || {
     CursorPosition::default().button(ElementState::Pressed, MouseButton::Left)
   };
+
   let send = |component: &mut dyn Component<ComponentResult, String>,
               focus: &InputFocus,
               event| {
@@ -431,15 +484,19 @@ fn input_focus_keeps_drags_on_exit_and_blocks_unfocused_clicks() {
       }
       .into(),
     );
+
     dispatch_event_to_component(&event, EventMask::MOUSE, component).unwrap();
   };
+
   send(&mut component, &focus, press());
   send(&mut component, &focus, Mouse::LeftWindow { device_id: 0 });
   assert_eq!(component.input.get_axis("horizontal"), -1.0);
+
   let mut components: Vec<Box<dyn Component<ComponentResult, String>>> =
     vec![Box::new(component)];
   focus.set_focused(false, &mut components);
   send(components[0].as_mut(), &focus, press());
+
   let state = components[0].input_state().unwrap();
   assert_eq!(state.get_axis("horizontal"), 0.0);
 }

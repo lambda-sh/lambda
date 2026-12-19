@@ -1,4 +1,5 @@
 //! Contract tests for named digital controls.
+
 use std::time::Instant;
 
 use super::*;
@@ -15,11 +16,13 @@ const LEFT_BUTTON: InputBinding = InputBinding::MouseButton(Button::Left);
 #[test]
 fn input_action_registration_keeps_distinct_bindings_and_exact_names() {
   let mut map = InputMap::new();
+
   map
     .add_action("select", &[SPACE, LEFT_BUTTON, SPACE])
     .unwrap()
     .add_action("Select", &[SPACE])
     .unwrap();
+
   assert_eq!(map.action("select").unwrap().bindings, [SPACE, LEFT_BUTTON]);
   assert_eq!(map.action("Select").unwrap().bindings, [SPACE]);
   assert!(map.action("SELECT").is_none());
@@ -30,6 +33,7 @@ fn input_action_registration_keeps_distinct_bindings_and_exact_names() {
 fn input_action_registration_is_atomic() {
   let mut map = InputMap::new();
   let kind = InputKind::Action;
+
   for blank in ["", "  \t"] {
     assert_eq!(
       map.add_action(blank, &[]).unwrap_err(),
@@ -39,6 +43,7 @@ fn input_action_registration_is_atomic() {
       }
     );
   }
+
   assert_eq!(
     map.add_action("jump", &[]).unwrap_err(),
     InputMapError::EmptyBindings {
@@ -46,6 +51,7 @@ fn input_action_registration_is_atomic() {
       kind
     }
   );
+
   map.add_action("jump", &[SPACE]).unwrap();
   assert_eq!(
     map.add_action("jump", &[]).unwrap_err(),
@@ -54,6 +60,7 @@ fn input_action_registration_is_atomic() {
       kind
     }
   );
+
   assert_eq!(map.action("jump").unwrap().bindings, [SPACE]);
 }
 
@@ -61,6 +68,7 @@ fn input_action_registration_is_atomic() {
 #[test]
 fn input_axis_registration_accepts_independent_names_and_one_side() {
   let mut map = InputMap::new();
+
   map
     .add_action("move", &[SPACE])
     .unwrap()
@@ -68,6 +76,7 @@ fn input_axis_registration_accepts_independent_names_and_one_side() {
     .unwrap()
     .add_axis("Move", &[], &[LEFT_BUTTON, LEFT_BUTTON])
     .unwrap();
+
   assert_eq!(map.axis("move").unwrap().positive, [SPACE]);
   assert_eq!(map.axis("Move").unwrap().negative, [LEFT_BUTTON]);
   assert!(map.action("move").is_some());
@@ -80,6 +89,7 @@ fn input_axis_registration_rejects_invalid_definitions_in_order() {
   let mut map = InputMap::new();
   let kind = InputKind::Axis;
   let name = String::from("move");
+
   assert_eq!(
     map.add_axis(" ", &[], &[]).unwrap_err(),
     InputMapError::BlankName {
@@ -87,6 +97,7 @@ fn input_axis_registration_rejects_invalid_definitions_in_order() {
       kind
     }
   );
+
   assert_eq!(
     map.add_axis(&name, &[], &[]).unwrap_err(),
     InputMapError::EmptyBindings {
@@ -94,6 +105,7 @@ fn input_axis_registration_rejects_invalid_definitions_in_order() {
       kind
     }
   );
+
   assert_eq!(
     map
       .add_axis(&name, &[SPACE, LEFT_BUTTON], &[LEFT_BUTTON, SPACE])
@@ -104,17 +116,20 @@ fn input_axis_registration_rejects_invalid_definitions_in_order() {
       binding: LEFT_BUTTON
     }
   );
+
   map.add_axis(&name, &[SPACE], &[LEFT_BUTTON]).unwrap();
   assert_eq!(
     map.add_axis(&name, &[], &[]).unwrap_err(),
     InputMapError::DuplicateName { name, kind }
   );
+
   assert_eq!(map.axis("move").unwrap().negative, [LEFT_BUTTON]);
 }
 
 /// Produces a borrowed-event test fixture for either kind of binding.
 fn transition(binding: InputBinding, pressed: bool) -> Events {
   let issued_at = Instant::now();
+
   return match binding {
     InputBinding::Key(key) => {
       let virtual_key = Some(key);
@@ -129,8 +144,10 @@ fn transition(binding: InputBinding, pressed: bool) -> Events {
           virtual_key,
         }
       };
+
       Events::Keyboard { event, issued_at }
     }
+
     InputBinding::MouseButton(button) => {
       let event = if pressed {
         Mouse::Pressed {
@@ -147,6 +164,7 @@ fn transition(binding: InputBinding, pressed: bool) -> Events {
           device_id: 0,
         }
       };
+
       Events::Mouse { event, issued_at }
     }
   };
@@ -156,6 +174,7 @@ fn transition(binding: InputBinding, pressed: bool) -> Events {
 fn selection_state() -> InputState {
   let mut map = InputMap::new();
   map.add_action("select", &[SPACE, LEFT_BUTTON]).unwrap();
+
   return InputState::new(map);
 }
 
@@ -164,6 +183,7 @@ fn selection_state() -> InputState {
 fn input_held_tracks_each_binding_once() {
   let mut state = selection_state();
   assert!(!state.is_action_held("select"));
+
   for (binding, pressed, expected) in [
     (SPACE, false, false),
     (SPACE, true, true),
@@ -174,6 +194,7 @@ fn input_held_tracks_each_binding_once() {
     (LEFT_BUTTON, false, false),
   ] {
     state.process_event(&transition(binding, pressed));
+
     assert_eq!(state.is_action_held("select"), expected);
     assert!(!state.is_action_held("unknown"));
   }
@@ -184,6 +205,7 @@ fn input_held_tracks_each_binding_once() {
 fn input_held_ignores_unrelated_events() {
   let mut state = selection_state();
   let issued_at = Instant::now();
+
   for event in [
     transition(InputBinding::Key(VirtualKey::KeyS), true),
     Events::Keyboard {
@@ -210,6 +232,7 @@ fn input_held_ignores_unrelated_events() {
     },
   ] {
     state.process_event(&event);
+
     assert!(!state.is_action_held("select"));
   }
 }
@@ -232,20 +255,26 @@ fn assert_selection(
 #[test]
 fn input_edges_latch_only_changes_to_the_whole_action() {
   let mut state = selection_state();
+
   state.process_event(&transition(SPACE, true));
   state.process_event(&transition(SPACE, true));
   assert_selection(&state, true, true, false);
+
   state.end_frame();
   state.process_event(&transition(LEFT_BUTTON, true));
   assert_selection(&state, true, false, false);
+
   state.process_event(&transition(SPACE, false));
   assert_selection(&state, true, false, false);
+
   state.process_event(&transition(LEFT_BUTTON, false));
   assert_selection(&state, false, false, true);
+
   state.end_frame();
   state.process_event(&transition(SPACE, true));
   state.process_event(&transition(SPACE, false));
   assert_selection(&state, false, true, true);
+
   state.end_frame();
   assert_selection(&state, false, false, false);
 }
@@ -254,18 +283,24 @@ fn input_edges_latch_only_changes_to_the_whole_action() {
 #[test]
 fn input_edges_survive_reactivation_until_frame_end_or_reset() {
   let mut state = selection_state();
+
   for pressed in [true, false, true] {
     state.process_event(&transition(SPACE, pressed));
   }
+
   assert_selection(&state, true, true, true);
   assert!(!state.is_action_just_pressed("unknown"));
   assert!(!state.is_action_just_released("unknown"));
+
   state.end_frame();
   assert_selection(&state, true, false, false);
+
   state.reset();
   assert_selection(&state, false, false, false);
+
   state.process_event(&transition(SPACE, true));
   assert_selection(&state, true, true, false);
+
   state.reset();
   assert_selection(&state, false, false, false);
 }
@@ -276,12 +311,16 @@ fn input_axis_value_follows_the_current_held_set() {
   let right = InputBinding::Key(VirtualKey::KeyD);
   let alternate = InputBinding::Key(VirtualKey::ArrowRight);
   let left = InputBinding::Key(VirtualKey::KeyA);
+
   let mut map = InputMap::new();
+
   map
     .add_axis("horizontal", &[right, alternate], &[left])
     .unwrap();
   map.add_action("right", &[right]).unwrap();
+
   let mut state = InputState::new(map);
+
   for (binding, pressed, expected) in [
     (right, true, 1.0),
     (alternate, true, 1.0),
@@ -291,11 +330,14 @@ fn input_axis_value_follows_the_current_held_set() {
     (left, false, 0.0),
   ] {
     state.process_event(&transition(binding, pressed));
+
     assert_eq!(state.get_axis("horizontal"), expected);
     assert_eq!(state.get_axis("unknown"), 0.0);
+
     if binding == right {
       assert_eq!(state.is_action_held("right"), pressed);
     }
+
     state.end_frame();
     assert_eq!(state.get_axis("horizontal"), expected);
   }
@@ -306,9 +348,11 @@ fn input_axis_value_follows_the_current_held_set() {
 fn input_axis_value_resets_one_sided_mouse_bindings() {
   let mut map = InputMap::new();
   map.add_axis("zoom", &[], &[LEFT_BUTTON]).unwrap();
+
   let mut state = InputState::new(map);
   state.process_event(&transition(LEFT_BUTTON, true));
   assert_eq!(state.get_axis("zoom"), -1.0);
+
   state.reset();
   assert_eq!(state.get_axis("zoom"), 0.0);
 }
@@ -319,6 +363,7 @@ fn input_required_mask_includes_each_distinct_category() {
   use crate::events::EventMask;
 
   assert_eq!(InputState::default().required_event_mask(), EventMask::NONE);
+
   for (binding, expected) in [
     (SPACE, EventMask::KEYBOARD),
     (LEFT_BUTTON, EventMask::MOUSE),
@@ -327,12 +372,16 @@ fn input_required_mask_includes_each_distinct_category() {
     map.add_action("select", &[binding]).unwrap();
     assert_eq!(InputState::new(map).required_event_mask(), expected);
   }
+
   let mixed = EventMask::KEYBOARD | EventMask::MOUSE;
   assert_eq!(selection_state().required_event_mask(), mixed);
+
   let mut map = InputMap::new();
   map.add_axis("move", &[SPACE], &[LEFT_BUTTON]).unwrap();
+
   let mut state = InputState::new(map);
   assert_eq!(state.required_event_mask(), mixed);
+
   state.reset();
   assert_eq!(state.required_event_mask(), mixed);
 }

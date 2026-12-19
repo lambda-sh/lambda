@@ -10,7 +10,9 @@ lambda-rs-logging = { path = "../../crates/lambda-rs-logging" }
 
 [features]
 default = []
+
 input-mapping = ["lambda-rs/input-mapping"]
+
 validation = ["lambda-rs/render-validation"]
 validation-strict = ["lambda-rs/render-validation-strict"]
 validation-all = ["lambda-rs/render-validation-all"]

@@ -164,6 +164,7 @@ use lambda::{
 
 fn controls() -> Result<InputState, InputMapError> {
   let mut map = InputMap::new();
+
   map.add_action(
     "select",
     &[
@@ -171,6 +172,7 @@ fn controls() -> Result<InputState, InputMapError> {
       InputBinding::MouseButton(Button::Left),
     ],
   )?;
+
   map.add_axis(
     "horizontal",
     &[
@@ -182,6 +184,7 @@ fn controls() -> Result<InputState, InputMapError> {
       InputBinding::Key(VirtualKey::ArrowLeft),
     ],
   )?;
+
   return Ok(InputState::new(map));
 }
 ```

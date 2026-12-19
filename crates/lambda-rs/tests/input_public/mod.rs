@@ -35,6 +35,7 @@ impl Operation {
   /// Delivers a real Lambda event or advances the standalone lifecycle.
   fn apply(self, state: &mut InputState) {
     let issued_at = Instant::now();
+
     let event = match self {
       Space(pressed) => {
         let virtual_key = Some(VirtualKey::Space);
@@ -49,8 +50,10 @@ impl Operation {
             virtual_key,
           }
         };
+
         Events::Keyboard { event, issued_at }
       }
+
       Left(pressed) => {
         let event = if pressed {
           Mouse::Pressed {
@@ -67,11 +70,14 @@ impl Operation {
             y: 2.0,
           }
         };
+
         Events::Mouse { event, issued_at }
       }
+
       EndFrame => return state.end_frame(),
       Reset => return state.reset(),
     };
+
     state.process_event(&event);
   }
 }
@@ -83,11 +89,13 @@ fn controls(
   negative: InputBinding,
 ) -> InputState {
   let mut map = InputMap::new();
+
   map
     .add_action("select", bindings)
     .unwrap()
     .add_axis("horizontal", &[positive], &[negative])
     .unwrap();
+
   return InputState::new(map);
 }
 
@@ -107,12 +115,14 @@ fn read(state: &InputState) -> (bool, bool, bool, f32) {
 fn independent_maps_follow_the_same_stream() {
   let mut either = controls(&[SPACE, LEFT], SPACE, LEFT);
   let mut mouse = controls(&[LEFT], LEFT, SPACE);
+
   let idle = (false, false, false, 0.0);
   let press = (true, true, false, 1.0);
   let held = (true, false, false, 1.0);
   let negative = (false, false, false, -1.0);
   let release = (false, false, true, 0.0);
   let tap = (false, true, true, 0.0);
+
   for (operation, first, second) in [
     (Space(true), press, negative),
     (Space(true), press, negative),
@@ -134,6 +144,7 @@ fn independent_maps_follow_the_same_stream() {
   ] {
     operation.apply(&mut either);
     operation.apply(&mut mouse);
+
     assert_eq!(read(&either), first, "{operation:?}");
     assert_eq!(read(&mouse), second, "{operation:?}");
   }
@@ -151,6 +162,7 @@ fn all_short_sequences_match_the_two_button_model() {
     EndFrame,
     Reset,
   ];
+
   for mut sequence in 0..operations.len().pow(4) {
     let mut state = controls(&[SPACE, LEFT], SPACE, LEFT);
     let mut space = false;
@@ -158,28 +170,35 @@ fn all_short_sequences_match_the_two_button_model() {
     let mut pressed = false;
     let mut released = false;
     let mut prefix = Vec::new();
+
     assert_eq!(read(&state), (false, false, false, 0.0));
+
     for _ in 0..4 {
       let operation = operations[sequence % operations.len()];
       sequence /= operations.len();
       prefix.push(operation);
+
       operation.apply(&mut state);
 
       // Recompute from physical switches, independently of binding counts.
       let before = space || left;
+
       match operation {
         Space(down) => space = down,
         Left(down) => left = down,
         EndFrame | Reset => {
           pressed = false;
           released = false;
+
           if matches!(operation, Reset) {
             space = false;
             left = false;
           }
         }
       }
+
       let held = space || left;
+
       if !matches!(operation, Reset) && before != held {
         if held {
           pressed = true;
@@ -187,8 +206,10 @@ fn all_short_sequences_match_the_two_button_model() {
           released = true;
         }
       }
+
       let axis = (space as i8 - left as i8) as f32;
       let expected = (held, pressed, released, axis);
+
       for _ in 0..2 {
         assert_eq!(read(&state), expected, "{prefix:?}");
       }

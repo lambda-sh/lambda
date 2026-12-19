@@ -1,4 +1,5 @@
 //! Live controls compiled from the component's immutable bindings.
+
 use std::collections::HashMap;
 
 use super::{
@@ -31,9 +32,12 @@ struct ActionState {
 #[derive(Debug, Default)]
 pub struct InputState {
   required_mask: EventMask,
+
   bindings: HashMap<InputBinding, BindingState>,
+
   action_indices: HashMap<String, usize>,
   actions: Vec<ActionState>,
+
   axes: HashMap<String, [Vec<InputBinding>; 2]>,
 }
 
@@ -47,10 +51,12 @@ impl InputState {
   /// An independent state with all bindings released.
   pub fn new(map: InputMap) -> Self {
     let mut state = Self::default();
+
     for action in map.actions {
       let index = state.actions.len();
       state.action_indices.insert(action.name, index);
       state.actions.push(ActionState::default());
+
       for binding in action.bindings {
         state
           .bindings
@@ -60,18 +66,22 @@ impl InputState {
           .push(index);
       }
     }
+
     for axis in map.axes {
       for &binding in axis.positive.iter().chain(&axis.negative) {
         state.bindings.entry(binding).or_default();
       }
+
       state.axes.insert(axis.name, [axis.positive, axis.negative]);
     }
+
     for binding in state.bindings.keys() {
       state.required_mask |= match binding {
         InputBinding::Key(_) => EventMask::KEYBOARD,
         InputBinding::MouseButton(_) => EventMask::MOUSE,
       };
     }
+
     return state;
   }
 
@@ -107,6 +117,7 @@ impl InputState {
         } => (InputBinding::Key(*key), false),
         _ => return,
       },
+
       Events::Mouse { event, .. } => match event {
         Mouse::Pressed { button, .. } => {
           (InputBinding::MouseButton(*button), true)
@@ -116,17 +127,23 @@ impl InputState {
         }
         _ => return,
       },
+
       _ => return,
     };
+
     let Some(binding) = self.bindings.get_mut(&binding) else {
       return;
     };
+
     if binding.held == pressed {
       return;
     }
+
     binding.held = pressed;
+
     for &index in &binding.actions {
       let action = &mut self.actions[index];
+
       if pressed {
         action.just_pressed |= action.active_bindings == 0;
         action.active_bindings += 1;
@@ -140,6 +157,7 @@ impl InputState {
   /// Resolves an action name without allocating during updates.
   fn action(&self, name: &str) -> Option<&ActionState> {
     let index = *self.action_indices.get(name)?;
+
     return self.actions.get(index);
   }
 
@@ -192,11 +210,14 @@ impl InputState {
     let Some([positive, negative]) = self.axes.get(name) else {
       return 0.0;
     };
+
     let held = |binding: &InputBinding| {
       return self.bindings.get(binding).is_some_and(|state| state.held);
     };
+
     let positive_active = positive.iter().any(held);
     let negative_active = negative.iter().any(held);
+
     return match (positive_active, negative_active) {
       (true, false) => 1.0,
       (false, true) => -1.0,
@@ -223,6 +244,7 @@ impl InputState {
     for binding in self.bindings.values_mut() {
       binding.held = false;
     }
+
     for action in &mut self.actions {
       *action = ActionState::default();
     }

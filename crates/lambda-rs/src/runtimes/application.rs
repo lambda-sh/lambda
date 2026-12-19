@@ -158,14 +158,19 @@ fn validate_input_masks(
 ) -> Result<(), String> {
   for (index, component) in components.iter_mut().enumerate() {
     let declared = component.event_mask();
+
     let Some(state) = component.input_state() else {
       continue;
     };
+
     let required = state.required_event_mask();
+
     if declared.contains(required) {
       continue;
     }
+
     let mut missing = Vec::new();
+
     for (category, name) in [
       (EventMask::KEYBOARD, "EventMask::KEYBOARD"),
       (EventMask::MOUSE, "EventMask::MOUSE"),
@@ -174,12 +179,14 @@ fn validate_input_masks(
         missing.push(name);
       }
     }
+
     return Err(format!(
       "Component {index} is missing {}. Include the required categories in \
        event_mask() or return self.input.required_event_mask().",
       missing.join(" | ")
     ));
   }
+
   return Ok(());
 }
 
@@ -195,6 +202,7 @@ impl CursorPosition {
   fn moved(&mut self, x: f64, y: f64) -> Mouse {
     self.x = x;
     self.y = y;
+
     return Mouse::Moved {
       x,
       y,
@@ -249,6 +257,7 @@ impl InputFocus {
     components: &mut [Box<dyn Component<ComponentResult, String>>],
   ) {
     self.suspended = !focused;
+
     if self.suspended {
       for component in components {
         if let Some(state) = component.input_state() {
@@ -261,6 +270,7 @@ impl InputFocus {
   /// Preserve raw delivery and any repeat filter set during translation.
   fn filter(&self, mut event: TranslatedEvent) -> TranslatedEvent {
     event.raw_only |= self.suspended;
+
     return event;
   }
 }
@@ -268,6 +278,7 @@ impl InputFocus {
 /// Keeps platform delivery rules private while preserving the raw event.
 struct TranslatedEvent {
   event: Events,
+
   #[cfg(feature = "input-mapping")]
   raw_only: bool,
 }
@@ -276,6 +287,7 @@ impl From<Events> for TranslatedEvent {
   fn from(event: Events) -> Self {
     return Self {
       event,
+
       #[cfg(feature = "input-mapping")]
       raw_only: false,
     };
@@ -293,10 +305,12 @@ fn translate_key(
   if is_synthetic {
     return None;
   }
+
   let virtual_key = match physical_key {
     WinitPhysicalKey::Code(code) => Some(code),
     _ => None,
   };
+
   let event = match state {
     ElementState::Pressed => Key::Pressed {
       scan_code: 0,
@@ -307,6 +321,7 @@ fn translate_key(
       virtual_key,
     },
   };
+
   return Some(TranslatedEvent {
     event: Events::Keyboard {
       event,
@@ -337,12 +352,14 @@ fn dispatch_event(
     Ok(bucket) => bucket,
     Err(error) => return report_error(error),
   };
+
   for &index in &listener_index[bucket] {
     let Some(component) = components.get_mut(index) else {
       return report_error(format!(
         "Listener index {index} is out of bounds for component stack."
       ));
     };
+
     if let Err(error) =
       dispatch_event_to_component(event, mask, component.as_mut())
     {
@@ -364,6 +381,7 @@ fn dispatch_event_to_component(
   }
 
   let event = &translated.event;
+
   #[cfg(feature = "input-mapping")]
   if !translated.raw_only
     && matches!(
@@ -493,10 +511,12 @@ impl FrameLoop {
         let clamped_fps = target_fps.min(MAX_TARGET_FPS) as u64;
         let nanos_per_frame = div_ceil_u64(1_000_000_000, clamped_fps);
         let expected_interval = Duration::from_nanos(nanos_per_frame);
+
         Some(expected_interval.mul_f64(1.25))
       }
       EventLoopPolicy::WaitUntil { .. } => None,
     };
+
     return Self {
       warning_threshold: frame_warn_threshold,
     };
@@ -516,6 +536,7 @@ impl FrameLoop {
         report_error(error);
         continue;
       }
+
       render(component.as_mut());
     }
 
@@ -546,12 +567,17 @@ impl Runtime<(), String> for ApplicationRuntime {
     let name = self.name;
     let event_loop_policy = self.event_loop_policy;
     let frames = FrameLoop::new(event_loop_policy);
+
     let mut component_stack = self.component_stack;
+
     #[cfg(feature = "input-mapping")]
     validate_input_masks(&mut component_stack)?;
+
     let mut event_loop = LoopBuilder::new().build();
     let window = self.window_builder.build(&mut event_loop);
+
     let listener_index = build_event_listener_index(&component_stack);
+
     let render_context = match self.render_context_builder.build(&window) {
       Ok(ctx) => ctx,
       Err(err) => {
@@ -570,8 +596,10 @@ impl Runtime<(), String> for ApplicationRuntime {
 
     #[cfg(feature = "input-mapping")]
     let mut input_focus = InputFocus::default();
+
     let mut current_frame = Instant::now();
     let mut cursor = CursorPosition::default();
+
     let mut runtime_result: Box<Result<(), String>> = Box::new(Ok(()));
 
     event_loop.run_forever_with_policy(
@@ -582,6 +610,7 @@ impl Runtime<(), String> for ApplicationRuntime {
             WinitWindowEvent::CloseRequested => {
               // Issue a Shutdown event to deallocate resources and clean up.
               target.exit();
+
               Some(
                 Events::Runtime {
                   event: RuntimeEvent::Shutdown,
@@ -590,6 +619,7 @@ impl Runtime<(), String> for ApplicationRuntime {
                 .into(),
               )
             }
+
             WinitWindowEvent::Resized(dims) => {
               active_render_context
                 .as_mut()
@@ -607,17 +637,21 @@ impl Runtime<(), String> for ApplicationRuntime {
                 .into(),
               )
             }
+
             WinitWindowEvent::ScaleFactorChanged { .. } => None,
             WinitWindowEvent::Moved(_) => None,
             WinitWindowEvent::Destroyed => None,
             WinitWindowEvent::DroppedFile(_) => None,
             WinitWindowEvent::HoveredFile(_) => None,
             WinitWindowEvent::HoveredFileCancelled => None,
+
             #[cfg(feature = "input-mapping")]
             WinitWindowEvent::Focused(focused) => {
               input_focus.set_focused(focused, &mut component_stack);
+
               None
             }
+
             WinitWindowEvent::KeyboardInput {
               event: key_event,
               is_synthetic,
@@ -630,6 +664,7 @@ impl Runtime<(), String> for ApplicationRuntime {
               key_event.repeat,
             ),
             WinitWindowEvent::ModifiersChanged(_) => None,
+
             WinitWindowEvent::CursorMoved {
               device_id: _,
               position,
@@ -640,6 +675,7 @@ impl Runtime<(), String> for ApplicationRuntime {
               }
               .into(),
             ),
+
             WinitWindowEvent::CursorEntered { device_id: _ } => Some(
               Events::Mouse {
                 event: Mouse::EnteredWindow { device_id: 0 },
@@ -647,6 +683,7 @@ impl Runtime<(), String> for ApplicationRuntime {
               }
               .into(),
             ),
+
             WinitWindowEvent::CursorLeft { device_id: _ } => Some(
               Events::Mouse {
                 event: Mouse::LeftWindow { device_id: 0 },
@@ -654,6 +691,7 @@ impl Runtime<(), String> for ApplicationRuntime {
               }
               .into(),
             ),
+
             WinitWindowEvent::MouseWheel {
               device_id: _,
               delta: _,
@@ -665,6 +703,7 @@ impl Runtime<(), String> for ApplicationRuntime {
               }
               .into(),
             ),
+
             WinitWindowEvent::MouseInput {
               device_id: _,
               state,
@@ -676,12 +715,14 @@ impl Runtime<(), String> for ApplicationRuntime {
               }
               .into(),
             ),
+
             WinitWindowEvent::TouchpadPressure { .. } => None,
             WinitWindowEvent::AxisMotion { .. } => None,
             WinitWindowEvent::Touch(_) => None,
             WinitWindowEvent::ThemeChanged(_) => None,
             _ => None,
           },
+
           WinitEvent::AboutToWait => {
             let last_frame = current_frame;
             current_frame = Instant::now();
@@ -690,6 +731,7 @@ impl Runtime<(), String> for ApplicationRuntime {
             let active_render_context = active_render_context
               .as_mut()
               .expect("Couldn't get the active render context. ");
+
             frames.run_frame(
               &mut component_stack,
               duration,
@@ -708,6 +750,7 @@ impl Runtime<(), String> for ApplicationRuntime {
 
             None
           }
+
           // Redraw requests are handled implicitly when AboutToWait fires; ignore explicit requests
           WinitEvent::NewEvents(_) => None,
           WinitEvent::DeviceEvent {
@@ -777,6 +820,7 @@ impl Runtime<(), String> for ApplicationRuntime {
         if let Some(event) = mapped_event {
           #[cfg(feature = "input-mapping")]
           let event = input_focus.filter(event);
+
           logging::trace!("Sending event: {:?} to all components", event.event);
 
           dispatch_event(
@@ -794,6 +838,7 @@ impl Runtime<(), String> for ApplicationRuntime {
         }
       },
     );
+
     return Ok(());
   }
 
@@ -829,10 +874,13 @@ mod tests {
   fn cursor_sample_keeps_each_move_and_tracks_the_latest_position() {
     let mut cursor = CursorPosition::default();
     assert_eq!((cursor.x, cursor.y), (0.0, 0.0));
+
     let first = cursor.moved(12.5, -3.25);
     assert_eq!((cursor.x, cursor.y), (12.5, -3.25));
+
     let second = cursor.moved(40.0, 50.0);
     assert_eq!((cursor.x, cursor.y), (40.0, 50.0));
+
     assert!(matches!(
       first,
       Mouse::Moved {
@@ -856,6 +904,7 @@ mod tests {
   #[test]
   fn cursor_button_snapshots_each_endpoint_and_maps_extra_buttons() {
     let mut cursor = CursorPosition::default();
+
     let initial = cursor.button(ElementState::Pressed, MouseButton::Left);
     assert!(matches!(
       initial,
@@ -869,10 +918,13 @@ mod tests {
 
     cursor.moved(12.5, -3.25);
     let pressed = cursor.button(ElementState::Pressed, MouseButton::Back);
+
     cursor.moved(40.0, 50.0);
     let released = cursor.button(ElementState::Released, MouseButton::Back);
+
     cursor.moved(0.0, 0.0);
     let origin = cursor.button(ElementState::Pressed, MouseButton::Forward);
+
     assert!(matches!(
       pressed,
       Mouse::Pressed {

@@ -37,6 +37,7 @@ use lambda::{
 /// Set the complete map before the runtime indexes component subscriptions.
 fn controls() -> Result<InputState, InputMapError> {
   let mut map = InputMap::new();
+
   map.add_axis(
     "horizontal",
     &[
@@ -48,6 +49,7 @@ fn controls() -> Result<InputState, InputMapError> {
       InputBinding::Key(VirtualKey::ArrowLeft),
     ],
   )?;
+
   map.add_action(
     "select",
     &[
@@ -55,6 +57,7 @@ fn controls() -> Result<InputState, InputMapError> {
       InputBinding::MouseButton(Button::Left),
     ],
   )?;
+
   return Ok(InputState::new(map));
 }
 
@@ -62,9 +65,11 @@ fn controls() -> Result<InputState, InputMapError> {
 #[derive(Default)]
 struct InputDemo {
   input: InputState,
+
   position: f32,
   direction: f32,
   selections: u32,
+
   display: Option<display::Display>,
 }
 
@@ -89,6 +94,7 @@ impl Component<ComponentResult, String> for InputDemo {
       }
       _ => {}
     }
+
     return Ok(());
   }
 
@@ -97,17 +103,21 @@ impl Component<ComponentResult, String> for InputDemo {
     elapsed: &Duration,
   ) -> Result<ComponentResult, String> {
     let direction = self.input.get_axis("horizontal");
+
     if direction != self.direction {
       self.direction = direction;
       logging::info!("Horizontal {direction} at {:.3}", self.position);
     }
+
     // Limit jumps when an event wakes the application after a long wait.
     let distance = direction * elapsed.as_secs_f32().min(0.1);
     self.position = (self.position + distance).clamp(-1.0, 1.0);
+
     if self.input.is_action_just_pressed("select") {
       self.selections += 1;
       logging::info!("Selections {}", self.selections);
     }
+
     return Ok(ComponentResult::Success);
   }
 
@@ -116,6 +126,7 @@ impl Component<ComponentResult, String> for InputDemo {
     context: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
     self.display = Some(display::Display::new(context));
+
     return Ok(ComponentResult::Success);
   }
 
@@ -123,6 +134,7 @@ impl Component<ComponentResult, String> for InputDemo {
     let Some(display) = &self.display else {
       return Vec::new();
     };
+
     return display.draw(
       context.surface_size(),
       self.position,
@@ -136,6 +148,7 @@ impl Component<ComponentResult, String> for InputDemo {
     _: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
     self.display = None;
+
     return Ok(ComponentResult::Success);
   }
 }
@@ -151,10 +164,12 @@ fn main() -> Result<(), String> {
       ));
     }
   };
+
   let input = controls().map_err(|error| error.to_string())?;
   logging::info!(
     "Input mapping with {policy:?}. Positions use physical pixels."
   );
+
   return ApplicationRuntimeBuilder::new("Input mapping")
     .with_event_loop_policy(policy)
     .with_window_configured_as(|window| {
@@ -164,6 +179,7 @@ fn main() -> Result<(), String> {
     })
     .with_component(move |builder, mut demo: InputDemo| {
       demo.input = input;
+
       return (builder, demo);
     })
     .build()
