@@ -881,8 +881,8 @@ mod tests {
     assert_eq!(err.to_string(), "oops");
   }
 
-  /// Validates the encoder reports an error when a draw is issued before
-  /// setting a pipeline (when validation is enabled).
+  /// Only validation builds can reject an unbound draw before it reaches
+  /// the device. Every build must accept a draw after binding the pipeline.
   #[test]
   fn render_pass_encoder_draw_requires_pipeline_when_validation_enabled() {
     let Some(gpu) = crate::render::gpu::create_test_gpu("lambda-encoder-test")
@@ -923,16 +923,25 @@ mod tests {
       None,
     );
 
-    let result = rp.draw(0..3, 0..1);
-    if cfg!(any(debug_assertions, feature = "render-validation-encoder")) {
-      let err = result.expect_err("draw must error without a pipeline");
-      assert!(matches!(err, RenderPassError::NoPipeline(_)));
-    } else {
-      result.expect("draw ok without validation");
+    #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
+    {
+      let error = rp.draw(0..3, 0..1).expect_err("draw requires a pipeline");
+      assert!(matches!(error, RenderPassError::NoPipeline(_)));
     }
 
+    let (vertex, fragment) = compile_triangle_shaders();
+    let pipeline = RenderPipelineBuilder::new().build(
+      &gpu,
+      TextureFormat::Rgba8Unorm,
+      DepthFormat::Depth24Plus,
+      &pass,
+      &vertex,
+      Some(&fragment),
+    );
+    rp.set_pipeline(&pipeline).expect("set pipeline");
+    rp.draw(0..3, 0..1).expect("draw with pipeline");
     drop(rp);
-    let _ = encoder.finish();
+    gpu.submit(std::iter::once(encoder.finish()));
   }
 
   /// In debug builds, checks the engine's pipeline/pass compatibility checks
@@ -1099,35 +1108,30 @@ mod tests {
       .expect_err("dynamic offsets must be provided");
     assert!(matches!(err, RenderPassError::Validation(_)));
 
-    // Index buffer validation should catch wrong logical type and stride when enabled.
-    let vertex_buffer = BufferBuilder::new()
-      .with_label("encoder-test-vertex")
-      .with_usage(Usage::VERTEX)
-      .with_properties(Properties::CPU_VISIBLE)
-      .with_buffer_type(BufferType::Vertex)
-      .build(&gpu, vec![0u32; 4])
-      .expect("build vertex buffer");
+    // Deliberately invalid bindings must never reach the backend.
+    #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
+    {
+      let vertex_buffer = BufferBuilder::new()
+        .with_label("encoder-test-vertex")
+        .with_usage(Usage::VERTEX)
+        .with_properties(Properties::CPU_VISIBLE)
+        .with_buffer_type(BufferType::Vertex)
+        .build(&gpu, vec![0u32; 4])
+        .expect("build vertex buffer");
 
-    let bad_type = rp.set_index_buffer(&vertex_buffer, IndexFormat::Uint16);
-    if cfg!(any(debug_assertions, feature = "render-validation-encoder")) {
+      let bad_type = rp.set_index_buffer(&vertex_buffer, IndexFormat::Uint16);
       assert!(matches!(bad_type, Err(RenderPassError::Validation(_))));
-    } else {
-      assert!(bad_type.is_ok());
-    }
 
-    let bad_stride = BufferBuilder::new()
-      .with_label("encoder-test-index-bad-stride")
-      .with_usage(Usage::INDEX)
-      .with_properties(Properties::CPU_VISIBLE)
-      .with_buffer_type(BufferType::Index)
-      .build(&gpu, vec![0u8; 8])
-      .expect("build index buffer");
+      let bad_stride = BufferBuilder::new()
+        .with_label("encoder-test-index-bad-stride")
+        .with_usage(Usage::INDEX)
+        .with_properties(Properties::CPU_VISIBLE)
+        .with_buffer_type(BufferType::Index)
+        .build(&gpu, vec![0u8; 8])
+        .expect("build index buffer");
 
-    let bad_stride = rp.set_index_buffer(&bad_stride, IndexFormat::Uint16);
-    if cfg!(any(debug_assertions, feature = "render-validation-encoder")) {
+      let bad_stride = rp.set_index_buffer(&bad_stride, IndexFormat::Uint16);
       assert!(matches!(bad_stride, Err(RenderPassError::Validation(_))));
-    } else {
-      assert!(bad_stride.is_ok());
     }
 
     let index_buffer = BufferBuilder::new()
@@ -1143,12 +1147,13 @@ mod tests {
 
     rp.draw(0..3, 0..1).expect("draw");
 
-    let indexed = rp.draw_indexed(0..4, 0, 0..1);
-    if cfg!(any(debug_assertions, feature = "render-validation-encoder")) {
+    #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
+    {
+      let indexed = rp.draw_indexed(0..4, 0, 0..1);
       assert!(matches!(indexed, Err(RenderPassError::Validation(_))));
-    } else {
-      assert!(indexed.is_ok());
     }
+    rp.draw_indexed(0..3, 0, 0..1)
+      .expect("draw within index capacity");
 
     drop(rp);
     let cb = encoder.finish();
@@ -1202,17 +1207,13 @@ mod tests {
 
     rp.set_pipeline(&pipeline).expect("set instanced pipeline");
 
-    let missing_before_bind = rp.draw(0..3, 0..1);
-    if cfg!(any(
-      debug_assertions,
-      feature = "render-validation-instancing"
-    )) {
-      let err =
-        missing_before_bind.expect_err("draw must require instance binding");
-      assert!(matches!(err, RenderPassError::Validation(_)));
-      assert!(err.to_string().contains("slot 0"));
-    } else {
-      missing_before_bind.expect("draw ok without instancing validation");
+    #[cfg(any(debug_assertions, feature = "render-validation-instancing"))]
+    {
+      let error = rp
+        .draw(0..3, 0..1)
+        .expect_err("draw requires instance binding");
+      assert!(matches!(error, RenderPassError::Validation(_)));
+      assert!(error.to_string().contains("slot 0"));
     }
 
     let instance_buffer = BufferBuilder::new()
