@@ -49,3 +49,58 @@ fn input_action_registration_is_atomic() {
   );
   assert_eq!(map.action("jump").unwrap().bindings, [SPACE]);
 }
+
+/// Actions and axes have separate namespaces and permit one-sided input.
+#[test]
+fn input_axis_registration_accepts_independent_names_and_one_side() {
+  let mut map = InputMap::new();
+  map
+    .add_action("move", &[SPACE])
+    .unwrap()
+    .add_axis("move", &[SPACE, SPACE], &[])
+    .unwrap()
+    .add_axis("Move", &[], &[LEFT_BUTTON, LEFT_BUTTON])
+    .unwrap();
+  assert_eq!(map.axis("move").unwrap().positive, [SPACE]);
+  assert_eq!(map.axis("Move").unwrap().negative, [LEFT_BUTTON]);
+  assert!(map.action("move").is_some());
+  assert!(map.axis("unknown").is_none());
+}
+
+/// Conflicts report the first negative match and leave the name available.
+#[test]
+fn input_axis_registration_rejects_invalid_definitions_in_order() {
+  let mut map = InputMap::new();
+  let kind = InputKind::Axis;
+  let name = String::from("move");
+  assert_eq!(
+    map.add_axis(" ", &[], &[]).unwrap_err(),
+    InputMapError::BlankName {
+      name: " ".into(),
+      kind
+    }
+  );
+  assert_eq!(
+    map.add_axis(&name, &[], &[]).unwrap_err(),
+    InputMapError::EmptyBindings {
+      name: name.clone(),
+      kind
+    }
+  );
+  assert_eq!(
+    map
+      .add_axis(&name, &[SPACE, LEFT_BUTTON], &[LEFT_BUTTON, SPACE])
+      .unwrap_err(),
+    InputMapError::ConflictingBinding {
+      name: name.clone(),
+      kind,
+      binding: LEFT_BUTTON
+    }
+  );
+  map.add_axis(&name, &[SPACE], &[LEFT_BUTTON]).unwrap();
+  assert_eq!(
+    map.add_axis(&name, &[], &[]).unwrap_err(),
+    InputMapError::DuplicateName { name, kind }
+  );
+  assert_eq!(map.axis("move").unwrap().negative, [LEFT_BUTTON]);
+}
