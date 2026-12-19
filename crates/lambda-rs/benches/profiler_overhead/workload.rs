@@ -1,0 +1,152 @@
+//! Deterministic simulation and frame measurement shared with integration tests.
+
+use std::{
+  hint::black_box,
+  mem::size_of_val,
+  time::Duration,
+};
+
+use args::{
+  Argument,
+  ArgumentParser,
+  ArgumentType,
+};
+use serde_json::{
+  json,
+  Value,
+};
+
+const SEED: u32 = 0x4c41_4d42;
+const WARMUP_FRAMES: usize = 256;
+const BODY_COUNT: usize = 4096;
+// Bound both the samples and the temporary reporting allocations.
+const MAXIMUM_FRAMES: i64 = 1_000_000;
+
+/// A fixed-point body bouncing vertically inside a bounded arena.
+struct Body {
+  height: i32,
+  velocity: i32,
+}
+
+/// Generate the same staggered positions and velocities on every platform.
+fn initial_bodies() -> Vec<Body> {
+  let mut state = SEED;
+  return (0..BODY_COUNT)
+    .map(|_| {
+      state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+      return Body {
+        height: (state >> 16) as i32,
+        velocity: (state & 255) as i32 + 1,
+      };
+    })
+    .collect();
+}
+
+/// Advance one fixed step, independent of the time the host took to run it.
+fn advance(bodies: &mut [Body]) {
+  const CEILING: i32 = 65_535;
+  for body in bodies.iter_mut() {
+    body.height += body.velocity;
+    if body.height >= CEILING {
+      body.height = 2 * CEILING - body.height;
+      body.velocity = -body.velocity;
+    } else if body.height <= 0 {
+      body.height = -body.height;
+      body.velocity = -body.velocity;
+    }
+  }
+  black_box(bodies);
+}
+
+/// Validate the requested configuration before allocating sample storage.
+fn measured_frames(arguments: &[String]) -> Result<usize, String> {
+  let parsed = ArgumentParser::new("profiler_overhead")
+    .with_argument(Argument::new("--scene").is_required(true))
+    .with_argument(Argument::new("--mode").is_required(true))
+    .with_argument(
+      Argument::new("--frames")
+        .with_type(ArgumentType::Integer)
+        .is_required(true),
+    )
+    .with_argument(Argument::new("--bench").with_type(ArgumentType::Boolean))
+    .parse(arguments)
+    .map_err(|error| error.to_string())?;
+  if parsed.get_string("--scene").as_deref() != Some("simulation") {
+    return Err("expected --scene simulation".into());
+  }
+  if parsed.get_string("--mode").as_deref() != Some("off") {
+    return Err("expected --mode off for the compiled-out baseline".into());
+  }
+  match parsed.get_i64("--frames") {
+    Some(count @ 1..=MAXIMUM_FRAMES) => return Ok(count as usize),
+    _ => return Err(format!("expected --frames in 1..={MAXIMUM_FRAMES}")),
+  }
+}
+
+/// Measure start-to-start intervals with a caller-supplied monotonic clock.
+///
+/// # Arguments
+/// - `arguments` - Process arguments, including the benchmark executable.
+/// - `now` - Independent elapsed time, read once per frame boundary.
+///
+/// # Returns
+/// A JSON report with ordered intervals, nearest-rank percentiles, workload
+/// identity, and the bytes occupied by bodies and samples during measurement.
+///
+/// # Errors
+/// Returns a diagnostic for invalid arguments or an invalid clock interval.
+pub(super) fn run(
+  arguments: &[String],
+  mut now: impl FnMut() -> Duration,
+) -> Result<Value, String> {
+  let frames = measured_frames(arguments)?;
+  let mut bodies = initial_bodies();
+  let mut intervals = Vec::with_capacity(frames);
+  for _ in 0..WARMUP_FRAMES {
+    advance(&mut bodies);
+  }
+
+  let mut start = now();
+  for _ in 0..frames {
+    advance(&mut bodies);
+    let end = now();
+    let interval = end.checked_sub(start).ok_or("clock moved backwards")?;
+    let nanoseconds = u64::try_from(interval.as_nanos())
+      .map_err(|_| "frame interval exceeds the nanosecond range")?;
+    intervals.push(nanoseconds);
+    start = end;
+  }
+
+  // No sorting, serialization, or checksum work inside the measured loop.
+  let mut ordered = intervals.clone();
+  ordered.sort_unstable();
+  let percentile = |rank: usize| ordered[(rank * frames).div_ceil(100) - 1];
+  let slowest = percentile(100);
+  let slowest_frame = intervals
+    .iter()
+    .position(|&interval| interval == slowest)
+    .map(|index| index + 1);
+  let checksum = bodies.iter().fold(0_u64, |value, body| {
+    return value
+      .rotate_left(7)
+      .wrapping_add(body.height as u64)
+      .wrapping_add_signed(i64::from(body.velocity));
+  });
+
+  return Ok(json!({
+    "scene": "simulation",
+    "mode": "off",
+    "seed": SEED,
+    "bodies": BODY_COUNT,
+    "checksum": format!("{checksum:016x}"),
+    "warmup_frames": WARMUP_FRAMES,
+    "frames": frames,
+    "body_bytes": size_of_val(bodies.as_slice()),
+    "sample_bytes": size_of_val(intervals.as_slice()),
+    "median_ns": percentile(50),
+    "p99_ns": percentile(99),
+    "worst_ns": slowest,
+    "slowest_frame": slowest_frame,
+    "intervals_ns": intervals,
+  }));
+}
