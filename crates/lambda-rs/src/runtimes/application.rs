@@ -806,6 +806,9 @@ impl Runtime<(), String> for ApplicationRuntime {
               None
             }
 
+            #[cfg(not(feature = "input-mapping"))]
+            WinitWindowEvent::Focused(_) => None,
+
             WinitWindowEvent::KeyboardInput {
               event: key_event,
               is_synthetic,
