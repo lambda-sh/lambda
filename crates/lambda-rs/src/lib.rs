@@ -14,6 +14,10 @@
 
 pub mod component;
 pub mod events;
+
+#[cfg(feature = "input-mapping")]
+pub mod input;
+
 pub mod math;
 pub mod pod;
 pub mod render;

@@ -32,6 +32,10 @@ with-wgpu-metal=["with-wgpu", "lambda-rs-platform/wgpu-with-metal"]
 with-wgpu-dx12=["with-wgpu", "lambda-rs-platform/wgpu-with-dx12"]
 with-wgpu-gl=["with-wgpu", "lambda-rs-platform/wgpu-with-gl"]
 
+# Input mapping is independent of raw event delivery.
+input = ["input-mapping"]
+input-mapping = []
+
 # ---------------------------------- AUDIO ------------------------------------
 
 # Umbrella features

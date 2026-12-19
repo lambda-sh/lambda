@@ -42,6 +42,24 @@ where
     return EventMask::NONE;
   }
 
+  /// Exposes the component's input state for automatic mapping.
+  ///
+  /// Initialize the state before startup and return the same instance
+  /// throughout the run. Include its
+  /// [required categories](crate::input::InputState::required_event_mask)
+  /// in [`Self::event_mask`]. The application runtime validates the mask
+  /// before opening the window, updates mapped controls before raw event
+  /// handlers, clears transitions after each frame, and resets the state
+  /// on focus loss.
+  ///
+  /// # Returns
+  /// A mutable borrow of the component-owned state, or `None` to opt out
+  /// of automatic mapping and continue receiving subscribed raw events.
+  #[cfg(feature = "input-mapping")]
+  fn input_state(&mut self) -> Option<&mut crate::input::InputState> {
+    return None;
+  }
+
   /// Called when a window event is received.
   fn on_window_event(&mut self, _event: &WindowEvent) -> Result<(), E> {
     return Ok(());

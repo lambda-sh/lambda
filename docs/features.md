@@ -3,21 +3,21 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-03-25T16:39:52Z"
-version: "0.1.18"
+last_updated: "2026-12-19T20:59:25Z"
+version: "0.1.21"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "f3c56aaa0985993cc7e751865913e7a2ef27040e"
+winit_version: "0.29.15"
+repo_commit: "0866429912b15e2385e83d0d7c1c8be22c7e671c"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
-tags: ["guide", "features", "validation", "cargo", "audio", "physics"]
+tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input"]
 ---
 
 ## Overview
 This document enumerates the primary Cargo features exposed by the workspace
-relevant to rendering, validation, audio, and physics behavior. It defines
+relevant to rendering, validation, audio, physics, and input. It defines
 defaults, relationships, and expected behavior in debug and release builds.
 
 ## Table of Contents
@@ -102,6 +102,20 @@ Physics
   runtime cost is incurred unless a physics world is constructed, populated,
   stepped, or queried.
 
+Input
+
+Both [input features](specs/runtime/input-mapping-and-mouse-coordinates.md)
+default to off in debug and release.
+
+- `lambda-rs/input` is a convenience umbrella that enables only
+  `input-mapping` and adds no independent runtime work.
+- `lambda-rs/input-mapping` enables named actions, digital axes, and
+  per-component input state. Participating components allocate binding
+  and action storage at setup. The runtime validates subscriptions once
+  at startup and updates affected actions on input. Axis queries check
+  the bindings on each side. At frame end, the runtime visits components
+  and clears each mapped action's transitions.
+
 Render validation
 
 Umbrella features (crate: `lambda-rs`)
@@ -180,6 +194,11 @@ Physics
   `rapier2d` directly via this crate.
 
 ## Changelog
+- 0.1.21 (2026-12-19) — Document the available input features and the cost
+  of axis queries and frame cleanup.
+- 0.1.20 (2026-12-19) — Limit the input section to core library features
+  and describe startup validation.
+- 0.1.19 (2026-12-18) — Document proposed input mapping features.
 - 0.1.18 (2026-03-25): Expand `physics-2d` documentation to include collision
   events, collision filtering, and spatial queries.
 - 0.1.17 (2026-03-14): Update `physics-2d` coverage to include 2D colliders.

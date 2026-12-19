@@ -7,5 +7,8 @@
 // Tests in this repository use explicit `return` statements for consistency
 // with the engine's style guidelines.
 
+#[cfg(feature = "input-mapping")]
+mod input_public;
+
 #[cfg(feature = "physics-2d")]
 mod physics_2d;
