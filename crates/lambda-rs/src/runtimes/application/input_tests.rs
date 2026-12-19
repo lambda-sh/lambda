@@ -1,5 +1,10 @@
 //! Input mapping tests that exercise the runtime without opening a window.
 
+use std::{
+  cell::RefCell,
+  rc::Rc,
+};
+
 use super::{
   tests::RecordingComponent,
   *,
@@ -17,11 +22,17 @@ use crate::{
   },
 };
 
+/// Action names and press flags observed in callback order.
+type Observations = Rc<RefCell<Vec<(&'static str, bool)>>>;
+
 /// Component with an explicit subscription and a component-owned state.
 #[derive(Default)]
 struct InputComponent {
   mask: EventMask,
   input: InputState,
+  action: &'static str,
+  observations: Observations,
+  fail_keyboard: bool,
 }
 
 impl Component<ComponentResult, String> for InputComponent {
@@ -45,6 +56,17 @@ impl Component<ComponentResult, String> for InputComponent {
 
   fn input_state(&mut self) -> Option<&mut InputState> {
     return Some(&mut self.input);
+  }
+
+  fn on_keyboard_event(&mut self, _: &Key) -> Result<(), String> {
+    self
+      .observations
+      .borrow_mut()
+      .push((self.action, self.input.is_action_just_pressed(self.action)));
+    if self.fail_keyboard {
+      return Err("keyboard failure".into());
+    }
+    return Ok(());
   }
 
   fn on_update(&mut self, _: &Duration) -> Result<ComponentResult, String> {
@@ -111,7 +133,81 @@ fn input_mask_validation_accepts_empty_maps_and_supersets() {
     Box::new(InputComponent {
       input: mixed_input(),
       mask: EventMask::KEYBOARD | EventMask::MOUSE | EventMask::WINDOW,
+      ..Default::default()
     }),
   ];
   assert_eq!(validate_input_masks(&mut components), Ok(()));
+}
+
+/// A subscriber records its own action as observed inside the raw handler.
+fn keyboard_component(action: &'static str) -> InputComponent {
+  let mut map = InputMap::new();
+  map
+    .add_action(action, &[InputBinding::Key(VirtualKey::Space)])
+    .unwrap();
+  return InputComponent {
+    mask: EventMask::KEYBOARD,
+    input: InputState::new(map),
+    action,
+    ..Default::default()
+  };
+}
+
+/// Both callbacks observe their own mapped press even when the first
+/// subscriber fails. The unrelated window subscriber receives neither.
+#[test]
+fn input_dispatch_updates_subscribers_in_order_before_raw_handlers() {
+  let mut first = keyboard_component("jump");
+  let observations = first.observations.clone();
+  first.fail_keyboard = true;
+  let mut second = keyboard_component("select");
+  second.observations = observations.clone();
+  let window = InputComponent {
+    mask: EventMask::WINDOW,
+    observations: observations.clone(),
+    ..Default::default()
+  };
+  let mut components: Vec<Box<dyn Component<ComponentResult, String>>> =
+    vec![Box::new(first), Box::new(window), Box::new(second)];
+  let listeners = build_event_listener_index(&components);
+  let event = Events::Keyboard {
+    event: Key::Pressed {
+      scan_code: 0,
+      virtual_key: Some(VirtualKey::Space),
+    },
+    issued_at: Instant::now(),
+  };
+  let mut errors = Vec::new();
+  dispatch_event(&event, &listeners, &mut components, |error| {
+    errors.push(error)
+  });
+  assert_eq!(errors.len(), 1);
+  assert!(errors[0].contains("keyboard failure"));
+  assert_eq!(*observations.borrow(), [("jump", true), ("select", true)]);
+  assert!(components[0].input_state().unwrap().is_action_held("jump"));
+}
+
+/// Mouse button input goes through the same path as keyboard input.
+#[test]
+fn input_dispatch_applies_mouse_buttons_only_after_the_mask_check() {
+  let mut component = InputComponent {
+    input: mixed_input(),
+    ..Default::default()
+  };
+  let event = Events::Mouse {
+    event: Mouse::Pressed {
+      button: Button::Left,
+      x: 4.0,
+      y: 5.0,
+      device_id: 0,
+    },
+    issued_at: Instant::now(),
+  };
+  dispatch_event_to_component(&event, EventMask::MOUSE, &mut component)
+    .unwrap();
+  assert_eq!(component.input.get_axis("horizontal"), 0.0);
+  component.mask = EventMask::MOUSE;
+  dispatch_event_to_component(&event, EventMask::MOUSE, &mut component)
+    .unwrap();
+  assert_eq!(component.input.get_axis("horizontal"), -1.0);
 }

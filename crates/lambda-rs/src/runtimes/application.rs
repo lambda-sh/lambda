@@ -239,6 +239,34 @@ fn format_component_handler_failure(error: &String) -> String {
   );
 }
 
+/// Visits the indexed listeners in stack order and reports each handler
+/// failure independently so later subscribers can process the same event.
+fn dispatch_event(
+  event: &Events,
+  listener_index: &[Vec<usize>; EVENT_CATEGORY_COUNT],
+  components: &mut [Box<dyn Component<ComponentResult, String>>],
+  mut report_error: impl FnMut(String),
+) {
+  let mask = event.mask();
+  let bucket = match event_listener_bucket(mask) {
+    Ok(bucket) => bucket,
+    Err(error) => return report_error(error),
+  };
+  for &index in &listener_index[bucket] {
+    let Some(component) = components.get_mut(index) else {
+      return report_error(format!(
+        "Listener index {index} is out of bounds for component stack."
+      ));
+    };
+    if let Err(error) =
+      dispatch_event_to_component(event, mask, component.as_mut())
+    {
+      report_error(error);
+    }
+  }
+}
+
+/// Updates mapped controls before the corresponding raw callback observes them.
 fn dispatch_event_to_component(
   event: &Events,
   event_mask: EventMask,
@@ -248,6 +276,20 @@ fn dispatch_event_to_component(
 
   if !component_mask.contains(event_mask) {
     return Ok(());
+  }
+
+  #[cfg(feature = "input-mapping")]
+  if matches!(
+    event,
+    Events::Keyboard { .. }
+      | Events::Mouse {
+        event: Mouse::Pressed { .. } | Mouse::Released { .. },
+        ..
+      }
+  ) {
+    if let Some(state) = component.input_state() {
+      state.process_event(event);
+    }
   }
 
   let result = match event {
@@ -610,49 +652,18 @@ impl Runtime<(), String> for ApplicationRuntime {
         if let Some(event) = mapped_event {
           logging::trace!("Sending event: {:?} to all components", event);
 
-          let event_mask = event.mask();
-          let bucket = match event_listener_bucket(event_mask) {
-            Ok(bucket) => bucket,
-            Err(error) => {
+          dispatch_event(
+            &event,
+            &listener_index,
+            &mut component_stack,
+            |error| {
               logging::error!("{}", error);
               publisher.publish_event(Events::Runtime {
                 event: RuntimeEvent::ComponentPanic { message: error },
                 issued_at: Instant::now(),
               });
-              return;
-            }
-          };
-          let listeners = &listener_index[bucket];
-          for component_index in listeners {
-            let component = match component_stack.get_mut(*component_index) {
-              Some(component) => component,
-              None => {
-                let error = format!(
-                  "Listener index {} is out of bounds for component stack.",
-                  component_index
-                );
-                logging::error!("{}", error);
-                publisher.publish_event(Events::Runtime {
-                  event: RuntimeEvent::ComponentPanic { message: error },
-                  issued_at: Instant::now(),
-                });
-                return;
-              }
-            };
-            let event_result = dispatch_event_to_component(
-              &event,
-              event_mask,
-              component.as_mut(),
-            );
-
-            if let Err(error) = event_result {
-              logging::error!("{}", error);
-              publisher.publish_event(Events::Runtime {
-                event: RuntimeEvent::ComponentPanic { message: error },
-                issued_at: Instant::now(),
-              });
-            }
-          }
+            },
+          );
         }
       },
     );
