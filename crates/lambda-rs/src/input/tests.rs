@@ -213,3 +213,59 @@ fn input_held_ignores_unrelated_events() {
     assert!(!state.is_action_held("select"));
   }
 }
+
+/// Reads twice to check that observing either edge never consumes it.
+fn assert_selection(
+  state: &InputState,
+  held: bool,
+  pressed: bool,
+  released: bool,
+) {
+  for _ in 0..2 {
+    assert_eq!(state.is_action_held("select"), held);
+    assert_eq!(state.is_action_just_pressed("select"), pressed);
+    assert_eq!(state.is_action_just_released("select"), released);
+  }
+}
+
+/// Replays the multi-binding transitions in the input specification.
+#[test]
+fn input_edges_latch_only_changes_to_the_whole_action() {
+  let mut state = selection_state();
+  state.process_event(&transition(SPACE, true));
+  state.process_event(&transition(SPACE, true));
+  assert_selection(&state, true, true, false);
+  state.end_frame();
+  state.process_event(&transition(LEFT_BUTTON, true));
+  assert_selection(&state, true, false, false);
+  state.process_event(&transition(SPACE, false));
+  assert_selection(&state, true, false, false);
+  state.process_event(&transition(LEFT_BUTTON, false));
+  assert_selection(&state, false, false, true);
+  state.end_frame();
+  state.process_event(&transition(SPACE, true));
+  state.process_event(&transition(SPACE, false));
+  assert_selection(&state, false, true, true);
+  state.end_frame();
+  assert_selection(&state, false, false, false);
+}
+
+/// A full reset clears held inputs and edges but keeps the configuration.
+#[test]
+fn input_edges_survive_reactivation_until_frame_end_or_reset() {
+  let mut state = selection_state();
+  for pressed in [true, false, true] {
+    state.process_event(&transition(SPACE, pressed));
+  }
+  assert_selection(&state, true, true, true);
+  assert!(!state.is_action_just_pressed("unknown"));
+  assert!(!state.is_action_just_released("unknown"));
+  state.end_frame();
+  assert_selection(&state, true, false, false);
+  state.reset();
+  assert_selection(&state, false, false, false);
+  state.process_event(&transition(SPACE, true));
+  assert_selection(&state, true, true, false);
+  state.reset();
+  assert_selection(&state, false, false, false);
+}

@@ -18,10 +18,12 @@ struct BindingState {
   actions: Vec<usize>,
 }
 
-/// Number of distinct bindings currently holding an action.
+/// Current count and transitions accumulated since the last frame.
 #[derive(Debug, Default)]
 struct ActionState {
   active_bindings: usize,
+  just_pressed: bool,
+  just_released: bool,
 }
 
 /// Tracks the digital controls of one component or standalone event stream.
@@ -107,9 +109,11 @@ impl InputState {
     for &index in &binding.actions {
       let action = &mut self.actions[index];
       if pressed {
+        action.just_pressed |= action.active_bindings == 0;
         action.active_bindings += 1;
       } else {
         action.active_bindings -= 1;
+        action.just_released |= action.active_bindings == 0;
       }
     }
   }
@@ -131,5 +135,53 @@ impl InputState {
     return self
       .action(name)
       .is_some_and(|action| action.active_bindings > 0);
+  }
+
+  /// Checks for a transition from idle to held in the current frame.
+  ///
+  /// # Arguments
+  /// - `name`: Case-sensitive action name.
+  ///
+  /// # Returns
+  /// True after the first binding goes down, even if released this frame.
+  /// Unknown actions return false.
+  pub fn is_action_just_pressed(&self, name: &str) -> bool {
+    return self.action(name).is_some_and(|action| action.just_pressed);
+  }
+
+  /// Checks for a transition from held to idle in the current frame.
+  ///
+  /// # Arguments
+  /// - `name`: Case-sensitive action name.
+  ///
+  /// # Returns
+  /// True after the last binding goes up, even if pressed again this frame.
+  /// Unknown actions return false.
+  pub fn is_action_just_released(&self, name: &str) -> bool {
+    return self.action(name).is_some_and(|action| action.just_released);
+  }
+
+  /// Clears both transition flags while preserving held inputs.
+  ///
+  /// # Returns
+  /// Advances this state to the next input frame in place.
+  pub fn end_frame(&mut self) {
+    for action in &mut self.actions {
+      action.just_pressed = false;
+      action.just_released = false;
+    }
+  }
+
+  /// Clears held inputs and pending transitions without emitting releases.
+  ///
+  /// # Returns
+  /// Restores neutral state and retains the original configuration.
+  pub fn reset(&mut self) {
+    for binding in self.bindings.values_mut() {
+      binding.held = false;
+    }
+    for action in &mut self.actions {
+      *action = ActionState::default();
+    }
   }
 }
