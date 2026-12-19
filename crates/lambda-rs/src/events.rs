@@ -113,7 +113,7 @@ pub enum Key {
 }
 
 /// Mouse buttons.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Button {
   Left,
   Right,
