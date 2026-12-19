@@ -170,6 +170,33 @@ impl CursorPosition {
       device_id: 0,
     };
   }
+
+  /// Uses the most recent move because button events carry no position.
+  fn button(&self, state: ElementState, button: MouseButton) -> Mouse {
+    let button = match button {
+      MouseButton::Left => Button::Left,
+      MouseButton::Right => Button::Right,
+      MouseButton::Middle => Button::Middle,
+      MouseButton::Other(other) => Button::Other(other),
+      MouseButton::Back => Button::Other(8),
+      MouseButton::Forward => Button::Other(9),
+    };
+
+    return match state {
+      ElementState::Pressed => Mouse::Pressed {
+        button,
+        x: self.x,
+        y: self.y,
+        device_id: 0,
+      },
+      ElementState::Released => Mouse::Released {
+        button,
+        x: self.x,
+        y: self.y,
+        device_id: 0,
+      },
+    };
+  }
 }
 
 fn format_component_handler_failure(error: &String) -> String {
@@ -430,37 +457,10 @@ impl Runtime<(), String> for ApplicationRuntime {
               device_id: _,
               state,
               button,
-            } => {
-              // Map winit button to our button type
-              let button = match button {
-                MouseButton::Left => Button::Left,
-                MouseButton::Right => Button::Right,
-                MouseButton::Middle => Button::Middle,
-                MouseButton::Other(other) => Button::Other(other),
-                MouseButton::Back => Button::Other(8),
-                MouseButton::Forward => Button::Other(9),
-              };
-
-              let event = match state {
-                ElementState::Pressed => Mouse::Pressed {
-                  button,
-                  x: 0.0,
-                  y: 0.0,
-                  device_id: 0,
-                },
-                ElementState::Released => Mouse::Released {
-                  button,
-                  x: 0.0,
-                  y: 0.0,
-                  device_id: 0,
-                },
-              };
-
-              Some(Events::Mouse {
-                event,
-                issued_at: Instant::now(),
-              })
-            }
+            } => Some(Events::Mouse {
+              event: cursor.button(state, button),
+              issued_at: Instant::now(),
+            }),
             WinitWindowEvent::TouchpadPressure { .. } => None,
             WinitWindowEvent::AxisMotion { .. } => None,
             WinitWindowEvent::Touch(_) => None,
@@ -671,6 +671,57 @@ mod tests {
         x: 40.0,
         y: 50.0,
         ..
+      }
+    ));
+  }
+
+  /// A drag snapshots both endpoints. Only movement changes the sample,
+  /// so a resize, scale change or cursor exit between events preserves it.
+  #[test]
+  fn cursor_button_snapshots_each_endpoint_and_maps_extra_buttons() {
+    let mut cursor = CursorPosition::default();
+    let initial = cursor.button(ElementState::Pressed, MouseButton::Left);
+    assert!(matches!(
+      initial,
+      Mouse::Pressed {
+        button: Button::Left,
+        x: 0.0,
+        y: 0.0,
+        device_id: 0
+      }
+    ));
+
+    cursor.moved(12.5, -3.25);
+    let pressed = cursor.button(ElementState::Pressed, MouseButton::Back);
+    cursor.moved(40.0, 50.0);
+    let released = cursor.button(ElementState::Released, MouseButton::Back);
+    cursor.moved(0.0, 0.0);
+    let origin = cursor.button(ElementState::Pressed, MouseButton::Forward);
+    assert!(matches!(
+      pressed,
+      Mouse::Pressed {
+        button: Button::Other(8),
+        x: 12.5,
+        y: -3.25,
+        device_id: 0
+      }
+    ));
+    assert!(matches!(
+      released,
+      Mouse::Released {
+        button: Button::Other(8),
+        x: 40.0,
+        y: 50.0,
+        device_id: 0
+      }
+    ));
+    assert!(matches!(
+      origin,
+      Mouse::Pressed {
+        button: Button::Other(9),
+        x: 0.0,
+        y: 0.0,
+        device_id: 0
       }
     ));
   }

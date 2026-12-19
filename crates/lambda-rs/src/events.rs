@@ -121,8 +121,11 @@ pub enum Button {
   Other(u16),
 }
 
-/// Mouse events are generated in response to mouse events coming from the
-/// windowing system. The coordinates are in logical pixels.
+/// Reports mouse activity in physical pixels from the window's top-left.
+///
+/// Right and down are positive. Button events use the most recent cursor
+/// position, or `(0.0, 0.0)` before the first movement. The position can be
+/// stale until the next move, including after a resize or scale change.
 #[derive(Debug, Clone)]
 pub enum Mouse {
   /// Emitted when the mouse cursor is moved within the window.
