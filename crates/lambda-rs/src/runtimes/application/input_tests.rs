@@ -33,6 +33,7 @@ struct InputComponent {
   action: &'static str,
   observations: Observations,
   fail_keyboard: bool,
+  raw_only: bool,
 }
 
 impl Component<ComponentResult, String> for InputComponent {
@@ -55,6 +56,9 @@ impl Component<ComponentResult, String> for InputComponent {
   }
 
   fn input_state(&mut self) -> Option<&mut InputState> {
+    if self.raw_only {
+      return None;
+    }
     return Some(&mut self.input);
   }
 
@@ -178,7 +182,7 @@ fn input_dispatch_updates_subscribers_in_order_before_raw_handlers() {
     issued_at: Instant::now(),
   };
   let mut errors = Vec::new();
-  dispatch_event(&event, &listeners, &mut components, |error| {
+  dispatch_event(&event.into(), &listeners, &mut components, |error| {
     errors.push(error)
   });
   assert_eq!(errors.len(), 1);
@@ -194,7 +198,7 @@ fn input_dispatch_applies_mouse_buttons_only_after_the_mask_check() {
     input: mixed_input(),
     ..Default::default()
   };
-  let event = Events::Mouse {
+  let event = TranslatedEvent::from(Events::Mouse {
     event: Mouse::Pressed {
       button: Button::Left,
       x: 4.0,
@@ -202,7 +206,7 @@ fn input_dispatch_applies_mouse_buttons_only_after_the_mask_check() {
       device_id: 0,
     },
     issued_at: Instant::now(),
-  };
+  });
   dispatch_event_to_component(&event, EventMask::MOUSE, &mut component)
     .unwrap();
   assert_eq!(component.input.get_axis("horizontal"), 0.0);
@@ -210,4 +214,49 @@ fn input_dispatch_applies_mouse_buttons_only_after_the_mask_check() {
   dispatch_event_to_component(&event, EventMask::MOUSE, &mut component)
     .unwrap();
   assert_eq!(component.input.get_axis("horizontal"), -1.0);
+}
+
+/// Synthetic presses and releases are discarded before dispatch. Repeats
+/// trigger exactly one raw callback per listener without reviving a reset key.
+#[test]
+fn input_repeat_preserves_raw_delivery_and_filters_synthetic_keys() {
+  let mapped = keyboard_component("jump");
+  let observations = mapped.observations.clone();
+  let raw = InputComponent {
+    action: "raw",
+    raw_only: true,
+    mask: EventMask::KEYBOARD,
+    observations: observations.clone(),
+    ..Default::default()
+  };
+  let mut components: Vec<Box<dyn Component<ComponentResult, String>>> =
+    vec![Box::new(mapped), Box::new(raw)];
+  let listeners = build_event_listener_index(&components);
+  let key = WinitPhysicalKey::Code(VirtualKey::Space);
+  for state in [ElementState::Pressed, ElementState::Released] {
+    assert!(translate_key(key, state, true, false).is_none());
+  }
+  let press = translate_key(key, ElementState::Pressed, false, false).unwrap();
+  let repeat = translate_key(key, ElementState::Pressed, false, true).unwrap();
+  for (event, held, edge) in [
+    (&press, true, true),
+    (&repeat, true, false),
+    (&repeat, false, false),
+    (&press, true, true),
+  ] {
+    dispatch_event(event, &listeners, &mut components, |error| {
+      panic!("{error}")
+    });
+    assert_eq!(*observations.borrow(), [("jump", edge), ("raw", false)]);
+    observations.borrow_mut().clear();
+    let state = components[0].input_state().unwrap();
+    assert_eq!(state.is_action_held("jump"), held);
+    assert_eq!(state.is_action_just_pressed("jump"), edge);
+    assert!(!state.is_action_just_released("jump"));
+    if held && !edge {
+      state.reset();
+    } else {
+      state.end_frame();
+    }
+  }
 }

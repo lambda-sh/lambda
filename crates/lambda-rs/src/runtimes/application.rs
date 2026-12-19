@@ -232,6 +232,58 @@ impl CursorPosition {
   }
 }
 
+/// Keeps platform delivery rules private while preserving the raw event.
+struct TranslatedEvent {
+  event: Events,
+  #[cfg(feature = "input-mapping")]
+  raw_only: bool,
+}
+
+impl From<Events> for TranslatedEvent {
+  fn from(event: Events) -> Self {
+    return Self {
+      event,
+      #[cfg(feature = "input-mapping")]
+      raw_only: false,
+    };
+  }
+}
+
+/// Drops synthetic input entirely. A platform repeat remains visible to raw
+/// handlers, even when a reset has cleared all knowledge of the held key.
+fn translate_key(
+  physical_key: WinitPhysicalKey,
+  state: ElementState,
+  is_synthetic: bool,
+  #[cfg(feature = "input-mapping")] repeat: bool,
+) -> Option<TranslatedEvent> {
+  if is_synthetic {
+    return None;
+  }
+  let virtual_key = match physical_key {
+    WinitPhysicalKey::Code(code) => Some(code),
+    _ => None,
+  };
+  let event = match state {
+    ElementState::Pressed => Key::Pressed {
+      scan_code: 0,
+      virtual_key,
+    },
+    ElementState::Released => Key::Released {
+      scan_code: 0,
+      virtual_key,
+    },
+  };
+  return Some(TranslatedEvent {
+    event: Events::Keyboard {
+      event,
+      issued_at: Instant::now(),
+    },
+    #[cfg(feature = "input-mapping")]
+    raw_only: repeat,
+  });
+}
+
 fn format_component_handler_failure(error: &String) -> String {
   return format!(
     "A component has panicked while handling an event. {:?}",
@@ -242,12 +294,12 @@ fn format_component_handler_failure(error: &String) -> String {
 /// Visits the indexed listeners in stack order and reports each handler
 /// failure independently so later subscribers can process the same event.
 fn dispatch_event(
-  event: &Events,
+  event: &TranslatedEvent,
   listener_index: &[Vec<usize>; EVENT_CATEGORY_COUNT],
   components: &mut [Box<dyn Component<ComponentResult, String>>],
   mut report_error: impl FnMut(String),
 ) {
-  let mask = event.mask();
+  let mask = event.event.mask();
   let bucket = match event_listener_bucket(mask) {
     Ok(bucket) => bucket,
     Err(error) => return report_error(error),
@@ -268,7 +320,7 @@ fn dispatch_event(
 
 /// Updates mapped controls before the corresponding raw callback observes them.
 fn dispatch_event_to_component(
-  event: &Events,
+  translated: &TranslatedEvent,
   event_mask: EventMask,
   component: &mut dyn Component<ComponentResult, String>,
 ) -> Result<(), String> {
@@ -278,15 +330,18 @@ fn dispatch_event_to_component(
     return Ok(());
   }
 
+  let event = &translated.event;
   #[cfg(feature = "input-mapping")]
-  if matches!(
-    event,
-    Events::Keyboard { .. }
-      | Events::Mouse {
-        event: Mouse::Pressed { .. } | Mouse::Released { .. },
-        ..
-      }
-  ) {
+  if !translated.raw_only
+    && matches!(
+      event,
+      Events::Keyboard { .. }
+        | Events::Mouse {
+          event: Mouse::Pressed { .. } | Mouse::Released { .. },
+          ..
+        }
+    )
+  {
     if let Some(state) = component.input_state() {
       state.process_event(event);
     }
@@ -437,15 +492,18 @@ impl Runtime<(), String> for ApplicationRuntime {
     event_loop.run_forever_with_policy(
       event_loop_policy,
       move |event, target| {
-        let mapped_event: Option<Events> = match event {
+        let mapped_event: Option<TranslatedEvent> = match event {
           WinitEvent::WindowEvent { event, .. } => match event {
             WinitWindowEvent::CloseRequested => {
               // Issue a Shutdown event to deallocate resources and clean up.
               target.exit();
-              Some(Events::Runtime {
-                event: RuntimeEvent::Shutdown,
-                issued_at: Instant::now(),
-              })
+              Some(
+                Events::Runtime {
+                  event: RuntimeEvent::Shutdown,
+                  issued_at: Instant::now(),
+                }
+                .into(),
+              )
             }
             WinitWindowEvent::Resized(dims) => {
               active_render_context
@@ -453,13 +511,16 @@ impl Runtime<(), String> for ApplicationRuntime {
                 .unwrap()
                 .resize(dims.width, dims.height);
 
-              Some(Events::Window {
-                event: WindowEvent::Resize {
-                  width: dims.width,
-                  height: dims.height,
-                },
-                issued_at: Instant::now(),
-              })
+              Some(
+                Events::Window {
+                  event: WindowEvent::Resize {
+                    width: dims.width,
+                    height: dims.height,
+                  },
+                  issued_at: Instant::now(),
+                }
+                .into(),
+              )
             }
             WinitWindowEvent::ScaleFactorChanged { .. } => None,
             WinitWindowEvent::Moved(_) => None,
@@ -473,71 +534,60 @@ impl Runtime<(), String> for ApplicationRuntime {
               event: key_event,
               is_synthetic,
               ..
-            } => match (key_event.state, is_synthetic) {
-              (ElementState::Pressed, false) => {
-                let (scan_code, virtual_key) = match key_event.physical_key {
-                  WinitPhysicalKey::Code(code) => (0, Some(code)),
-                  _ => (0, None),
-                };
-                Some(Events::Keyboard {
-                  event: Key::Pressed {
-                    scan_code,
-                    virtual_key,
-                  },
-                  issued_at: Instant::now(),
-                })
-              }
-              (ElementState::Released, false) => {
-                let (scan_code, virtual_key) = match key_event.physical_key {
-                  WinitPhysicalKey::Code(code) => (0, Some(code)),
-                  _ => (0, None),
-                };
-                Some(Events::Keyboard {
-                  event: Key::Released {
-                    scan_code,
-                    virtual_key,
-                  },
-                  issued_at: Instant::now(),
-                })
-              }
-              _ => None,
-            },
+            } => translate_key(
+              key_event.physical_key,
+              key_event.state,
+              is_synthetic,
+              #[cfg(feature = "input-mapping")]
+              key_event.repeat,
+            ),
             WinitWindowEvent::ModifiersChanged(_) => None,
             WinitWindowEvent::CursorMoved {
               device_id: _,
               position,
-            } => Some(Events::Mouse {
-              event: cursor.moved(position.x, position.y),
-              issued_at: Instant::now(),
-            }),
-            WinitWindowEvent::CursorEntered { device_id: _ } => {
-              Some(Events::Mouse {
+            } => Some(
+              Events::Mouse {
+                event: cursor.moved(position.x, position.y),
+                issued_at: Instant::now(),
+              }
+              .into(),
+            ),
+            WinitWindowEvent::CursorEntered { device_id: _ } => Some(
+              Events::Mouse {
                 event: Mouse::EnteredWindow { device_id: 0 },
                 issued_at: Instant::now(),
-              })
-            }
-            WinitWindowEvent::CursorLeft { device_id: _ } => {
-              Some(Events::Mouse {
+              }
+              .into(),
+            ),
+            WinitWindowEvent::CursorLeft { device_id: _ } => Some(
+              Events::Mouse {
                 event: Mouse::LeftWindow { device_id: 0 },
                 issued_at: Instant::now(),
-              })
-            }
+              }
+              .into(),
+            ),
             WinitWindowEvent::MouseWheel {
               device_id: _,
               delta: _,
               phase: _,
-            } => Some(Events::Mouse {
-              event: Mouse::Scrolled { device_id: 0 },
-              issued_at: Instant::now(),
-            }),
+            } => Some(
+              Events::Mouse {
+                event: Mouse::Scrolled { device_id: 0 },
+                issued_at: Instant::now(),
+              }
+              .into(),
+            ),
             WinitWindowEvent::MouseInput {
               device_id: _,
               state,
               button,
-            } => Some(Events::Mouse {
-              event: cursor.button(state, button),
-              issued_at: Instant::now(),
-            }),
+            } => Some(
+              Events::Mouse {
+                event: cursor.button(state, button),
+                issued_at: Instant::now(),
+              }
+              .into(),
+            ),
             WinitWindowEvent::TouchpadPressure { .. } => None,
             WinitWindowEvent::AxisMotion { .. } => None,
             WinitWindowEvent::Touch(_) => None,
@@ -650,7 +700,7 @@ impl Runtime<(), String> for ApplicationRuntime {
         };
 
         if let Some(event) = mapped_event {
-          logging::trace!("Sending event: {:?} to all components", event);
+          logging::trace!("Sending event: {:?} to all components", event.event);
 
           dispatch_event(
             &event,
@@ -870,7 +920,8 @@ mod tests {
     };
     let event_mask = event.mask();
 
-    dispatch_event_to_component(&event, event_mask, &mut component).unwrap();
+    dispatch_event_to_component(&event.into(), event_mask, &mut component)
+      .unwrap();
 
     assert_eq!(component.window_event_count, 0);
   }
@@ -888,7 +939,8 @@ mod tests {
     };
     let event_mask = event.mask();
 
-    dispatch_event_to_component(&event, event_mask, &mut component).unwrap();
+    dispatch_event_to_component(&event.into(), event_mask, &mut component)
+      .unwrap();
 
     assert_eq!(component.window_event_count, 0);
     assert_eq!(component.keyboard_event_count, 0);
@@ -911,7 +963,7 @@ mod tests {
     let window_event_mask = window_event.mask();
 
     dispatch_event_to_component(
-      &window_event,
+      &window_event.into(),
       window_event_mask,
       &mut component,
     )
@@ -930,7 +982,7 @@ mod tests {
     let keyboard_event_mask = keyboard_event.mask();
 
     dispatch_event_to_component(
-      &keyboard_event,
+      &keyboard_event.into(),
       keyboard_event_mask,
       &mut component,
     )
@@ -954,8 +1006,9 @@ mod tests {
     };
     let event_mask = event.mask();
 
-    let error = dispatch_event_to_component(&event, event_mask, &mut component)
-      .unwrap_err();
+    let error =
+      dispatch_event_to_component(&event.into(), event_mask, &mut component)
+        .unwrap_err();
 
     assert!(error.contains("A component has panicked while handling an event."));
     assert!(error.contains("window failure"));
