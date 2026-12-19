@@ -1,0 +1,1091 @@
+---
+title: "Lambda Game Engine Profiler"
+document_id: "runtime-profiler-2026-12-19"
+status: "draft"
+created: "2026-12-19T19:43:03Z"
+last_updated: "2026-12-19T20:33:21Z"
+version: "0.1.1"
+engine_workspace_version: "2023.1.30"
+wgpu_version: "29.0.0"
+shader_backend_default: "naga"
+winit_version: "0.29.15"
+repo_commit: "4313b4be0ae9b36c16dcf5152265a087bf81e223"
+owners: ["lambda-sh"]
+reviewers: ["engine", "rendering"]
+tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
+---
+
+# Lambda Game Engine Profiler
+
+## Table of Contents
+
+- [Summary](#summary)
+- [Scope](#scope)
+  - [Goals](#goals)
+  - [Non-Goals](#non-goals)
+- [Terminology](#terminology)
+- [Architecture Overview](#architecture-overview)
+- [Design](#design)
+  - [API Surface](#api-surface)
+    - [Standard Application Setup](#standard-application-setup)
+    - [Optional Application Measurements](#optional-application-measurements)
+    - [Programmatic Control](#programmatic-control)
+  - [Session Lifecycle](#session-lifecycle)
+  - [Capture Modes](#capture-modes)
+  - [Frame Attribution](#frame-attribution)
+  - [Engine Instrumentation](#engine-instrumentation)
+    - [Runtime and Application](#runtime-and-application)
+    - [CPU Rendering](#cpu-rendering)
+    - [Physics](#physics)
+    - [Audio](#audio)
+    - [GPU Timing](#gpu-timing)
+  - [Memory Profiling](#memory-profiling)
+    - [Resource Accounting](#resource-accounting)
+    - [Heap Tracking Setup](#heap-tracking-setup)
+    - [Heap Accounting](#heap-accounting)
+    - [Stack Selection and Allocator Safety](#stack-selection-and-allocator-safety)
+  - [Live and Historical Views](#live-and-historical-views)
+  - [Recording Formats](#recording-formats)
+    - [Session Metadata](#session-metadata)
+    - [Lambda Session Files](#lambda-session-files)
+    - [Chrome Trace Event Export](#chrome-trace-event-export)
+  - [Offline Analysis](#offline-analysis)
+    - [Choosing an Analysis Command](#choosing-an-analysis-command)
+    - [Investigating an 80 ms Frame](#investigating-an-80-ms-frame)
+  - [Validation and Errors](#validation-and-errors)
+    - [Diagnostics and Recovery](#diagnostics-and-recovery)
+    - [Expired History and Lost Events](#expired-history-and-lost-events)
+  - [Cargo Features](#cargo-features)
+- [Constraints and Rules](#constraints-and-rules)
+- [Performance Considerations](#performance-considerations)
+- [Requirements Checklist](#requirements-checklist)
+- [Implementation Milestones](#implementation-milestones)
+  - [Deferred Overlay](#deferred-overlay)
+- [Verification and Testing](#verification-and-testing)
+  - [Unit and Integration Tests](#unit-and-integration-tests)
+  - [Build Matrix](#build-matrix)
+  - [Manual Checks](#manual-checks)
+- [Compatibility and Migration](#compatibility-and-migration)
+- [Changelog](#changelog)
+
+## Summary
+
+Twenty minutes into a game, one frame takes 80 ms. By the time the
+developer notices the hitch, the game is running smoothly again. With
+automatic capture enabled, Lambda saves the seconds around that frame.
+The developer can see whether a component ran extra simulation steps, a
+render pass took longer, or a burst of allocations coincided with the hitch.
+
+Lambda records application and engine work together so game developers
+and engine contributors can investigate the same frame. They can follow
+work across the central processing unit (CPU) and graphics processing unit
+(GPU), inspect memory use, and compare the result with an earlier build.
+
+The first release provides a Rust application programming interface (API),
+launch settings, and an offline command-line interface (CLI). The same
+data will support an overlay once Lambda has a native user interface (UI).
+The examples describe the proposed interfaces. The
+[requirements checklist](#requirements-checklist) tracks release readiness.
+
+## Scope
+
+### Goals
+
+- Make standard measurements useful without changes to game logic. Allow
+  developers to add timed scopes, counters, and markers on the same timeline.
+- Support manual, rolling, and automatic captures. Enable detailed probes per
+  subsystem and four independent memory measurements.
+- Keep recording bounded and nonblocking. Compile profiling out by default
+  and allow a prepared application to start and stop it at runtime.
+- Retain local summaries, selected traces, and optional continuous recordings.
+  Use the Chrome Trace Event format to export selected time ranges as
+  JavaScript Object Notation (JSON).
+  Share compact performance baselines through version control.
+- Expose live snapshots, historical comparisons, graph data, and frame lookup
+  before the engine can render the overlay.
+
+### Non-Goals
+
+- Shipping the native overlay in the first release or requiring a window.
+- Changing component callbacks, event delivery, simulation, or presentation
+  policy to collect measurements.
+- Inferring physical GPU residency from resource sizes or reconstructing
+  allocation sites from activity before tracking began.
+
+## Terminology
+
+- **Session** means one interval from start to stop with a unique identifier.
+  A **capture** retains detail for a selected interval within a session.
+- **Stream** means a selectable source of measurements. **Coverage** records
+  which intervals and measurements are available, sampled, or incomplete.
+- **Frame** means a logical runtime update and the work it initiates. A
+  presentation counts a call that hands a rendered surface frame to the
+  platform. Display scanout time is outside this definition.
+- **Scope** measures elapsed time between entry and exit on one thread.
+  **Self time** excludes the union of that scope's direct child intervals.
+- **Baseline** means a portable performance summary. A **startup heap total**
+  means live bytes observed by the allocator wrapper since process startup.
+- The capitalized terms MUST, MUST NOT, SHOULD, and MAY follow
+  [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
+
+## Architecture Overview
+
+```text
+Application scopes + engine probes + platform measurements
+                       |
+              bounded producer buffers
+                       |
+               background consumer
+                /                 \
+    immutable snapshots       summaries + captures + segments
+              |                            |
+          live reader          shared session reader and analysis
+              |                     /                  \
+         future overlay <---- history              offline CLI
+```
+
+- **`lambda-rs`.** Expose `lambda::profiling`, wire the runtime and subsystem
+  probes, and translate platform capabilities into Lambda types.
+- **`lambda-rs-platform`.** Negotiate device support and encapsulate GPU
+  queries, process memory sampling, and platform stack collection.
+- **Proposed `crates/lambda-rs-profiler`.** Own event definitions, bounded
+  collection, aggregation, recording formats, readers, comparisons, and export.
+  Depend on neither engine crate.
+- **Proposed `tools/lambda_profile`.** Build `lambda-profile-tool` with binary
+  `lambda-profile` using `lambda-rs-args` and the shared reader. Keep
+  windowing, audio, and GPU dependencies out of the CLI.
+
+The public API MUST hide dependency types. The engine MUST use an optional
+path and version dependency on the shared crate. The CLI and future overlay
+MUST use the same metric definitions, aggregation, and comparison rules.
+
+## Design
+
+### API Surface
+
+#### Standard Application Setup
+
+For standard measurements, add `profiling` to the existing `lambda-rs`
+dependency's Cargo features. Attach the profiler once to the configured
+[application builder](../../../crates/lambda-rs/src/runtimes/application.rs)
+before `build` so the renderer can request timestamp support. Existing
+components need no changes.
+
+```rust
+use lambda::{
+  profiling::{ProfilerBuilder, ProfilerError},
+  runtime::start_runtime,
+  runtimes::ApplicationRuntimeBuilder,
+};
+
+fn run_game(builder: ApplicationRuntimeBuilder) -> Result<(), ProfilerError> {
+  let profiler = ProfilerBuilder::from_env().build()?;
+  let runtime = builder.with_profiler(profiler).build();
+  start_runtime(runtime);
+  return Ok(());
+}
+```
+
+With this setup, `LAMBDA_PROFILE=automatic cargo run --release` arms
+capture at launch. The runtime starts the session, records enabled engine
+and component phases, and finalizes it on exit. Unset `LAMBDA_PROFILE`
+or set it to `off` to run the same binary without recording. The
+[launch settings](#session-lifecycle) define the other modes.
+
+#### Optional Application Measurements
+
+Standard timing can show that an update took 39 ms. An application counter
+can distinguish a single slow simulation step from several catch-up steps.
+The following helper runs inside an existing recording. It adds no session
+setup to the update loop.
+
+```rust
+use lambda::profiling;
+
+fn simulate(steps_this_frame: u32, mut simulate_step: impl FnMut()) {
+  let _scope = profiling::scope!("game.simulation");
+  for _ in 0..steps_this_frame {
+    simulate_step();
+  }
+  profiling::counter!("game.steps", steps_this_frame);
+  if steps_this_frame > 1 {
+    profiling::marker!("game.catch_up");
+  }
+}
+```
+
+- `scope!` returns a thread-bound guard that closes on normal or early exit.
+  `counter!` records a number and `marker!` records an instant. Give each
+  definition a stable name, kind, unit, and aggregation rule. Here,
+  `game.steps` counts steps per update.
+- Use static labels or identifiers registered before the hot path.
+  Lambda MUST select enabled or inert macro definitions inside its crate.
+  Compiled-out macros MUST skip argument evaluation so instrumentation
+  adds no work and downstream crates need no matching feature flags.
+
+#### Programmatic Control
+
+A game that binds capture to a shortcut can pass `profiler.clone()` to the
+builder and keep the original handle. A windowless application can use the
+handle directly. The application only needs explicit start and stop calls
+when it owns the session.
+
+- `ProfilerBuilder` selects mode, streams, detail, thresholds, history,
+  capture tail, sample rates, memory and disk limits, and output directory.
+  `build` validates the settings. The handle reports available capabilities
+  and any changes after device creation.
+- `Profiler::start` registers the caller and returns a `Recording`. In
+  rolling mode, `Recording::save_recent` saves the recent window while
+  recording continues. `Recording::stop` ends the session.
+- Saving and stopping return completion handles with status, errors, and
+  an explicit `wait` operation. Wait only outside engine callbacks so disk
+  activity cannot delay a frame. `Profiler::snapshot` returns the latest
+  published snapshot if available.
+
+### Session Lifecycle
+
+1. **Prepare.** Allocate bounded buffers, register threads and metrics, and
+   request supported device features before use. Registration MUST occur
+   outside timing, allocation, and audio callbacks.
+2. **Start.** Admit one active recording per process so custom events and
+   allocator observations have one destination. Reject a competing start with
+   `ProfilerError::Busy`. Assign a fresh session identifier and clock origin.
+3. **Record.** Gate each stream on compiled support and runtime selection.
+   Apply changes at a recorded boundary. Preserve the enabled intervals so a
+   newly selected stream makes no claim about earlier work.
+4. **Stop.** Close admission, drain accepted data in the background, and bound
+   the wait for outstanding GPU results. Report incomplete scopes and queries.
+   A late guard or callback MUST NOT write into a subsequent session.
+5. **Finalize.** Publish the summary, capture index, and completion status.
+   Finalize on normal exit and runtime errors before the consuming
+   [runtime entry point](../../../crates/lambda-rs/src/runtime.rs) exits.
+   The host MAY wait outside latency-sensitive paths.
+
+`ProfilerBuilder::from_env()` explicitly opts into launch configuration.
+Explicit builder values override environment values, which override defaults.
+`LAMBDA_PROFILE` accepts `off` (default), `manual`, `rolling`, `automatic`,
+or `continuous`. `LAMBDA_PROFILE_DIR` selects the local recording root.
+In launch configuration, `manual` prepares for application control. The other
+active modes request a start when the runtime is ready. A launch setting MUST
+NOT enable code absent from a build.
+
+### Capture Modes
+
+- **Manual.** Start before loading a level and stop after the first playable
+  frame to measure a repeatable operation. Preserve detail between requests
+  within configured limits and report truncation.
+- **Rolling.** Keep recent events within time and byte limits while testing
+  a game. If a camera pan stutters, press a bound shortcut to save the
+  preceding seconds. Recording continues as the oldest unsaved events expire.
+- **Automatic.** Arm rolling history for an intermittent hitch during a long
+  playtest. When a frame crosses the configured threshold, retain that frame,
+  the preceding history, and a configurable tail. Merge overlapping windows
+  and retain the trigger reasons.
+- **Continuous.** Stream the entire session to recoverable segments to
+  investigate gradual memory growth or a slowdown with no clear trigger.
+  Maintain a separate summary. Budget disk space for sustained writes.
+  Streaming ends when the session stops or reaches its storage limit.
+
+For a trigger at 47 seconds with five seconds of history and a two-second
+tail, the requested range is `[42 s, 49 s)`. Report actual bounds if
+history expired, recording started late, or the application stopped early.
+A save or trigger MUST NOT copy an unbounded window on the caller's thread.
+A windowless application can use elapsed time and manual requests.
+
+### Frame Attribution
+
+In the [application loop](../../../crates/lambda-rs/src/runtimes/application.rs),
+each `AboutToWait` starts one update across the component stack. The
+runtime calls `on_update` on each component. After a successful update it
+calls `on_render` and sends that component's commands to the
+[renderer](../../../crates/lambda-rs/src/render/mod.rs). Empty command
+lists skip rendering. A surface frame is presented only if one was acquired
+and the render path reaches presentation.
+
+One update can therefore produce no presentations or several. An editor
+might update its selection without drawing, while two components might
+each submit a surface pass. Treating updates as displayed frames would
+give the wrong presentation rate in both cases.
+
+1. **Identify work at the start.** Assign a frame identifier before the
+   first component runs. Every component and submission from that update
+   can then carry the same identifier, even if an update fails, skips
+   rendering, or produces a GPU result several updates later.
+2. **Close the interval at the next start.** If update 41 starts at 100 ms
+   and update 42 starts at 180 ms, the 80 ms interval belongs to update 41.
+   Lambda passes that elapsed time into update 42. Charging it to 42 would
+   shift the hitch onto work that had yet to run. Closing at the last draw
+   would miss intervening waits and fail for a frame with no draw.
+3. **Keep only complete intervals.** Mark the recording edges, suspension,
+   and resume. Exclude intervals missing either endpoint or spanning a
+   suspension from pacing statistics so partial frames and time away from
+   the application cannot distort percentiles.
+4. **Separate pacing from work.** Record active time, raw start-to-start
+   time, wait duration, and reason. An 80 ms interval with 75 ms of planned
+   sleep can mean only 5 ms of work. Under `Wait` and `WaitUntil`, automatic
+   triggers MUST exclude intentional sleep so an idle editor does not look
+   stalled. If the wait is unknown, use measured active work for that
+   trigger and label the fallback.
+5. **Count activity at its source.** Track updates, submissions, and
+   presentations separately. Divide actual presentations by elapsed
+   seconds to report the presentation rate. Keep distinct identifiers for
+   component instances, threads, submissions, passes, and presentations so
+   a retry or late GPU result can be traced to its initiating frame.
+   Preserve work outside frames by thread and time range.
+6. **Avoid double counting.** A 12 ms update containing 9 ms of physics
+   has 3 ms of self time. Preserve per-thread nesting and subtract the
+   union of direct child intervals once. Mark self time incomplete when
+   child spans are missing. Worker threads and GPU passes can overlap the
+   update, so summing their durations would overstate elapsed time.
+
+### Engine Instrumentation
+
+Standard recording MUST cover enabled subsystems without application probes.
+Developers MAY select multiple detailed streams independently. Each detailed
+stream includes its standard measurements.
+
+| Subsystem | Standard                               | Detailed              |
+| --------- | -------------------------------------- | --------------------- |
+| Runtime   | Frame pacing, events, component phases | Individual operations |
+| Rendering | Acquire, encode, submit, present       | Draws, state, uploads |
+| GPU       | Named pass durations                   | Per-draw durations    |
+| Physics   | Step durations, bodies, collisions     | Substeps and queries  |
+| Audio     | Decode, device, callback, playback     | Playback operations   |
+
+#### Runtime and Application
+
+Measure startup once, then time dispatch, intentional waits, `on_update`,
+and `on_render` separately. Tag the last two with the component instance
+so a slow update can be traced to the component that ran it. Detail adds
+individual event and operation timings. End a failed update's scope before
+the runtime skips its render callback.
+
+#### CPU Rendering
+
+Measure surface acquisition, command encoding, submission, and presentation
+individually. This separates time waiting for a surface from time spent
+building commands. Count draws and instances when the
+[encoder](../../../crates/lambda-rs/src/render/encoder.rs) issues a draw
+after its checks. Skipped commands MUST NOT inflate counts. Preserve retries
+and distinguish attempted work from submitted work on failure. Detail adds
+draw encoding times, state changes, and uploads.
+
+#### Physics
+
+Time each [world step](../../../crates/lambda-rs/src/physics/mod.rs)
+and count bodies, steps, and collisions per update. Count events from the
+existing backend drain before the engine queues them. The profiler MUST NOT
+step the world again or drain the application's events. Detail times each
+substep and spatial query to distinguish a costly query from many ordinary
+steps.
+
+#### Audio
+
+Measure decoding, device initialization, playback counts, and queue failures.
+Compare [callback time](../../../crates/lambda-rs/src/audio/playback/callback.rs)
+with the time available to fill the buffer. Divide sample frames by sample
+rate to get that budget in seconds. For example, 480 frames at 48,000 frames
+per second allow 10 ms. A longer callback indicates an overrun risk. Only
+backend evidence confirms an underrun. Publish preallocated summaries and
+optional playback operation timings without changing samples or scheduling.
+
+#### GPU Timing
+
+Timing a CPU submission only establishes when the CPU handed off the work.
+Measure execution on the device to distinguish slow encoding from a slow
+pass.
+
+1. At [device creation](../../../crates/lambda-rs-platform/src/wgpu/gpu.rs),
+   negotiate optional pass timestamps and in-pass timestamps separately.
+   Preserve existing required device features. Unsupported profiling requests
+   MUST leave rendering and CPU recording usable.
+2. Pool query slots and readback buffers. Write timestamp pairs at supported
+   [pass boundaries](../../../crates/lambda-rs-platform/src/wgpu/render_pass.rs)
+   and, when requested and supported, around individual draws. Batch query
+   resolution by submission and read back asynchronously.
+3. Convert valid differences using the device timestamp period. Attach
+   results to the original session, frame, submission, and pass even when
+   later frames have finished. Mark pending, invalid, exhausted, or timed-out
+   results explicitly. Never stall a frame to recycle a slot.
+4. Without a verified mapping between clocks, expose a GPU duration linked to
+   its work. Export it as duration metadata or a labeled measurement without
+   inventing a CPU start time. With clock correlation, use distinct GPU tracks.
+
+### Memory Profiling
+
+The following four switches MUST work in any combination. A shared
+observation hook MAY support multiple streams. Enabling one stream MUST NOT
+silently enable reporting or stack collection for another.
+
+| Stream                 | Measurement                | Wrapper required |
+| ---------------------- | -------------------------- | ---------------- |
+| Resource usage         | Process and resource bytes | No               |
+| Allocation totals      | Counts, bytes, net change  | Yes              |
+| Allocation attribution | Counts and bytes by scope  | Yes              |
+| Allocation call stacks | Allocation sites and sizes | Yes              |
+
+#### Resource Accounting
+
+Sample process memory outside frame processing.
+Label sample age, platform measures, and estimates. Track buffers and textures
+from creation to final release. Count backing storage once across views and
+bind groups. Include dimensions, format, mip levels, layers, and samples in
+logical sizes. Account separately for resolve, color, and depth attachments.
+On late activation, seed known live resources or mark coverage partial.
+Avoid a per-frame resource scan. Process memory, tracked heap, and logical
+GPU bytes can overlap and MUST remain separate.
+
+#### Heap Tracking Setup
+
+Resource monitoring works without an allocator wrapper. For heap totals,
+enable `profiling-allocations` on `lambda-rs`. The following proposed
+standalone application wraps Rust's system allocator once and records
+allocations while building a level buffer.
+
+```rust
+use std::alloc::System;
+
+use lambda::profiling::{
+  CaptureMode,
+  ProfilerBuilder,
+  ProfilerError,
+  ProfilingAllocator,
+};
+
+#[global_allocator]
+static ALLOCATOR: ProfilingAllocator<System> =
+  ProfilingAllocator::new(System);
+
+fn main() -> Result<(), ProfilerError> {
+  let profiler = ProfilerBuilder::new()
+    .with_mode(CaptureMode::Manual)
+    .with_allocation_totals(true)
+    .build()?;
+  let recording = profiler.start()?;
+  let level = vec![0_u8; 1_048_576];
+  std::hint::black_box(&level);
+  drop(level);
+  recording.stop()?.wait()?;
+  return Ok(());
+}
+```
+
+Rust allows [one global allocator](https://doc.rust-lang.org/std/alloc/index.html#the-global_allocator-attribute).
+If the application already declares one, wrap the existing allocator in
+that declaration. Compiling a feature MUST NOT install or replace it.
+The wrapper observes only requests routed through it. Inspect allocated
+and freed bytes in `lambda-profile summary latest`. Releasing a large
+buffer can leave a small net change despite high allocation volume.
+
+By default, accounting starts with the recording. For live totals from
+process startup, also enable `profiling-heap-baseline` and use
+`ProfilingAllocator::new(System).with_startup_accounting()` in the static
+initializer. Both calls MUST support constant initialization. Tracking
+continues between sessions so a later capture can report the balance of
+earlier allocations and frees. Earlier call sites remain unknown.
+
+#### Heap Accounting
+
+Count successful allocations, frees, and requested bytes. Group allocation
+volume by subsystem or named scope when attribution is active.
+Preserve the wrapped allocator's behavior for allocation, zeroing,
+deallocation, and reallocation. Count a successful reallocation as the old
+size released and the new size allocated once. Failure leaves the original
+allocation intact. Attribute allocation volume to the originating scope
+even with CPU timing disabled. A free on another thread gives no evidence
+about which thread allocated the object. Keep unattributed requests visible.
+
+For example, a session allocates 80 megabytes (MB) and frees 100 MB,
+including allocations made before capture.
+
+| Accounting mode                           | Net change | Ending heap |
+| ----------------------------------------- | ---------- | ----------- |
+| On demand                                 | −20 MB     | Unknown     |
+| Startup accounting, 500 MB initially live | −20 MB     | 480 MB      |
+
+#### Stack Selection and Allocator Safety
+
+Use sampling to find frequent allocation sites. Filter by size to find a
+large request or by scope to isolate a level loader. Full tracing attempts
+every eligible allocation within the configured depth and capacity limits.
+Apply filters before stack collection. Report the policy, eligible count,
+samples, truncation, unsupported requests, failures, and drops. Sampling
+MUST NOT change allocation totals.
+
+The following constraints apply to instrumentation inside the allocator
+hook. Always forward the original operation to the wrapped allocator.
+
+- **Prevent recursion.** Formatting a log message, allocating a record, or
+  resolving a symbol can call the allocator again. Use a preinitialized,
+  allocation-free reentry guard. On reentry, bypass profiling and preserve
+  the allocator result. Track any coverage gap without invoking the logger.
+- **Avoid waits.** A lock can allocate or already be held by the calling
+  thread. Use fixed counters and preallocated slots with a bounded,
+  nonblocking write. If a slot is unavailable, count the drop separately
+  and return immediately. Never wait for the reader.
+- **Prevent unwinding.** A panic escaping the allocator violates Rust's
+  [global allocator safety contract](https://doc.rust-lang.org/std/alloc/trait.GlobalAlloc.html#safety).
+  Use fallible, nonpanicking operations. If tracking state is unavailable
+  during startup or teardown, skip the observation and mark incomplete
+  accounting when possible. Never turn a profiler error into an allocation
+  failure.
+- **Defer expensive work.** Stack walking can exceed an audio deadline.
+  Skip real-time audio callbacks and use only a verified, bounded walker
+  elsewhere. Store raw addresses in prepared slots. A worker resolves
+  symbols and formats diagnostics later. If a safe walker is unavailable,
+  disable that stream and report the reason.
+
+### Live and Historical Views
+
+The first release MUST publish bounded, immutable snapshots and expose a
+session reader. The proposed `ProfileSnapshot` and `SessionReader` use the
+same definitions for time ranges, metric lookup, and coverage. Applications
+can load a saved session or portable baseline through `lambda::profiling`
+without depending directly on the shared crate.
+
+- A snapshot includes session identity, sequence, interval, enabled streams,
+  per-stream status, coverage, and recent and cumulative statistics. A slow
+  reader MAY skip snapshots. It MUST NOT block recording or pin unlimited
+  history. Identify provisional GPU measurements until finalized.
+- Expose time buckets, counts, distributions, peaks, and retained frame
+  identifiers for graphing. Merge distributions when compacting buckets and
+  preserve the slowest frame and coverage. Never average percentiles.
+- Resolve a spike by session and frame to component scopes, passes, counters,
+  markers, and available memory detail. If only the summary remains, return
+  the peak with detail marked unavailable.
+- Once Lambda provides native UI, render live statistics, historical graphs,
+  comparisons, and frame inspection on the existing surface before
+  presentation. The overlay MUST avoid a second presentation or waking an
+  idle application solely to refresh a graph.
+
+### Recording Formats
+
+#### Session Metadata
+
+1. **Measure elapsed time.** Use a monotonic origin so wall clock changes
+   cannot reverse event order. Keep integer timestamps and record units
+   explicitly to avoid rounding during aggregation and conversion.
+2. **Identify the recording.** Version each persisted format so readers can
+   reject layouts they cannot interpret. Give every session a unique
+   identifier so a frame and its late GPU results cannot be confused with
+   the same frame number in another run.
+3. **Describe the workload.** Record build, scene or workload, hardware,
+   resolution, and presentation mode. These fields help distinguish an
+   engine regression from a change in rendering load or frame pacing.
+4. **Describe coverage.** Store enabled streams, capture settings, sample
+   rates, and gaps so a reader can distinguish an unobserved interval from
+   zero activity and explain changes in measurement cost.
+5. **Define each metric.** Save a stable key, definition, unit, and
+   aggregation rule. This lets comparison tools match the same measurement
+   even if registration order changes. Never match runs by session-local
+   identifiers alone.
+
+#### Lambda Session Files
+
+Store local sessions under `.cache/lambda/profiles/<session>/` by default.
+The repository [ignore rules](../../../.gitignore) already cover this root.
+Applications overriding the root SHOULD exclude recordings from version
+control. The following files serve distinct access patterns.
+
+- **`summary.json`.** Versioned metadata, ranges, coverage, distributions, time
+  buckets, peaks, and detail availability. Readable without loading event data.
+- **Session index.** Completed captures and segments with relative locations,
+  time and frame ranges, and completion state.
+- **Short capture.** Chrome Trace Event JSON with `traceEvents` and versioned
+  Lambda metadata preserving frame links, stream status, and gaps.
+- **Continuous segment.** Independently recoverable binary records with
+  version, dictionary, lengths, time and frame bounds, count, and integrity
+  check.
+- **Portable baseline.** Explicitly exported summary with comparison settings
+  and coverage. Omit raw events, local paths, stack addresses, and recording
+  indexes.
+
+#### Chrome Trace Event Export
+
+The Lambda session is the source for history, comparison, and frame lookup.
+For example, `summary.json` can identify a peak and its coverage even if
+the detailed events have expired. A Chrome trace contains the individual
+events needed to draw a timeline for a selected interval. A summary alone
+cannot reconstruct those events.
+
+Short captures already use [Chrome Trace Event JSON](https://perfetto.dev/docs/getting-started/other-formats#chrome-json-format).
+Open them directly in Perfetto or Chrome DevTools. For continuous recordings,
+`lambda-profile export` reads the relevant binary segments and writes one
+trace file. Keep the session files for baselines, the full recording index,
+and Lambda-specific fields that external viewers may ignore.
+
+Write `traceEvents` entries with timestamps (`ts`) and durations (`dur`)
+in microseconds. Encode scopes as complete events (`X`), markers as instant
+events (`I`), counters as numeric values (`C`), and thread names as metadata
+(`M`). Give parallel work distinct tracks. Preserve frame links, coverage,
+and gaps in versioned Lambda metadata outside the numeric counter values.
+
+A range export uses a half-open interval `[start, end)`. Include overlapping
+scopes, clip them to the range, and mark clipped boundaries. Carry forward
+the last known counter value with its original time when available. Preserve
+gaps, event ordering per thread, and original frame links. Deduplicate
+overlapping records across segment boundaries and include late GPU results
+by their originating work.
+
+Writers MUST publish completed files and index updates atomically where
+supported. Readers MUST bound decoded lengths and validate versions, ranges,
+and integrity before use. Recover completed segments after an interrupted
+write. Identify corrupt or unsupported data by file and offset when known.
+
+### Offline Analysis
+
+The CLI operates on saved sessions. The running application owns capture
+controls. The following commands illustrate the proposed interface for an
+application that honors launch settings.
+
+```sh
+LAMBDA_PROFILE=continuous ./my-game
+lambda-profile summary latest
+lambda-profile baseline latest --out profiles/baselines/game.json
+lambda-profile compare latest profiles/baselines/game.json --strict
+lambda-profile export latest --from 42s --to 49s --out spike.json
+```
+
+#### Choosing an Analysis Command
+
+Use an explicit session path to reproduce a result. `latest` selects the
+most recently finalized local session for the project. Print the resolved
+identity separately from any machine-readable output.
+
+- **Find a slow frame with `summary`.** After a playtest, check frame pacing,
+  peak identifiers, hot scopes by inclusive and self time, pass durations,
+  memory, application counters, and coverage. A summary can still locate
+  spikes when the detailed trace has expired.
+- **Save a reference with `baseline`.** After a stable run of a repeatable
+  scene, export a portable summary before changing the engine. Teams MAY
+  commit it under `profiles/baselines/` while keeping raw sessions local.
+- **Check a change with `compare`.** Replay the scene after a renderer
+  change. Match definitions, units, workloads, and equivalent time windows.
+  Flag differences in build, hardware, resolution, or streams. Show absolute
+  changes and percentages for nonzero baselines. Use `--strict` in automated
+  checks to reject missing, incompatible, or incomplete required data.
+  A slowdown alone does not fail this data validation.
+- **Inspect a timeline with `export`.** To investigate a hitch 47 seconds
+  into a long recording, extract seconds 42 through 49. Read only the
+  selected detail and the context needed to reconstruct boundary events.
+  Open the result in a trace viewer to follow work across threads.
+
+Return 0 on success, 1 on input, validation, or execution failure, and 2
+for invalid command syntax. Send diagnostics to standard error.
+
+#### Investigating an 80 ms Frame
+
+In this example, the summary identifies the slow frame. The trace shows
+how much of the delay came from repeated simulation steps.
+
+| Measurement                 | Earlier frame | Frame at 47 seconds |
+| --------------------------- | ------------- | ------------------- |
+| Update interval             | 16 ms         | 80 ms               |
+| Component update, inclusive | 12 ms         | 39 ms               |
+| Physics inside that update  | 9 ms          | 36 ms               |
+| Component self time         | 3 ms          | 3 ms                |
+| `game.steps`                | 1             | 4                   |
+
+The interval increased by 64 ms. Physics accounts for 27 ms of that change.
+The component's self time is unchanged. Investigate the rest before
+optimizing the physics solver.
+
+1. Locate `game.catch_up` in the trace and inspect the preceding frames.
+   Check whether earlier work left the simulation behind schedule. The
+   four steps averaged 9 ms, so inspect individual spans for an outlier
+   as well as the step count.
+2. Account for the remaining 37 ms outside that component update. Check
+   other components, acquisition, submission, presentation, and waits on
+   the frame timeline. Check GPU and memory activity for overlap. Do not
+   add concurrent GPU durations to the CPU interval.
+3. If the trace lacks the relevant events, repeat the scene with targeted
+   detail or a longer history. An uncovered interval cannot establish a
+   cause. Once a change is made, compare the same scene and settings to
+   confirm that frame pacing improved without increasing missed deadlines.
+
+### Validation and Errors
+
+#### Diagnostics and Recovery
+
+Errors MUST identify the affected setting, stream, or artifact and suggest a
+recovery action. The application receives configuration and control errors
+through `ProfilerError`. Asynchronous failures appear on completion handles
+and in coverage reports. The CLI prints a diagnostic and preserves usable
+results. Profiler failures MUST NOT panic or stall the application.
+
+- **Invalid settings.** Reject unknown modes, invalid thresholds, sample
+  rates, limits, or ranges before starting the affected operation. Show the
+  supplied value and valid choices. For example, report that a range ends
+  before it starts and suggest correcting `--from` and `--to`. A failed
+  request MUST leave an existing recording intact.
+- **Unavailable build feature.** Reject an explicit request for missing
+  support, name the required Cargo feature, and suggest rebuilding or
+  omitting that stream. Compiled-out application probes remain inert.
+- **Busy recorder.** A second start returns `ProfilerError::Busy`. Keep the
+  first session running. Tell the caller to reuse its handle or stop that
+  recording before starting another.
+- **Missing device capability, allocator, or stack walker.** Keep supported
+  streams active. Show the affected stream as unavailable with a reason,
+  never as zero. Suggest using a capable device, installing the wrapper
+  before launch, or selecting a supported stack capture target.
+- **Unregistered thread or metric.** Skip the event without blocking and
+  count it. Report the missing registration, full registry, or conflicting
+  definition separately. Register the producer before recording, reuse
+  stable labels, increase the limit, or correct the unit as appropriate.
+- **Full buffer or query pool.** Count losses outside the exhausted queue
+  and resume when space returns. Report the affected interval, stream,
+  and count so the developer can reduce detail or increase capacity and
+  repeat the capture.
+- **Late GPU result.** Mark a pending result until the finalization
+  deadline. After timeout, report the missing query against its original
+  work. Retry with fewer queries if the backlog persists. A later session
+  MUST NOT inherit the result.
+- **Storage limit or failed write.** Stop writing detail and retain completed
+  segments and an in-memory summary when possible. Report the path, cause,
+  and last saved range through the handle even if the disk cannot accept
+  another write. Free space or select a writable directory for a new run.
+- **Unreadable or unsupported recording.** Identify the path, offset or
+  version, and last intact range. Recover only verified segments and mark
+  gaps. Suggest a compatible reader or an intact copy. When a requested
+  frame has no trace, show its summary if present and explain that another
+  capture is needed for detail.
+- **Incompatible comparison.** List the mismatched definitions, settings,
+  or missing ranges. Show comparable values in normal mode. A strict
+  comparison MUST exit with code 1 if required data is absent, incomplete,
+  or incompatible. Repeat with matching settings or choose a suitable
+  baseline.
+
+#### Expired History and Lost Events
+
+A five-second rolling buffer ending at 47 seconds normally covers
+`[42 s, 47 s)`. Removing an event at 41 seconds keeps memory bounded and
+fulfills the retention policy. Report the available bounds. That expiry
+alone MUST NOT increment the lost-event count or invalidate a comparison
+within the retained range.
+
+Once a trigger accepts `[42 s, 49 s)`, that interval is part of a requested
+capture. If the writer loses an event at 45 seconds, the trace can understate
+a scope or hide the cause of a stall. Mark a gap, preserve remaining evidence,
+and reject strict comparisons that require the lost measurement. If the
+session began at 44 seconds, report the shorter history separately. It is
+unavailable coverage, even when no event was dropped.
+
+Keep disabled, unsupported, pending, intentionally sampled, expired, and
+unexpectedly lost data distinct in snapshots, summaries, and exports.
+
+### Cargo Features
+
+In `lambda-rs`, selecting any profiling feature MUST automatically include
+`profiling-core`. A direct or transitive dependency is sufficient. Callers
+select only the measurement they need. For example, these
+[Cargo feature dependencies](https://doc.rust-lang.org/cargo/reference/features.html)
+let `profiling-render-detail` enable both rendering levels and the recorder.
+
+```toml
+[features]
+profiling-core = ["dep:lambda-rs-profiler", "lambda-rs-profiler/record"]
+profiling-render = ["profiling-core"]
+profiling-render-detail = ["profiling-render"]
+```
+
+Each detail feature enables its corresponding standard feature.
+
+| Standard feature    | Additional detail          |
+| ------------------- | -------------------------- |
+| `profiling-runtime` | `profiling-runtime-detail` |
+| `profiling-render`  | `profiling-render-detail`  |
+| `profiling-gpu`     | `profiling-gpu-detail`     |
+| `profiling-physics` | `profiling-physics-detail` |
+| `profiling-audio`   | `profiling-audio-detail`   |
+
+- `profiling` composes `profiling-core`, the five standard features above,
+  `profiling-resources`, and `profiling-continuous`. Continuous writing still
+  requires an explicit runtime request.
+- `profiling-all` composes `profiling`, the five detail features, and
+  `profiling-allocator`, `profiling-allocations`, `profiling-allocation-scopes`,
+  `profiling-allocation-stacks`, and `profiling-heap-baseline`. Each of the
+  latter four independently requires `profiling-allocator`.
+- Reuse existing `with-wgpu` and `lambda-rs-platform/wgpu` support for GPU
+  probes. Observe physics only with `physics-2d` and audio only on paths
+  enabled by `audio-output-device`, `audio-playback`, `audio-sound-buffer-wav`,
+  or `audio-sound-buffer-vorbis`. The existing `audio` bundle selects all
+  audio paths. Profiler features MUST NOT enable optional audio or physics
+  dependencies.
+
+See the [public feature costs](../../features.md#profiling),
+[platform probe costs](../../features.md#profiling-probes), and
+[recorder costs](../../features.md#lambda-rs-profiler).
+
+In the mapping below, `record` and `segments` belong to the optional
+`lambda-rs-profiler` dependency. Its `record-all` umbrella composes both
+features, and `segments` requires `record`. The shared crate has no default
+features. Its reader, comparison logic, and exporter MUST work without
+recording support.
+
+The four `profile-` features belong to `lambda-rs-platform`. Its
+`profile-probes` umbrella composes all four. The draw probe requires
+`profile-gpu-timestamps`.
+
+| Public feature                | Internal mapping              |
+| ----------------------------- | ----------------------------- |
+| `profiling-core`              | `record`                      |
+| `profiling-continuous`        | `segments`                    |
+| `profiling-gpu`               | `profile-gpu-timestamps`      |
+| `profiling-gpu-detail`        | `profile-gpu-draw-timestamps` |
+| `profiling-resources`         | `profile-process-memory`      |
+| `profiling-allocation-stacks` | `profile-stack-capture`       |
+
+## Constraints and Rules
+
+- **Keep the default build free of profiling work.** All profiler features
+  MUST default to off in debug and release. Gate behavior on granular
+  features. Umbrellas MUST only compose those features. This keeps recorder
+  dependencies, clocks, buffers, threads, and file activity out of ordinary
+  builds and lets developers isolate the cost of one probe.
+- **Keep activation explicit.** A prepared, inactive profiler MUST emit no
+  events. Only explicitly selected startup accounting keeps counting
+  between sessions. This lets developers turn capture off without rebuilding
+  and makes the cost of retaining a live heap total visible.
+- **Bound storage and work.** Preallocate per-thread buffers. Limit threads,
+  metrics, history, pending captures, queues, and query pools. Otherwise a
+  burst of events could exhaust memory during the very hitch under study.
+  Report limits, occupancy, and drops so developers can detect saturation
+  and size the next run.
+- **Protect timing and audio deadlines.** Ordinary recording MUST avoid heap
+  allocation, formatting, file access, and blocking synchronization. The
+  application, render, and audio threads MUST NOT wait on readers, storage,
+  the consumer, or device completion. The audio callback MUST also avoid
+  profiler locks and stack walks. A profiler-induced pause could appear as
+  a game hitch or interrupt playback.
+- **Separate observation from analysis.** Move aggregation, serialization,
+  disk access, and symbol resolution to background workers. Exclude their
+  internal activity from recursive instrumentation and report profiler
+  memory separately. This prevents the recorder from generating an
+  expanding stream of its own events and obscuring application costs.
+
+## Performance Considerations
+
+Standard recording MUST increase median frame time by at most **1%** and
+99th percentile (p99) frame time by at most **3%** relative to the same
+workload built without profiling. The median limits the typical cost of
+leaving the recorder active. The p99 limit exposes intermittent delays
+that a median can hide. Both are unverified release targets.
+
+1. **Control the workload.** Pin the revision, compiler, scene inputs,
+   resolution, presentation mode, enabled streams, sample rates, and
+   limits. Use physical hardware, release builds, the same warmup, and a
+   timer independent of the profiler. This prevents startup, scene changes,
+   and differences in the measuring code from biasing the comparison.
+2. **Separate idle and active costs.** Alternate matched runs with profiling
+   compiled out, compiled in but inactive, and actively recording. Alternating
+   reduces the influence of changing machine load. The inactive run isolates
+   residual checks. Include standard subsystem probes, supported GPU pass
+   timings, and resource monitoring in the active run so the result reflects
+   what a developer actually enables.
+3. **Exercise periodic work.** Start with five paired comparisons of 10,000
+   measured frames per rendering or simulation workload. This gives about
+   100 frames in the slowest 1% per run. Extend runs to cover buffer wrap
+   and flushes. Test rolling and armed automatic capture during normal play.
+   Record actual presentation mode, active work, and frame intervals. Use
+   uncapped runs where possible because waiting for display refresh can
+   conceal extra CPU work.
+4. **Evaluate each workload separately.** At each percentile compute
+   `100 × (recording / compiled_out − 1)` for matched runs. Report the
+   changes and their spread. Repeat inconclusive runs when variation
+   obscures the target. A faster scene cannot offset a regression in
+   another scene. Require zero unexpected loss because omitting events
+   can make an overloaded recorder appear faster.
+5. **Look beyond p99.** A stall every thousand frames can escape p99.
+   Report worst frames and missed deadlines. Track peak process and
+   profiler memory, buffer occupancy, lost samples, and disk throughput
+   to distinguish a slow probe from a backlog. Retest each addition with
+   the same streams before accepting a performance fix.
+6. **Measure optional costs separately.** Measure the installed idle
+   wrapper, startup accounting, each detail stream, heap tracking, stack
+   selection, frequent saves, and continuous disk writing individually.
+   These costs depend on allocation rate, event density, and storage
+   speed. Separate results help developers choose the least expensive
+   measurement that answers their question. Measure the overlay separately
+   when available.
+
+## Requirements Checklist
+
+For each checked item, cite a file, commit, or pull request that demonstrates
+the behavior. The [implementation milestones](#implementation-milestones)
+describe the order of work.
+
+- Functionality
+  - [ ] Standard and detailed probes attribute CPU, GPU, physics, audio,
+    and rendering work to the correct session and frame.
+  - [ ] Each of the four memory streams works independently and in
+    combination, including on-demand and startup accounting.
+  - [ ] Manual, rolling, automatic, and continuous recording preserve
+    selected intervals and report their actual coverage.
+  - [ ] Saved sessions support recovery, range export, and comparisons.
+  - [ ] Live and saved readers agree on finalized frames and missing data.
+- API Surface
+  - [ ] Each public profiling feature automatically selects the core.
+    Existing component callbacks and default builds remain compatible.
+  - [ ] The Rust builder, launch settings, capture handles, scopes, counters,
+    and markers work without exposing platform types.
+  - [ ] The offline CLI supports summaries, baselines, comparisons,
+    strict validation, and Chrome trace export without engine dependencies.
+- Validation and Errors
+  - [ ] Invalid settings and unsupported measurements yield actionable
+    diagnostics and preserve supported streams.
+  - [ ] Late results, saturation, and storage failures preserve usable
+    data and identify gaps without crossing session boundaries.
+  - [ ] Strict analysis rejects incomplete required measurements and
+    distinguishes rolling expiry from unexpected loss.
+- Performance
+  - [ ] Recording stays within configured memory limits and never blocks
+    application, rendering, or audio work.
+  - [ ] Standard recording meets both frame-time targets on each workload
+    with zero unexpected loss.
+  - [ ] Benchmarks characterize idle, detailed, heap, and storage costs.
+- Documentation and Examples
+  - [ ] The feature guide, public Rustdoc, and migration notes match the
+    implemented controls and platform support.
+  - [ ] Runnable examples cover runtime setup, custom measurements, and
+    an application-installed allocator.
+  - [ ] Sample recordings demonstrate baseline comparison and viewer
+    import with known expected results.
+
+## Implementation Milestones
+
+Milestones 1 through 8 cover the first release.
+
+1. **CPU trace.** Build the shared crate, bounded producers, consumer, and
+   independent timer. Save and reopen a component trace with a child scope,
+   counter, and marker. Compile the same demo with profiling removed.
+2. **Platform feasibility** (after 1). Prove asynchronous GPU readback and
+   safe stack capture in an isolated process. Record unsupported targets.
+   Revisit the design if no target can safely collect stacks.
+3. **Controls** (after 1). Add session ownership, launch configuration,
+   snapshots, capture modes, and triggers. Reproduce an 80 ms hitch.
+4. **Engine coverage** (after 2 and 3). Add subsystem and resource probes
+   and verify independent detail selection alongside application events.
+5. **Heap diagnostics** (after 2 and 3). Verify independent accounting,
+   attribution, stack selection, and allocator behavior.
+6. **Persistence** (after 3 through 5). Complete summaries, indexes,
+   segments, and recovery. Verify a range export against a direct capture.
+7. **Offline tools** (after 6). Package the CLI, compare a local run against
+   a portable baseline, and test strict validation and export.
+8. **Release verification** (after 1 through 7). Check packaging, effective
+   feature graphs, and reader parity. Publish platform and benchmark
+   results, import checks, examples, and Rustdoc.
+
+### Deferred Overlay
+
+**Milestone 9** depends on milestone 8 and native UI support. Compare a live
+session with a baseline, select a graph spike, inspect a captured frame, and
+identify a summary-only peak. Check presentation behavior with the overlay
+hidden. Include cost measurements and screenshots or clips.
+
+## Verification and Testing
+
+### Unit and Integration Tests
+
+Place unit tests beside their modules and add feature-specific scenarios
+through [the integration entry point](../../../crates/lambda-rs/tests/integration.rs).
+Run global allocator and environment cases in separate processes.
+
+- **Downstream crate with no profiler flags.** Disabled macros skip side
+  effects. No recorder dependency appears in the default engine graph.
+- **Single-feature builds.** Enable each public profiling feature alone.
+  Verify that Cargo includes `profiling-core` and only the requested
+  feature's prerequisites. Check that `profiling-render-detail` enables
+  standard render timing without enabling audio, physics, or heap probes.
+- **Early return, concurrent producers, full queue, stalled reader.** Correct
+  nesting, bounded storage, visible gaps, and no waiting or allocation in
+  ordinary recording.
+- **Controlled clock, wait policy, suspend, resume, overlapping triggers, and
+  early stop.** One merged capture with actual bounds and trigger reasons.
+  Deliberate idle time never triggers a hitch.
+- **Two components, empty commands, and surface retry.** Separate update,
+  submission, and presentation counts. No duplicate successful draw.
+- **Delayed results, missing capabilities, pool exhaustion, and stop followed
+  by restart.** Measurements remain with the original session or show an
+  explicit gap.
+- **Resize and release through shared views.** The [4 by 4 multisampled
+  target](../../../crates/lambda-rs/src/render/targets/offscreen.rs) accounts
+  for 576 logical bytes across resolve, color, and depth textures. Each backing
+  allocation retires once.
+- **All 16 memory combinations.** Independent streams, correct net and startup
+  totals, attribution with timing off, and no stack walk when disabled.
+- **Cold startup, teardown, zeroed requests, failed reallocation, cross-thread
+  frees, missing symbols.** Unchanged allocator semantics, no recursive
+  recording, and known sites identified on supported targets.
+- **Audio and physics with profiling toggled.** Identical output samples and
+  collision delivery. No callback locks, allocations, or stack walks.
+- **Seven-second export across two segments.** Match a direct capture including
+  overlapping scopes, counter carry, late GPU results, and boundary events.
+- **Disk full, truncated segment, corrupt lengths, unknown version.** Recover
+  intact records, locate the failure, and preserve visible gaps without
+  blocking producers.
+- **Zero baseline, incompatible workload, or missing required measurements.**
+  Explain coverage, avoid division by zero, and return the specified strict
+  validation result.
+- **Live versus reopened interval.** Identical finalized metrics, frame links,
+  gaps, and detail availability even with a stalled reader.
+
+### Build Matrix
+
+The commands below apply after the corresponding packages and features
+exist. Run separate builds for individual granular features, both bundles,
+and optional subsystem combinations to expose accidental feature coupling.
+
+```sh
+cargo +nightly fmt --all
+cargo build --workspace
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build -p lambda-rs --release
+cargo tree -p lambda-rs -e features
+cargo test -p lambda-rs-profiler --features record-all
+cargo test -p lambda-rs --features profiling
+cargo test -p lambda-rs --release --features profiling
+cargo test -p lambda-rs --features profiling-all,physics-2d,audio
+cargo clippy -p lambda-rs --all-targets \
+  --features profiling-all,physics-2d,audio -- -D warnings
+cargo test -p lambda-profile-tool
+cargo tree -p lambda-profile-tool -e features
+```
+
+### Manual Checks
+
+1. Run the [instancing demo](../../../demos/render/src/bin/instanced_quads.rs)
+   and verify one draw with 100 instances. In the
+   [offscreen demo](../../../demos/render/src/bin/offscreen_post.rs),
+   inspect both named passes on a capable device and repeat without queries.
+2. In the [collision demo](../../../demos/physics/src/bin/physics_collision_events_2d.rs),
+   distinguish one slow physics step from several catch-up steps. Verify
+   standalone recording in the [audio demo](../../../demos/audio/src/bin/sine_wave.rs).
+3. Import a short trace and an exported interval in Chrome DevTools and
+   Perfetto. Verify thread names, nested scopes, and markers. Check numeric
+   counter tracks in Perfetto. Compare with the CLI for the same interval.
+4. Exercise Linux, macOS, and Windows. Record GPU and stack capabilities by
+   device, operating system, and processor architecture. Use physical
+   hardware for performance decisions. Flag unavailable or inconclusive
+   configurations. Verify that the CLI package excludes the engine and that
+   published engine dependencies resolve the shared crate version.
+
+## Compatibility and Migration
+
+Existing applications keep their callbacks, allocator, and default build
+behavior. Adoption requires explicit Cargo features and runtime selection.
+Applications using heap probes must opt into the wrapper before startup.
+An application can bind recording controls to its own shortcuts.
+
+Tools MUST check recording versions before comparison or export. Adding an
+optional field MAY preserve compatibility. A changed metric definition or
+unit MUST prevent a silent comparison with an older baseline. Document any
+required migration before changing a persisted format.
+
+## Changelog
+
+- 2026-12-19 (v0.1.1) — Clarify setup, frame attribution, measurement
+  methods, error recovery, recording formats, and benchmark rationale.
+  Separate release requirements from implementation milestones.
+- 2026-12-19 (v0.1.0) — Initial draft covering recording, analysis,
+  instrumentation, performance criteria, and the deferred native overlay.

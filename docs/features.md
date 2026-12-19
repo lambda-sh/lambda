@@ -3,31 +3,38 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-03-25T16:39:52Z"
-version: "0.1.18"
+last_updated: "2026-12-19T20:33:21Z"
+version: "0.1.20"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "f3c56aaa0985993cc7e751865913e7a2ef27040e"
+winit_version: "0.29.15"
+repo_commit: "4313b4be0ae9b36c16dcf5152265a087bf81e223"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
-tags: ["guide", "features", "validation", "cargo", "audio", "physics"]
+tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
 ---
 
 ## Overview
-This document enumerates the primary Cargo features exposed by the workspace
-relevant to rendering, validation, audio, and physics behavior. It defines
-defaults, relationships, and expected behavior in debug and release builds.
+This guide covers rendering, validation, audio, physics, and profiling.
+Each crate lists its Cargo features, defaults, dependencies, and expected
+runtime costs.
 
 ## Table of Contents
 - [Overview](#overview)
 - [Defaults](#defaults)
 - [lambda-rs](#lambda-rs)
+  - [Profiling](#profiling)
 - [lambda-rs-platform](#lambda-rs-platform)
+  - [Profiling probes](#profiling-probes)
+- [lambda-rs-profiler](#lambda-rs-profiler)
 - [Changelog](#changelog)
 
 ## Defaults
+- All profiling features default to **off in debug and release**. Enabling
+  a feature compiles support for a measurement. Applications start recording
+  separately and explicitly install an allocator wrapper for heap tracking.
+  The tables list costs while active unless they specify an idle cost.
 - Workspace defaults prefer `wgpu` on supported platforms and `naga` for shader compilation.
 - Debug builds enable all validations unconditionally via `debug_assertions`.
 - Release builds enable only cheap safety checks by default; validation logs and per-draw checks MUST be enabled explicitly via features.
@@ -146,6 +153,45 @@ Usage examples
 - Enable only MSAA validation in release:
   - `cargo test -p lambda-rs --features render-validation-msaa`
 
+### Profiling
+
+Applications enable `profiling` for standard measurements or select
+individual features. Each profiling feature automatically enables
+`profiling-core` through its Cargo dependencies. Each detail feature also
+enables the corresponding standard feature. For example, selecting
+`profiling-render-detail` also enables `profiling-render` and `profiling-core`.
+
+The profiler measures central processing unit (CPU) time, graphics
+processing unit (GPU) time, and memory. Audio and physics probes apply
+only to subsystems already enabled by the application. Allocation totals,
+scope attribution, call stacks, and startup accounting each enable
+`profiling-allocator` independently. See the
+[profiler specification](specs/runtime/profiler.md#cargo-features)
+for the complete feature relationships.
+
+| Feature                       | Purpose                                                                                             | Expected runtime cost                                      |
+| ----------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `profiling-core`              | Capture controls, application probes, snapshots, short traces. Enables `lambda-rs-profiler/record`. | Per-event recording and background aggregation.            |
+| `profiling-runtime`           | Frame intervals, waits, component phases.                                                           | Clock reads and events per phase.                          |
+| `profiling-runtime-detail`    | Individual dispatches and operations.                                                               | Additional timings per operation.                          |
+| `profiling-render`            | CPU rendering phases, draws, instances.                                                             | Phase timings and count updates.                           |
+| `profiling-render-detail`     | Draw encoding, state, uploads.                                                                      | Events per command and upload.                             |
+| `profiling-gpu`               | Pass timings via `profile-gpu-timestamps`.                                                          | Query pairs, pooled storage, asynchronous readback.        |
+| `profiling-gpu-detail`        | Draw timings via `profile-gpu-draw-timestamps`.                                                     | Additional queries per measured draw.                      |
+| `profiling-physics`           | Step, body, and collision statistics with `physics-2d`.                                             | Per-step timings and counts.                               |
+| `profiling-physics-detail`    | Substep and spatial query timings.                                                                  | Extra events per substep and query.                        |
+| `profiling-audio`             | Decode, device, callback, and playback statistics for enabled audio paths.                          | Timing and bounded callback summaries.                     |
+| `profiling-audio-detail`      | Individual playback operation timings.                                                              | Additional events per operation.                           |
+| `profiling-resources`         | Process sampling via `profile-process-memory` and logical resource accounting.                      | Periodic sampling and resource lifetime updates.           |
+| `profiling-allocator`         | Expose the opt-in global allocator wrapper.                                                         | Dispatch and activity checks only when installed.          |
+| `profiling-allocations`       | Count requests, frees, and bytes.                                                                   | Updates per allocator operation.                           |
+| `profiling-allocation-scopes` | Attribute allocation volume to the active scope.                                                    | Scope tracking and lookup per allocation.                  |
+| `profiling-allocation-stacks` | Collect selected stacks via `profile-stack-capture`.                                                | Filtering and potentially expensive stack walks.           |
+| `profiling-heap-baseline`     | Optional live byte totals from startup.                                                             | Accounting on every operation, including between sessions. |
+| `profiling-continuous`        | Enable `lambda-rs-profiler/segments` for continuous recording.                                      | Queue memory and sustained background disk writes.         |
+| `profiling`                   | Combine standard probes, resource tracking, and continuous recording support.                       | Selected constituent costs only.                           |
+| `profiling-all`               | Compose `profiling`, all detail features, and all allocator features.                               | Selected constituent costs only.                           |
+
 ## lambda-rs-platform
 
 This crate provides platform and dependency abstractions for `lambda-rs`.
@@ -179,7 +225,36 @@ Physics
   backend (currently backed by `rapier2d`). Applications MUST NOT depend on
   `rapier2d` directly via this crate.
 
+### Profiling probes
+
+`lambda-rs` selects these internal probes for the requested measurements.
+Each probe checks platform support before collecting data.
+
+| Feature                       | Purpose                                               | Expected runtime cost                     |
+| ----------------------------- | ----------------------------------------------------- | ----------------------------------------- |
+| `profile-gpu-timestamps`      | Optional pass timestamp support with `wgpu`.          | Query storage, encoding, and readback.    |
+| `profile-gpu-draw-timestamps` | Extend `profile-gpu-timestamps` with in-pass queries. | Extra queries per draw.                   |
+| `profile-process-memory`      | Process memory measurement.                           | Platform calls at the sample interval.    |
+| `profile-stack-capture`       | Bounded platform stack walker.                        | Work proportional to sampled stack depth. |
+| `profile-probes`              | Compose all four platform probes.                     | Selected constituent costs only.          |
+
+## lambda-rs-profiler
+
+The shared crate reads, compares, and exports saved sessions with all
+features disabled. The offline tool uses these operations without linking
+the engine or starting a recorder.
+
+| Feature      | Purpose                                 | Expected runtime cost                    |
+| ------------ | --------------------------------------- | ---------------------------------------- |
+| `record`     | Enable producers and aggregation.       | Buffers, clock reads, and consumer work. |
+| `segments`   | Extend `record` with the binary writer. | Encoding, queue memory, and disk writes. |
+| `record-all` | Compose `record` and `segments`.        | Selected constituent costs only.         |
+
 ## Changelog
+- 0.1.20 (2026-12-19) — Group profiling features by crate and clarify
+  automatic dependencies and runtime activation.
+- 0.1.19 (2026-12-19) — Document profiler features, defaults, dependencies,
+  and runtime costs.
 - 0.1.18 (2026-03-25): Expand `physics-2d` documentation to include collision
   events, collision filtering, and spatial queries.
 - 0.1.17 (2026-03-14): Update `physics-2d` coverage to include 2D colliders.
