@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-19T20:33:21Z"
-version: "0.1.1"
+last_updated: "2026-12-19T21:16:46Z"
+version: "0.1.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "4313b4be0ae9b36c16dcf5152265a087bf81e223"
+repo_commit: "8c41b143560d7e749222bf7b1908a97957c21d5b"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -222,6 +222,29 @@ fn simulate(steps_this_frame: u32, mut simulate_step: impl FnMut()) {
   Lambda MUST select enabled or inert macro definitions inside its crate.
   Compiled-out macros MUST skip argument evaluation so instrumentation
   adds no work and downstream crates need no matching feature flags.
+
+By default, `counter!(name, value)` MUST report the **last observed
+value** in the selected interval. Use the sample timestamp to determine
+which observation came last. A counter with no samples has no value.
+For example, if successive updates report 4, 2, and 3 steps, the summary
+shows 3. The trace retains all three samples.
+
+The default unit is `count`. A developer MAY specify a unit and aggregation
+rule once on the builder. For example, each upload reports its own size,
+so the following configuration adds the sizes to get the total bytes
+uploaded during the interval.
+
+```rust
+use lambda::profiling::{CounterAggregation, ProfilerBuilder};
+
+let builder = ProfilerBuilder::new()
+  .with_counter("game.uploaded", "bytes", CounterAggregation::Sum);
+```
+
+Use `Last` for the latest measurement, `Sum` for accumulated values,
+`Maximum` for the peak, or `Count` for the number of samples. Store the
+unit and rule with the metric definition. A conflicting definition MUST
+fail validation before recording starts.
 
 #### Programmatic Control
 
@@ -992,6 +1015,9 @@ Run global allocator and environment cases in separate processes.
 
 - **Downstream crate with no profiler flags.** Disabled macros skip side
   effects. No recorder dependency appears in the default engine graph.
+- **Repeated counter samples.** Verify last, sum, maximum, and sample
+  count on the same inputs. Reopen the trace and check that all samples
+  remain available with their original timestamps.
 - **Single-feature builds.** Enable each public profiling feature alone.
   Verify that Cargo includes `profiling-core` and only the requested
   feature's prerequisites. Check that `profiling-render-detail` enables
@@ -1084,6 +1110,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-19 (v0.1.2) — Default application counters to the latest sample
+  and specify the optional unit and aggregation rules.
 - 2026-12-19 (v0.1.1) — Clarify setup, frame attribution, measurement
   methods, error recovery, recording formats, and benchmark rationale.
   Separate release requirements from implementation milestones.

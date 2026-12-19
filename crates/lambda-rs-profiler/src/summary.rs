@@ -23,6 +23,7 @@ use crate::{
   Coverage,
   Gap,
   MetricDefinition,
+  MetricId,
   MetricKind,
   ScopeTotals,
   SessionId,
@@ -77,8 +78,19 @@ struct Header {
   version: u32,
 }
 
+/// A counter's aggregate and number of observations in the summary.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CounterValue {
+  /// Dictionary entry holding the counter's unit and aggregation rule.
+  pub metric: MetricId,
+  /// Number of measurements contributing to the result.
+  pub samples: u64,
+  /// Aggregated value. Unobserved counters have no summary entry.
+  pub value: f64,
+}
+
 /// Session metadata and cumulative measurements independent of event storage.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Summary {
   /// Format revision of this summary.
   pub version: u32,
@@ -95,6 +107,9 @@ pub struct Summary {
   pub gaps: Vec<Gap>,
   /// Measurements aggregated by scope definition.
   pub scopes: Vec<ScopeTotals>,
+  /// Observed counters in metric order.
+  #[serde(default)]
+  pub counters: Vec<CounterValue>,
 }
 
 impl Summary {
@@ -172,6 +187,18 @@ impl Summary {
       }
     }
     let mut seen = HashSet::new();
+    for counter in &self.counters {
+      if definitions.get(&counter.metric) != Some(&MetricKind::Counter)
+        || !seen.insert(counter.metric)
+        || counter.samples == 0
+        || !counter.value.is_finite()
+      {
+        return Err(SummaryError::Invalid(format!(
+          "invalid counter summary for {:?}",
+          counter.metric
+        )));
+      }
+    }
     for scope in &self.scopes {
       if definitions.get(&scope.metric) != Some(&MetricKind::Scope)
         || !seen.insert(scope.metric)

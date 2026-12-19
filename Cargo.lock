@@ -1600,6 +1600,7 @@ dependencies = [
  "lambda-rs-args",
  "lambda-rs-logging",
  "lambda-rs-platform",
+ "lambda-rs-profiler",
  "mockall",
  "serde_json",
 ]

@@ -22,6 +22,7 @@ pub use scopes::{
   ScopeTotals,
 };
 pub use summary::{
+  CounterValue,
   Summary,
   SummaryError,
   SUMMARY_VERSION,

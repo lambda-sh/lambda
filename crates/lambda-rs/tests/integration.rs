@@ -11,3 +11,4 @@
 mod physics_2d;
 
 mod profiler_overhead;
+mod profiling;

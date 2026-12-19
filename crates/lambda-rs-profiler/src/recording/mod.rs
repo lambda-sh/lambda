@@ -2,6 +2,7 @@
 //! each producer outside measured work. Only the consumer invokes the sink.
 
 mod buffer;
+mod dictionary;
 mod manual;
 mod trace;
 
@@ -69,13 +70,13 @@ pub enum Payload {
   },
 }
 
-/// A fixed-size observation using pre-registered identifiers.
+/// A fixed-size observation referencing a metric identifier or static label.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Event {
+pub struct Event<Metric = MetricId> {
   /// Coverage domain, also retained when a full ring rejects the event.
   pub stream: Stream,
   /// Dictionary reference for this observation.
-  pub metric: MetricId,
+  pub metric: Metric,
   /// Initiating frame, if any.
   pub frame: Option<FrameId>,
   /// Timestamp of emission relative to the recording origin.
@@ -90,6 +91,8 @@ pub struct Event {
 pub enum Observation {
   /// Accepted measurement and its registered owner.
   Event(ThreadId, Event),
+  /// Static label resolved by the consumer outside measured callbacks.
+  Named(ThreadId, Event<&'static str>),
   /// Affected interval and count, even if no further event fits.
   Gap(Gap),
 }
@@ -212,6 +215,48 @@ impl Producer {
   /// stale producers without changing the completed recording.
   #[must_use]
   pub fn record(&mut self, event: Event) -> bool {
+    return self.submit(
+      Some(Observation::Event(self.thread, event)),
+      event.stream,
+      event.time,
+    );
+  }
+
+  /// Submit a measurement with a static label for background resolution.
+  ///
+  /// # Arguments
+  /// - `event` - A measurement whose name outlives the recording.
+  ///
+  /// # Returns
+  /// True when the buffer accepts the event.
+  #[must_use]
+  pub fn record_named(&mut self, event: Event<&'static str>) -> bool {
+    return self.submit(
+      Some(Observation::Named(self.thread, event)),
+      event.stream,
+      event.time,
+    );
+  }
+
+  /// Account for a measurement that could not complete.
+  ///
+  /// # Arguments
+  /// - `stream` - The affected coverage domain.
+  /// - `time` - When collection failed.
+  ///
+  /// # Returns
+  /// No value. The loss reaches the consumer outside the event buffer.
+  pub fn report_loss(&mut self, stream: Stream, time: Timestamp) {
+    self.submit(None, stream, time);
+  }
+
+  /// Share the close handshake across accepted events and explicit losses.
+  fn submit(
+    &mut self,
+    observation: Option<Observation>,
+    stream: Stream,
+    time: Timestamp,
+  ) -> bool {
     if self.shared.stopping.load(Ordering::Relaxed) {
       return false;
     }
@@ -223,9 +268,11 @@ impl Producer {
     if !self.shared.stopping.load(Ordering::SeqCst) {
       // SAFETY: Registration assigned this slot exclusively to this
       // thread-bound endpoint. Retirement happens only after its last use.
-      accepted = unsafe { slot.ring.push(&mut self.cursor, event) };
+      if let Some(observation) = observation {
+        accepted = unsafe { slot.ring.push(&mut self.cursor, observation) };
+      }
       if !accepted {
-        slot.losses[event.stream as usize].reject(event.time);
+        slot.losses[stream as usize].reject(time);
       }
     }
     slot.state.store(ACTIVE, Ordering::Release);
@@ -422,7 +469,7 @@ fn consume(shared: &Shared, cursors: &mut [usize], mut sink: impl Sink) {
           break;
         };
         progress = true;
-        sink.observe(Observation::Event(thread, event));
+        sink.observe(event);
       }
       for stream in STREAMS {
         if let Some(gap) = slot.losses[stream as usize].take(thread, stream) {

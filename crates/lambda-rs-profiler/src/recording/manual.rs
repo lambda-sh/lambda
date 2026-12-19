@@ -24,6 +24,7 @@ use std::{
 };
 
 use super::{
+  dictionary::Dictionary,
   trace,
   Event,
   Observation,
@@ -174,6 +175,7 @@ impl ManualSession {
       coverage: Vec::new(),
       gaps: Vec::new(),
       scopes: Vec::new(),
+      counters: Vec::new(),
     };
     summary.validate().map_err(SessionError::Summary)?;
     let mut events = Vec::new();
@@ -185,6 +187,7 @@ impl ManualSession {
     let names = Names::default();
     let origin = Instant::now();
     let sink = Capture {
+      dictionary: Dictionary::new(&summary.metrics),
       directory: config.directory,
       names: names.clone(),
       summary,
@@ -318,6 +321,7 @@ fn next_session() -> Result<SessionId, SessionError> {
 /// The background thread owns all uncompressed event detail. After reaching
 /// the limit it records only loss information bounded by thread and stream.
 struct Capture {
+  dictionary: Dictionary,
   directory: PathBuf,
   names: Names,
   summary: Summary,
@@ -328,22 +332,9 @@ struct Capture {
   origin: Instant,
 }
 
-impl Sink for Capture {
-  fn observe(&mut self, observation: Observation) {
-    let gap = match observation {
-      Observation::Event(thread, event) if self.events.len() < self.limit => {
-        self.events.push((thread, event));
-        return;
-      }
-      Observation::Event(thread, event) => Gap {
-        thread,
-        stream: event.stream,
-        first: event.time,
-        last: event.time,
-        count: 1,
-      },
-      Observation::Gap(gap) => gap,
-    };
+impl Capture {
+  /// Keep one bounded loss report for each affected thread and stream.
+  fn loss(&mut self, gap: Gap) {
     if let Some(previous) = self.summary.gaps.iter_mut().find(|previous| {
       return previous.thread == gap.thread && previous.stream == gap.stream;
     }) {
@@ -354,8 +345,44 @@ impl Sink for Capture {
       self.summary.gaps.push(gap);
     }
   }
+}
+
+impl Sink for Capture {
+  fn observe(&mut self, observation: Observation) {
+    let (thread, event) = match observation {
+      Observation::Gap(gap) => return self.loss(gap),
+      Observation::Event(thread, event) => (thread, event),
+      Observation::Named(thread, event) => {
+        let Some(resolved) =
+          self.dictionary.resolve(&mut self.summary.metrics, event)
+        else {
+          return self.loss(Gap {
+            thread,
+            stream: event.stream,
+            first: event.time,
+            last: event.time,
+            count: 1,
+          });
+        };
+        (thread, resolved)
+      }
+    };
+    self.dictionary.sample(event);
+    if self.events.len() < self.limit {
+      self.events.push((thread, event));
+    } else {
+      self.loss(Gap {
+        thread,
+        stream: event.stream,
+        first: event.time,
+        last: event.time,
+        count: 1,
+      });
+    }
+  }
 
   fn finish(mut self) {
+    self.summary.counters = self.dictionary.into_counters();
     self.summary.elapsed_ns = self
       .stopped
       .get()

@@ -1,0 +1,274 @@
+//! Optional application measurements and manual recording controls.
+//!
+//! Enable `profiling-core` to record. Without it, probes skip all arguments
+//! and explicit controls report [`ProfilerError::Unavailable`].
+//!
+//! ```no_run
+//! use lambda::profiling::{self, CounterAggregation, ProfilerBuilder};
+//!
+//! # fn main() -> Result<(), profiling::ProfilerError> {
+//! let profiler = ProfilerBuilder::new()
+//!   .with_counter("game.uploaded", "bytes", CounterAggregation::Sum)
+//!   .build()?;
+//! let recording = profiler.start()?;
+//! {
+//!   let _update = profiling::scope!("game.update");
+//!   profiling::counter!("game.uploaded", 128);
+//!   profiling::marker!("game.ready");
+//! }
+//! let directory = recording.stop()?.wait()?;
+//! # return Ok(());
+//! # }
+//! ```
+
+#[cfg(feature = "profiling-core")]
+mod active;
+mod probes;
+
+use std::{
+  error::Error,
+  fmt,
+  marker::PhantomData,
+  path::PathBuf,
+  rc::Rc,
+};
+
+#[cfg(feature = "profiling-core")]
+use lambda_profiler::recording::{
+  ManualConfig,
+  ManualSession,
+  SessionError,
+};
+pub use probes::ScopeGuard;
+
+pub use crate::{
+  lambda_profile_counter as counter,
+  lambda_profile_marker as marker,
+  lambda_profile_scope as scope,
+};
+
+/// How a summary combines observations of an application counter.
+/// Detailed traces retain each individual sample within the capture limits.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CounterAggregation {
+  /// Keep the most recent sample by timestamp.
+  #[default]
+  Last,
+  /// Add all observed values.
+  Sum,
+  /// Keep the largest value.
+  Maximum,
+  /// Count observations independently of their values.
+  Count,
+}
+
+/// A configuration, session ownership or capture failure.
+#[derive(Debug)]
+pub enum ProfilerError {
+  /// The application did not compile the required profiling feature.
+  Unavailable,
+  /// Another recording already owns the process.
+  Busy,
+  /// The requested configuration is invalid.
+  Invalid(String),
+  /// A producer, consumer or output file failed.
+  Recording(String),
+}
+
+impl fmt::Display for ProfilerError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    return match self {
+      Self::Unavailable => formatter
+        .write_str("enable the lambda-rs profiling-core feature to record"),
+      Self::Busy => formatter
+        .write_str("a recording is active, stop it before starting another"),
+      Self::Invalid(reason) | Self::Recording(reason) => {
+        formatter.write_str(reason)
+      }
+    };
+  }
+}
+
+impl Error for ProfilerError {}
+
+#[cfg(feature = "profiling-core")]
+fn translate(error: SessionError) -> ProfilerError {
+  return match error {
+    SessionError::Busy => ProfilerError::Busy,
+    SessionError::Invalid(reason) => ProfilerError::Invalid(reason.into()),
+    _ => ProfilerError::Recording(error.to_string()),
+  };
+}
+
+/// Configure a reusable profiler outside application callbacks.
+#[derive(Default)]
+pub struct ProfilerBuilder {
+  directory: Option<PathBuf>,
+  counters: Vec<(String, String, CounterAggregation)>,
+}
+
+impl ProfilerBuilder {
+  /// Prepare default settings for manual recording.
+  ///
+  /// # Returns
+  /// A builder using `.cache/lambda/profiles` as the session root.
+  pub fn new() -> Self {
+    return Self::default();
+  }
+
+  /// Choose where to create session directories.
+  ///
+  /// # Arguments
+  /// - `directory` - Parent directory for local recordings.
+  ///
+  /// # Returns
+  /// The updated builder.
+  pub fn with_output_directory(
+    mut self,
+    directory: impl Into<PathBuf>,
+  ) -> Self {
+    self.directory = Some(directory.into());
+    return self;
+  }
+
+  /// Override the unit and summary rule for one static counter label.
+  ///
+  /// # Arguments
+  /// - `name` - Unique label used in `counter!`.
+  /// - `unit` - Measurement unit, such as `bytes`.
+  /// - `aggregation` - How to combine samples in the summary.
+  ///
+  /// # Returns
+  /// The updated builder. Other counters keep the last sample in `count` units.
+  pub fn with_counter(
+    mut self,
+    name: &str,
+    unit: &str,
+    aggregation: CounterAggregation,
+  ) -> Self {
+    self
+      .counters
+      .push((name.to_owned(), unit.to_owned(), aggregation));
+    return self;
+  }
+
+  /// Validate settings without starting a session or touching the filesystem.
+  ///
+  /// # Returns
+  /// A handle that can start successive manual recordings.
+  ///
+  /// # Errors
+  /// Reports missing build support, duplicate names or invalid settings.
+  pub fn build(self) -> Result<Profiler, ProfilerError> {
+    #[cfg(not(feature = "profiling-core"))]
+    return Err(ProfilerError::Unavailable);
+    #[cfg(feature = "profiling-core")]
+    return active::build(self);
+  }
+}
+
+/// A reusable, inactive configuration. Clones share no active recording.
+#[derive(Clone)]
+pub struct Profiler {
+  #[cfg(feature = "profiling-core")]
+  config: ManualConfig,
+}
+
+impl Profiler {
+  /// Start a manual recording and attach the calling thread.
+  ///
+  /// # Returns
+  /// A thread-bound owner of the active recording.
+  ///
+  /// # Errors
+  /// Reports an unavailable recorder, competing start or setup failure.
+  pub fn start(&self) -> Result<Recording, ProfilerError> {
+    #[cfg(not(feature = "profiling-core"))]
+    return Err(ProfilerError::Unavailable);
+    #[cfg(feature = "profiling-core")]
+    {
+      let session =
+        ManualSession::start(self.config.clone()).map_err(translate)?;
+      active::attach(&session)?;
+      return Ok(Recording {
+        session: Some(session),
+        local: PhantomData,
+      });
+    }
+  }
+}
+
+/// The calling thread's active recording. Stop explicitly to observe errors.
+#[must_use]
+pub struct Recording {
+  #[cfg(feature = "profiling-core")]
+  session: Option<ManualSession>,
+  local: PhantomData<Rc<()>>,
+}
+
+impl Recording {
+  /// Stop collecting and schedule file publication on the consumer.
+  ///
+  /// # Returns
+  /// A handle for polling or waiting outside application callbacks.
+  ///
+  /// # Errors
+  /// Reports missing build support or a recording that has already ended.
+  pub fn stop(self) -> Result<Completion, ProfilerError> {
+    #[cfg(not(feature = "profiling-core"))]
+    return Err(ProfilerError::Unavailable);
+    #[cfg(feature = "profiling-core")]
+    {
+      let mut recording = self;
+      let session = recording.session.take().ok_or_else(|| {
+        return ProfilerError::Recording("recording has ended".into());
+      })?;
+      active::detach();
+      return Ok(Completion {
+        inner: session.stop(),
+      });
+    }
+  }
+}
+
+#[cfg(feature = "profiling-core")]
+impl Drop for Recording {
+  fn drop(&mut self) {
+    if self.session.is_some() {
+      active::detach();
+    }
+  }
+}
+
+/// The background completion of a single session.
+pub struct Completion {
+  #[cfg(feature = "profiling-core")]
+  inner: lambda_profiler::recording::Completion,
+}
+
+impl Completion {
+  /// Poll background work without waiting.
+  ///
+  /// # Returns
+  /// True after completion, including a failed write.
+  pub fn is_finished(&self) -> bool {
+    #[cfg(not(feature = "profiling-core"))]
+    return true;
+    #[cfg(feature = "profiling-core")]
+    return self.inner.is_finished();
+  }
+
+  /// Wait for publication outside latency-sensitive callbacks.
+  ///
+  /// # Returns
+  /// The directory containing `summary.json` and `trace.json`.
+  ///
+  /// # Errors
+  /// Reports an unavailable recorder, invalid data or a failed write.
+  pub fn wait(self) -> Result<PathBuf, ProfilerError> {
+    #[cfg(not(feature = "profiling-core"))]
+    return Err(ProfilerError::Unavailable);
+    #[cfg(feature = "profiling-core")]
+    return self.inner.wait().map_err(translate);
+  }
+}

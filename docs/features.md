@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-19T21:11:47Z"
-version: "0.1.22"
+last_updated: "2026-12-19T21:16:46Z"
+version: "0.1.23"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "96f6fcd116cb660bd09c4377cbd8d73987812d28"
+repo_commit: "8c41b143560d7e749222bf7b1908a97957c21d5b"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -155,6 +155,15 @@ Usage examples
 
 ### Profiling
 
+Enable `profiling-core` to start a manual recording and use timed scopes,
+counters, and markers. The `profiling` bundle includes `profiling-core`
+and `profiling-all` includes `profiling`. Both bundles currently provide
+the same manual controls. Compiled-out probes skip argument evaluation.
+When enabled, probes check thread registration and copy events into a
+fixed buffer. The consumer aggregates counters using the latest observed
+value unless the application selects another rule with
+[`ProfilerBuilder::with_counter`](specs/runtime/profiler.md#optional-application-measurements).
+
 Applications enable `profiling` for standard measurements or select
 individual features. Each profiling feature automatically enables
 `profiling-core` through its Cargo dependencies. Each detail feature also
@@ -265,6 +274,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.23 (2026-12-19) — Describe manual application probes, counter aggregation,
+  and the initial profiling bundles.
 - 0.1.22 (2026-12-19) — Document manual capture limits and background output costs.
 - 0.1.21 (2026-12-19) — Describe thread buffer costs and the recording features
   enabled by the current shared crate.

@@ -240,6 +240,7 @@ fn concurrent_drain_accounts_for_each_stream() {
         assert_eq!(owner, producer.thread());
         delivered.push(event);
       }
+      Observation::Named(..) => panic!("unexpected named sample"),
       Observation::Gap(gap) => {
         let parity = match gap.stream {
           Stream::Application => 0,

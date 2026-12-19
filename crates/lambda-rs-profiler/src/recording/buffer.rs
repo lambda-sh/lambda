@@ -11,7 +11,7 @@ use std::{
 };
 
 use super::{
-  Event,
+  Observation,
   RecorderError,
 };
 use crate::{
@@ -24,12 +24,12 @@ use crate::{
 /// Each cell changes ownership twice per trip around the ring.
 struct Entry {
   ready: AtomicBool,
-  event: UnsafeCell<MaybeUninit<Event>>,
+  event: UnsafeCell<MaybeUninit<Observation>>,
 }
 
 // SAFETY: Only the registered producer writes an empty cell. Only the
 // consumer reads a ready cell. Release/acquire transfers ownership of the
-// payload in both directions. Events are Copy and require no destructor.
+// payload in both directions. Observations are Copy and require no destructor.
 unsafe impl Sync for Entry {}
 
 /// Allocate the full capacity before any producer can register.
@@ -53,7 +53,11 @@ impl Ring {
   ///
   /// # Safety
   /// Only the current producer may call this with its private cursor.
-  pub(super) unsafe fn push(&self, cursor: &mut usize, event: Event) -> bool {
+  pub(super) unsafe fn push(
+    &self,
+    cursor: &mut usize,
+    event: Observation,
+  ) -> bool {
     let entry = &self.0[*cursor];
     if entry.ready.load(Ordering::Acquire) {
       return false;
@@ -70,7 +74,7 @@ impl Ring {
   ///
   /// # Safety
   /// Only the single consumer may advance the read cursor.
-  pub(super) unsafe fn pop(&self, cursor: &mut usize) -> Option<Event> {
+  pub(super) unsafe fn pop(&self, cursor: &mut usize) -> Option<Observation> {
     let entry = &self.0[*cursor];
     if !entry.ready.load(Ordering::Acquire) {
       return None;
