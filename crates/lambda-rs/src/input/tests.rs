@@ -1,5 +1,12 @@
 //! Contract tests for named digital controls.
+use std::time::Instant;
+
 use super::*;
+use crate::events::{
+  Events,
+  Key,
+  Mouse,
+};
 
 const SPACE: InputBinding = InputBinding::Key(VirtualKey::Space);
 const LEFT_BUTTON: InputBinding = InputBinding::MouseButton(Button::Left);
@@ -103,4 +110,106 @@ fn input_axis_registration_rejects_invalid_definitions_in_order() {
     InputMapError::DuplicateName { name, kind }
   );
   assert_eq!(map.axis("move").unwrap().negative, [LEFT_BUTTON]);
+}
+
+/// Produces a borrowed-event test fixture for either kind of binding.
+fn transition(binding: InputBinding, pressed: bool) -> Events {
+  let issued_at = Instant::now();
+  return match binding {
+    InputBinding::Key(key) => {
+      let virtual_key = Some(key);
+      let event = if pressed {
+        Key::Pressed {
+          scan_code: 0,
+          virtual_key,
+        }
+      } else {
+        Key::Released {
+          scan_code: 0,
+          virtual_key,
+        }
+      };
+      Events::Keyboard { event, issued_at }
+    }
+    InputBinding::MouseButton(button) => {
+      let event = if pressed {
+        Mouse::Pressed {
+          x: 1.0,
+          y: 2.0,
+          button,
+          device_id: 0,
+        }
+      } else {
+        Mouse::Released {
+          x: 1.0,
+          y: 2.0,
+          button,
+          device_id: 0,
+        }
+      };
+      Events::Mouse { event, issued_at }
+    }
+  };
+}
+
+/// Configures two alternative bindings for a single action.
+fn selection_state() -> InputState {
+  let mut map = InputMap::new();
+  map.add_action("select", &[SPACE, LEFT_BUTTON]).unwrap();
+  return InputState::new(map);
+}
+
+/// Extra presses and releases cannot change the number of active bindings.
+#[test]
+fn input_held_tracks_each_binding_once() {
+  let mut state = selection_state();
+  assert!(!state.is_action_held("select"));
+  for (binding, pressed, expected) in [
+    (SPACE, false, false),
+    (SPACE, true, true),
+    (SPACE, true, true),
+    (LEFT_BUTTON, true, true),
+    (SPACE, false, true),
+    (SPACE, false, true),
+    (LEFT_BUTTON, false, false),
+  ] {
+    state.process_event(&transition(binding, pressed));
+    assert_eq!(state.is_action_held("select"), expected);
+    assert!(!state.is_action_held("unknown"));
+  }
+}
+
+/// Unidentified and unrelated events cannot activate a mapped control.
+#[test]
+fn input_held_ignores_unrelated_events() {
+  let mut state = selection_state();
+  let issued_at = Instant::now();
+  for event in [
+    transition(InputBinding::Key(VirtualKey::KeyS), true),
+    Events::Keyboard {
+      event: Key::Pressed {
+        scan_code: 0,
+        virtual_key: None,
+      },
+      issued_at,
+    },
+    Events::Keyboard {
+      event: Key::ModifierPressed {
+        modifier: 0,
+        virtual_key: VirtualKey::Space,
+      },
+      issued_at,
+    },
+    Events::Mouse {
+      event: Mouse::Scrolled { device_id: 0 },
+      issued_at,
+    },
+    Events::Window {
+      event: crate::events::WindowEvent::Close,
+      issued_at,
+    },
+  ] {
+    state.process_event(&event);
+    assert!(!state.is_action_held("select"));
+  }
 }

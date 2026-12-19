@@ -1,9 +1,13 @@
 //! Named digital controls for keyboard and mouse input.
 
+mod state;
+
 use std::{
   collections::HashSet,
   fmt,
 };
+
+pub use state::InputState;
 
 use crate::events::{
   Button,
