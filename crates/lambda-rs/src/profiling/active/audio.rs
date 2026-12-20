@@ -61,11 +61,13 @@ pub(crate) fn phase(name: &'static str) -> ScopeGuard {
   }
   return ScopeGuard::from_token(
     with_state(|state| {
-      if !state.owner.audio {
-        return None;
-      }
       let component = state.stack.last().and_then(|scope| scope.component);
-      return state.open(name, Stream::Audio, component);
+      return state.open_selected(
+        name,
+        Stream::Audio,
+        component,
+        state.owner.audio,
+      );
     })
     .flatten(),
   );

@@ -65,6 +65,7 @@ pub(crate) use active::RuntimeFrame;
 #[cfg(feature = "profiling-core")]
 pub use snapshot::{
   AllocationTotals,
+  AllocationVolume,
   CounterStatistics,
   GpuDrawSupport,
   PassStatistics,
@@ -277,6 +278,8 @@ pub struct Profiler {
   application: bool,
   #[cfg(feature = "profiling-allocations")]
   allocation_totals: bool,
+  #[cfg(feature = "profiling-allocation-scopes")]
+  allocation_scopes: bool,
   #[cfg(feature = "profiling-resources")]
   process_interval: Option<std::time::Duration>,
   #[cfg(feature = "profiling-render")]
@@ -347,6 +350,29 @@ impl Profiler {
     return self.start().map(Some);
   }
 
+  #[cfg(any(
+    feature = "profiling-allocations",
+    feature = "profiling-allocation-scopes"
+  ))]
+  fn track_totals(&self) -> bool {
+    #[cfg(feature = "profiling-allocations")]
+    return self.allocation_totals;
+    #[cfg(not(feature = "profiling-allocations"))]
+    return false;
+  }
+
+  #[cfg(any(
+    feature = "profiling-allocations",
+    feature = "profiling-allocation-scopes"
+  ))]
+  fn track_heap(&self) -> bool {
+    #[cfg(feature = "profiling-allocation-scopes")]
+    if self.allocation_scopes {
+      return true;
+    }
+    return self.track_totals();
+  }
+
   /// Start a recording and attach the calling thread.
   ///
   /// With heap totals selected, setup waits for profiler threads to mark
@@ -369,14 +395,36 @@ impl Profiler {
         ));
       }
       // Take the opening balance before preparing recorder-owned storage.
-      #[cfg(feature = "profiling-allocations")]
-      let (heap_ticket, heap) = if self.allocation_totals {
-        let (ticket, source) = allocator::totals::prepare()?;
+      #[cfg(all(
+        feature = "profiling-heap-baseline",
+        any(
+          feature = "profiling-allocations",
+          feature = "profiling-allocation-scopes"
+        )
+      ))]
+      let opening = allocator::startup::STARTUP.read();
+      #[cfg(feature = "profiling-allocation-scopes")]
+      let names = self.allocation_scopes.then(allocator::scopes::names);
+      #[cfg(any(
+        feature = "profiling-allocations",
+        feature = "profiling-allocation-scopes"
+      ))]
+      let (heap_ticket, heap) = if self.track_heap() {
+        let (ticket, source) = allocator::totals::prepare(
+          self.track_totals(),
+          #[cfg(feature = "profiling-heap-baseline")]
+          opening,
+          #[cfg(feature = "profiling-allocation-scopes")]
+          names.clone(),
+        )?;
         (ticket, Some(source))
       } else {
         (0, None)
       };
-      #[cfg(not(feature = "profiling-allocations"))]
+      #[cfg(not(any(
+        feature = "profiling-allocations",
+        feature = "profiling-allocation-scopes"
+      )))]
       let heap = None;
       let clock = lambda_platform::time::nanosecond_clock();
       #[cfg(feature = "profiling-gpu")]
@@ -391,6 +439,8 @@ impl Profiler {
         (ProfileStream::Application, self.application),
         #[cfg(feature = "profiling-allocations")]
         (ProfileStream::Allocations, self.allocation_totals),
+        #[cfg(feature = "profiling-allocation-scopes")]
+        (ProfileStream::AllocationScopes, self.allocation_scopes),
         #[cfg(feature = "profiling-resources")]
         (ProfileStream::Resources, self.process_interval.is_some()),
         #[cfg(all(
@@ -453,6 +503,8 @@ impl Profiler {
       active::attach(
         &session,
         self,
+        #[cfg(feature = "profiling-allocation-scopes")]
+        names,
         #[cfg(feature = "profiling-gpu")]
         sender,
       )?;
@@ -462,7 +514,10 @@ impl Profiler {
       }
       // Release setup storage before opening the heap measurement window.
       drop(streams);
-      #[cfg(feature = "profiling-allocations")]
+      #[cfg(any(
+        feature = "profiling-allocations",
+        feature = "profiling-allocation-scopes"
+      ))]
       allocator::totals::activate(heap_ticket);
       return Ok(Recording {
         session: Some(session),

@@ -421,7 +421,12 @@ fn missing_allocator_preserves_application_work() {
     .join(format!("lambda-no-allocator-{}", std::process::id()));
   let profiler = ProfilerBuilder::new()
     .with_output_directory(&directory)
-    .with_streams(&[ProfileStream::Application, ProfileStream::Allocations])
+    .with_streams(&[
+      ProfileStream::Application,
+      ProfileStream::Allocations,
+      #[cfg(feature = "profiling-allocation-scopes")]
+      ProfileStream::AllocationScopes,
+    ])
     .build()
     .unwrap();
   let recording = profiler.start().unwrap();
@@ -451,6 +456,19 @@ fn missing_allocator_preserves_application_work() {
   let saved: serde_json::Value =
     serde_json::from_reader(fs::File::open(path.join("summary.json")).unwrap())
       .unwrap();
+  #[cfg(feature = "profiling-allocation-scopes")]
+  {
+    assert!(view.allocation_scopes().is_err());
+    assert_eq!(saved["allocation_scopes"]["status"], "missing_allocator");
+    assert_eq!(
+      view
+        .coverage(ProfileStream::AllocationScopes)
+        .next()
+        .unwrap()
+        .status,
+      profiling::StreamStatus::Unsupported
+    );
+  }
   assert_eq!(saved["heap"]["status"], "missing_allocator");
   assert!(saved["heap"].get("allocations").is_none());
   let disabled = ProfilerBuilder::new()
@@ -478,6 +496,10 @@ fn streams_require_individual_features() {
   ));
   for (stream, compiled) in [
     (ProfileStream::Application, true),
+    (
+      ProfileStream::AllocationScopes,
+      cfg!(feature = "profiling-allocation-scopes"),
+    ),
     (
       ProfileStream::Allocations,
       cfg!(feature = "profiling-allocations"),

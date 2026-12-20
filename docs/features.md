@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T21:30:53Z"
-version: "0.1.42"
+last_updated: "2026-12-20T21:41:02Z"
+version: "0.1.43"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "d36229746c9c6e04f11706849c73dc2dc35a337e"
+repo_commit: "d8faa9b334a9e4ab88a521e296788b86ea1050cd"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -163,7 +163,8 @@ includes `profiling`,
 `profiling-runtime-detail`,
 `profiling-render-detail`, `profiling-gpu-detail`, `profiling-render-errors`,
 `profiling-physics-detail`, `profiling-audio-detail`, `profiling-allocator`,
-`profiling-allocations`, and `profiling-heap-baseline`.
+`profiling-allocations`, `profiling-allocation-scopes`, and
+`profiling-heap-baseline`.
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -613,6 +614,27 @@ the observation of a batch. Check `skipped` and the stream gaps for
 incomplete observations. Four sessions can retain counters while their
 workers finish. Wait for an earlier completion if all four are busy.
 
+To find where allocations originate, enable `profiling-allocation-scopes`,
+install the wrapper, and select `ProfileStream::AllocationScopes` with
+`with_streams`. Selecting that stream alone keeps application timing, heap
+totals, and stack tracing off. Bind the result of `profiling::scope!` until
+the work finishes. Standard phases of compiled runtime, rendering, audio,
+and physics probes also supply scope names with their timing streams off.
+
+Read `ProfileSnapshot::allocation_scopes()` for cumulative counts and
+requested bytes by subsystem and label. For example, if a loader requests
+32 bytes, its child requests 128 bytes, and the loader then requests 64
+bytes, the loader accounts for 96 bytes and the child for 128. Each
+successful resize counts its new size once. A free on another thread adds
+no allocation. Requests outside a registered scope share an unscoped group.
+
+The profiler reserves 256 distinct subsystem and label pairs per session.
+It assigns a slot on scope entry, then reads the thread-local slot during
+allocation. Invalid labels or an exhausted registry cause visible gaps.
+Inspect `dropped(ProfileStream::AllocationScopes)` for missing observations.
+The session summary and full manual trace preserve `allocation_scopes`.
+A shorter rolling window omits these session-wide aggregates.
+
 To track live requested bytes between recordings, enable
 `profiling-heap-baseline` and opt in when installing the global allocator.
 This feature works independently of `profiling-allocations`.
@@ -836,6 +858,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.43 (2026-12-20) — Document exclusive allocation counts and bytes by scope,
+  independent stream selection, and attribution limits.
 - 0.1.42 (2026-12-20) — Document opt-in startup heap accounting, session
   balances, and incomplete coverage.
 - 0.1.41 (2026-12-20) — Document on-demand allocation totals, resize accounting,

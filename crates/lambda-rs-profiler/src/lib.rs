@@ -9,6 +9,7 @@
 
 #![allow(clippy::needless_return)]
 
+mod attribution;
 mod heap;
 mod model;
 mod process;
@@ -17,6 +18,11 @@ pub mod recording;
 mod scopes;
 mod summary;
 
+pub use attribution::{
+  AllocationGroup,
+  AllocationReport,
+  ALLOCATION_SCOPE_LIMIT,
+};
 pub use heap::{
   HeapReport,
   HeapTotals,

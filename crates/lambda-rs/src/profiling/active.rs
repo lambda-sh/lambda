@@ -87,6 +87,9 @@ pub(super) fn build(
       .map_err(translate)?;
   }
   let application = builder.selected(ProfileStream::Application);
+  #[cfg(feature = "profiling-allocation-scopes")]
+  let allocation_scopes = builder.streams.is_some()
+    && builder.selected(ProfileStream::AllocationScopes);
   #[cfg(feature = "profiling-allocations")]
   let allocation_totals = builder.allocation_totals.unwrap_or_else(|| {
     return builder.streams.is_some()
@@ -231,6 +234,8 @@ pub(super) fn build(
   return Ok(Profiler {
     #[cfg(feature = "profiling-allocations")]
     allocation_totals,
+    #[cfg(feature = "profiling-allocation-scopes")]
+    allocation_scopes,
     #[cfg(feature = "profiling-resources")]
     process_interval,
     #[cfg(all(
@@ -297,6 +302,9 @@ pub(super) struct Token {
 }
 
 struct OpenScope {
+  #[cfg(feature = "profiling-allocation-scopes")]
+  allocation_slot: usize,
+  timed: bool,
   #[cfg(feature = "profiling-render-detail")]
   pass_label: Option<std::sync::Arc<str>>,
   label: &'static str,
@@ -308,6 +316,8 @@ struct OpenScope {
 }
 
 struct State {
+  #[cfg(feature = "profiling-allocation-scopes")]
+  registry: Option<super::allocator::scopes::Registry>,
   #[cfg(feature = "profiling-resources")]
   resources: resources::Totals,
   #[cfg(feature = "profiling-render-detail")]
@@ -345,6 +355,9 @@ thread_local! {
 pub(super) fn attach(
   session: &ManualSession,
   profiler: &Profiler,
+  #[cfg(feature = "profiling-allocation-scopes")] names: Option<
+    super::allocator::scopes::Names,
+  >,
   #[cfg(feature = "profiling-gpu")] sender: Option<gpu::Sender>,
 ) -> Result<(), ProfilerError> {
   let name = thread::current();
@@ -352,6 +365,8 @@ pub(super) fn attach(
     .register(name.name().unwrap_or("application"))
     .map_err(translate)?;
   CURRENT.replace(Some(State {
+    #[cfg(feature = "profiling-allocation-scopes")]
+    registry: names.map(super::allocator::scopes::Registry::new),
     #[cfg(feature = "profiling-resources")]
     resources: resources::Totals::default(),
     owner: profiler.clone(),
@@ -390,8 +405,13 @@ pub(super) fn attach(
 /// Unfinished guards cannot provide valid durations. Account for them before
 /// the recorder closes admission, then retire the producer.
 pub(super) fn detach() {
-  #[cfg(feature = "profiling-allocations")]
+  #[cfg(any(
+    feature = "profiling-allocations",
+    feature = "profiling-allocation-scopes"
+  ))]
   super::allocator::totals::deactivate();
+  #[cfg(feature = "profiling-allocation-scopes")]
+  super::allocator::scopes::select(0);
   if let Some(mut state) = CURRENT.take() {
     #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
     if state.owner.audio {
@@ -438,6 +458,12 @@ pub(super) fn enabled() -> bool {
     .unwrap_or(false);
 }
 
+/// Scope labels can be active independently of application counters and markers.
+pub(super) fn scopes_enabled() -> bool {
+  return with_state(|state| state.owner.application || state.attributing())
+    .unwrap_or(false);
+}
+
 /// A thread in teardown or already inside a probe cannot record recursively.
 fn with_state<ResultValue>(
   operation: impl FnOnce(&mut State) -> ResultValue,
@@ -476,8 +502,11 @@ impl State {
   /// A manually dropped outer guard invalidates its unfinished children.
   fn abandon(&mut self, index: usize, time: Timestamp) {
     for scope in self.stack.drain(index..) {
-      self.producer.report_loss(scope.stream, time);
+      if scope.timed {
+        self.producer.report_loss(scope.stream, time);
+      }
     }
+    self.restore_origin();
   }
 }
 
@@ -495,39 +524,80 @@ pub(super) fn sample(label: &'static str, value: Option<f64>) {
 /// Start an application measurement, inheriting its component if present.
 pub(super) fn enter(label: &'static str) -> Option<Token> {
   return with_state(|state| {
-    if !state.owner.application {
-      return None;
-    }
     let component = state.stack.last().and_then(|scope| scope.component);
-    return state.open(label, Stream::Application, component);
+    return state.open_selected(
+      label,
+      Stream::Application,
+      component,
+      state.owner.application,
+    );
   })
   .flatten();
 }
 
 impl State {
-  /// Reserve one entry without growing the preallocated stack.
-  fn open(
+  /// Only an explicitly selected attribution stream needs untimed labels.
+  fn attributing(&self) -> bool {
+    #[cfg(feature = "profiling-allocation-scopes")]
+    return self.registry.is_some();
+    #[cfg(not(feature = "profiling-allocation-scopes"))]
+    return false;
+  }
+
+  /// Restore the previous exclusive origin without consulting the allocator.
+  fn restore_origin(&self) {
+    #[cfg(feature = "profiling-allocation-scopes")]
+    if self.attributing() {
+      super::allocator::scopes::select(
+        self.stack.last().map_or(0, |scope| scope.allocation_slot),
+      );
+    }
+  }
+
+  /// Reserve one entry without growing the preallocated stack. Only timed
+  /// scopes affect the CPU parent chain, child counts or elapsed time.
+  fn open_selected(
     &mut self,
     label: &'static str,
     stream: Stream,
     component: Option<usize>,
+    timed: bool,
   ) -> Option<Token> {
-    let start = self.now();
-    if let Some(parent) = self.stack.last_mut() {
-      parent.children = parent.children.saturating_add(1);
-    }
-    if self.stack.len() == self.stack.capacity() {
-      self.producer.report_loss(stream, start);
+    if !timed && !self.attributing() {
       return None;
     }
-    let Some(identity) = NonZeroU64::new(self.next) else {
-      self.producer.report_loss(stream, start);
+    let start = if timed { self.now() } else { Timestamp(0) };
+    if timed {
+      if let Some(parent) =
+        self.stack.iter_mut().rev().find(|scope| scope.timed)
+      {
+        parent.children = parent.children.saturating_add(1);
+      }
+    }
+    let Some(identity) = NonZeroU64::new(self.next)
+      .filter(|_| self.stack.len() < self.stack.capacity())
+    else {
+      if timed {
+        self.producer.report_loss(stream, start);
+      }
+      #[cfg(feature = "profiling-allocation-scopes")]
+      if self.attributing() {
+        super::allocator::scopes::select(usize::MAX);
+        let time = self.now();
+        self.producer.report_loss(Stream::AllocationScopes, time);
+      }
       return None;
     };
     // If the identifier space is exhausted, reject subsequent scopes
     // instead of reusing identifiers referenced by live guards.
     self.next = self.next.wrapping_add(1);
     self.stack.push(OpenScope {
+      timed,
+      #[cfg(feature = "profiling-allocation-scopes")]
+      allocation_slot: self
+        .registry
+        .as_mut()
+        .map_or(0, |registry| registry.enter(stream, label)),
       #[cfg(feature = "profiling-render-detail")]
       pass_label: None,
       label,
@@ -546,7 +616,16 @@ impl State {
   /// Finish the top scope or account for an out-of-order drop.
   #[inline]
   fn close(&mut self, token: Token) {
-    self.close_at(token, self.now());
+    let time = if self
+      .stack
+      .last()
+      .is_some_and(|scope| scope.timed || token.scope != scope.identity)
+    {
+      self.now()
+    } else {
+      Timestamp(0)
+    };
+    self.close_at(token, time);
   }
 
   /// Reuse the frame completion timestamp for the work-only trigger.
@@ -562,11 +641,17 @@ impl State {
       return;
     }
     if let Some(scope) = self.stack.pop() {
+      self.restore_origin();
+      if !scope.timed {
+        return;
+      }
       let payload = Payload::Scope {
         id: ScopeId(scope.identity.get()),
         parent: self
           .stack
-          .last()
+          .iter()
+          .rev()
+          .find(|parent| parent.timed)
           .map(|parent| ScopeId(parent.identity.get())),
         start: scope.start,
         child_count: scope.children,
@@ -635,10 +720,16 @@ impl RuntimeFrame {
           return None;
         }
         #[cfg(feature = "profiling-runtime")]
-        if state.owner.runtime {
-          state.frame_scope =
-            state.open("runtime.frame_work", Stream::Runtime, None);
-          state.start_update(policy);
+        {
+          state.frame_scope = state.open_selected(
+            "runtime.frame_work",
+            Stream::Runtime,
+            None,
+            state.owner.runtime,
+          );
+          if state.owner.runtime {
+            state.start_update(policy);
+          }
         }
         state.frame = Some(FrameId(state.next_frame));
         state.next_frame += 1;
@@ -681,7 +772,12 @@ impl RuntimeFrame {
         if state.session != session || state.frame_scope.is_none() {
           return None;
         }
-        return state.open(name, Stream::Runtime, Some(index + 1));
+        return state.open_selected(
+          name,
+          Stream::Runtime,
+          Some(index + 1),
+          state.owner.runtime,
+        );
       })
       .flatten();
     });
@@ -704,10 +800,14 @@ impl Drop for RuntimeFrame {
         if state.session == session {
           #[cfg(feature = "profiling-runtime")]
           if let Some(token) = state.frame_scope.take() {
-            let end = state.now();
-            state.pacing.complete(end.0);
-            state.close_at(token, end);
-            state.finish_update(end);
+            if state.owner.runtime {
+              let end = state.now();
+              state.pacing.complete(end.0);
+              state.close_at(token, end);
+              state.finish_update(end);
+            } else {
+              state.close(token);
+            }
           }
           state.frame = None;
         }

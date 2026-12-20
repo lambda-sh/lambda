@@ -88,12 +88,15 @@ fn active<T>(observe: impl FnOnce(&mut State) -> T) -> Option<T> {
 
 /// Open a CPU phase independently of device timestamp support.
 pub(crate) fn phase(name: &'static str) -> ScopeGuard {
+  if !ManualSession::is_reserved() {
+    return ScopeGuard::inactive();
+  }
   return ScopeGuard::from_token(
-    active(|state| {
+    with_state(|state| {
       let component = state.stack.last().and_then(|scope| scope.component);
       #[cfg(feature = "profiling-render-detail")]
       let component = state.render_component.or(component);
-      state.open(name, Stream::Render, component)
+      state.open_selected(name, Stream::Render, component, state.owner.render)
     })
     .flatten(),
   );
@@ -166,7 +169,12 @@ fn detail(
       if !state.owner.render_detail {
         return None;
       }
-      let token = state.open(name, Stream::Render, state.render_component)?;
+      let token = state.open_selected(
+        name,
+        Stream::Render,
+        state.render_component,
+        true,
+      )?;
       if let (Some(pass), Some(scope)) = (pass, state.stack.last_mut()) {
         scope.pass_label = pass.profiling_label();
       }

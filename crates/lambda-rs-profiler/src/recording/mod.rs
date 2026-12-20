@@ -46,6 +46,7 @@ pub use gpu::{
 };
 pub use heap::{
   BackgroundSources,
+  HeapSample,
   HeapSource,
   HEAP_METRICS,
 };

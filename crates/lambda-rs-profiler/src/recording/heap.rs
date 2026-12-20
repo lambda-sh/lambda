@@ -27,13 +27,22 @@ pub struct BackgroundSources {
   pub heap: Option<Box<dyn HeapSource>>,
 }
 
+/// Independently selected observations collected by the background worker.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct HeapSample {
+  /// Latest totals when that stream is selected.
+  pub totals: Option<HeapReport>,
+  /// Refreshed allocation groups, absent when unchanged or disabled.
+  pub scopes: Option<crate::AllocationReport>,
+}
+
 /// A session lease on bounded counters. No allocator call waits for a read.
 pub trait HeapSource: Send {
   /// Read a consistent aggregate without blocking active writers.
   ///
   /// # Returns
   /// The latest report, or `None` if an overlapping update requires a retry.
-  fn read(&self) -> Option<HeapReport>;
+  fn read(&self) -> Option<HeapSample>;
 }
 
 /// Reserved separately from application, audio, and process tracks.

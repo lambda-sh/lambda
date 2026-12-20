@@ -103,6 +103,20 @@ pub struct PassStatistics {
   pub missing: u64,
 }
 
+/// Requested storage assigned once to the innermost scope. Both identity
+/// fields are absent for allocations without a registered active scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocationVolume<'a> {
+  /// Subsystem owning the origin, even when its timing stream is disabled.
+  pub stream: Option<ProfileStream>,
+  /// Static label supplied by the application or engine.
+  pub scope: Option<&'a str>,
+  /// Successful requests, including each replacement once.
+  pub allocations: u64,
+  /// Requested allocation volume, independent of later releases.
+  pub bytes: u64,
+}
+
 /// Heap requests observed during one session. A replacement contributes
 /// one allocation and one release. Net bytes may be negative.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +196,52 @@ impl Profiler {
 }
 
 impl ProfileSnapshot {
+  /// Inspect cumulative allocations by exclusive scope and subsystem.
+  ///
+  /// # Returns
+  /// An iterator over nonempty groups or `None` when disabled. Inspect
+  /// `dropped(ProfileStream::AllocationScopes)` for missed requests.
+  ///
+  /// # Errors
+  /// Reports an unavailable allocator or a count outside the supported range.
+  pub fn allocation_scopes(
+    &self,
+  ) -> Result<
+    Option<impl Iterator<Item = AllocationVolume<'_>>>,
+    super::ProfilerError,
+  > {
+    use lambda_profiler::AllocationReport;
+    return match &self.0.summary.allocation_scopes {
+      None => Ok(None),
+      Some(AllocationReport::MissingAllocator) => {
+        Err(super::ProfilerError::Recording(
+          "install ProfilingAllocator to attribute allocations".into(),
+        ))
+      }
+      Some(AllocationReport::Overflow) => Err(super::ProfilerError::Recording(
+        "allocation scope counter overflow, record a shorter interval".into(),
+      )),
+      Some(AllocationReport::Measured { groups, .. }) => {
+        Ok(Some(groups.iter().map(|group| {
+          let stream = match group.stream {
+            Some(Stream::Application) => Some(ProfileStream::Application),
+            Some(Stream::Runtime) => Some(ProfileStream::Runtime),
+            Some(Stream::Render) => Some(ProfileStream::Render),
+            Some(Stream::Physics) => Some(ProfileStream::Physics),
+            Some(Stream::Audio) => Some(ProfileStream::Audio),
+            _ => None,
+          };
+          return AllocationVolume {
+            stream,
+            scope: group.scope.as_deref(),
+            allocations: group.allocations,
+            bytes: group.bytes,
+          };
+        })))
+      }
+    };
+  }
+
   /// Read cumulative heap activity as of this publication.
   ///
   /// # Returns
@@ -477,5 +537,6 @@ pub(super) fn source(stream: ProfileStream) -> Stream {
     ProfileStream::Audio => Stream::Audio,
     ProfileStream::Resources => Stream::Resources,
     ProfileStream::Allocations => Stream::Allocations,
+    ProfileStream::AllocationScopes => Stream::AllocationScopes,
   };
 }

@@ -52,6 +52,16 @@ impl ScopeGuard {
     return super::ManualSession::is_reserved() && active::enabled();
   }
 
+  /// Check whether a scope label is needed for timing or allocation attribution.
+  ///
+  /// # Returns
+  /// True when the registered thread consumes application scope labels.
+  #[cfg(feature = "profiling-core")]
+  #[doc(hidden)]
+  pub fn scope_enabled() -> bool {
+    return super::ManualSession::is_reserved() && active::scopes_enabled();
+  }
+
   /// Enter a scope on the current thread.
   ///
   /// # Arguments
@@ -104,7 +114,7 @@ macro_rules! lambda_profile_scope {
     $crate::profiling::ScopeGuard::enter($label)
   }};
   ($label:expr $(,)?) => {{
-    if $crate::profiling::ScopeGuard::enabled() {
+    if $crate::profiling::ScopeGuard::scope_enabled() {
       $crate::profiling::ScopeGuard::enter($label)
     } else {
       $crate::profiling::ScopeGuard::inactive()

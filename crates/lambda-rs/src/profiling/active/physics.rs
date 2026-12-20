@@ -48,9 +48,6 @@ fn phase(name: &'static str, detailed: bool) -> Option<ScopeGuard> {
     return None;
   }
   return with_state(|state| {
-    if !state.owner.physics {
-      return None;
-    }
     #[cfg(feature = "profiling-physics-detail")]
     if detailed && !state.owner.physics_detail {
       return None;
@@ -58,7 +55,12 @@ fn phase(name: &'static str, detailed: bool) -> Option<ScopeGuard> {
     #[cfg(not(feature = "profiling-physics-detail"))]
     let _ = detailed;
     let component = state.stack.last().and_then(|scope| scope.component);
-    let token = state.open(name, Stream::Physics, component)?;
+    let token = state.open_selected(
+      name,
+      Stream::Physics,
+      component,
+      state.owner.physics,
+    )?;
     return Some(ScopeGuard::from_token(Some(token)));
   })
   .flatten();
@@ -78,6 +80,9 @@ pub(crate) fn detail(name: &'static str) -> Option<ScopeGuard> {
 /// Sample once per measured step before the backend batch is consumed.
 pub(crate) fn counts(bodies: usize, collisions: usize) {
   with_state(|state| {
+    if !state.owner.physics {
+      return;
+    }
     let time = state.now();
     for (key, value) in [
       ("physics.steps", 1),

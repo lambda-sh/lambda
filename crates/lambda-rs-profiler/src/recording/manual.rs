@@ -391,6 +391,7 @@ impl ManualSession {
       scopes: Vec::new(),
       counters: Vec::new(),
       heap: None,
+      allocation_scopes: None,
       process_memory: None,
       gpu: BTreeMap::new(),
     };
@@ -676,8 +677,33 @@ impl Capture {
     let Some(source) = &self.heap else {
       return true;
     };
-    let Some(report) = source.read() else {
+    let Some(sample) = source.read() else {
       return false;
+    };
+    if let Some(scopes) = sample.scopes {
+      let previous = self
+        .summary
+        .allocation_scopes
+        .as_ref()
+        .map_or(0, crate::AllocationReport::skipped);
+      let missed = scopes.skipped().saturating_sub(previous);
+      self.summary.allocation_scopes = Some(scopes);
+      if missed > 0 {
+        let time = crate::Timestamp(self.stopped.get().map_or_else(
+          || self.clock.elapsed_ns(),
+          |stop| stop.elapsed.saturating_sub(1),
+        ));
+        self.loss(crate::Gap {
+          stream: crate::Stream::AllocationScopes,
+          thread: heap::TRACK,
+          first: time,
+          last: time,
+          count: missed,
+        });
+      }
+    }
+    let Some(report) = sample.totals else {
+      return true;
     };
     let previous = self.summary.heap.replace(report);
     if previous == Some(report) {

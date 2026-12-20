@@ -149,9 +149,21 @@ fn attached<T>(
 impl RuntimeFrame {
   /// Cover window, device and runtime setup even on an early return.
   pub(crate) fn startup(profiler: Option<&Profiler>) -> ScopeGuard {
+    let Some(profiler) = profiler.filter(|_| ManualSession::is_reserved())
+    else {
+      return ScopeGuard::inactive();
+    };
     return ScopeGuard::from_token(
-      attached(profiler, |state| {
-        state.open("runtime.startup", Stream::Runtime, None)
+      with_state(|state| {
+        if !std::sync::Arc::ptr_eq(&profiler.config, &state.owner.config) {
+          return None;
+        }
+        return state.open_selected(
+          "runtime.startup",
+          Stream::Runtime,
+          None,
+          profiler.runtime,
+        );
       })
       .flatten(),
     );
@@ -244,7 +256,12 @@ impl RuntimeFrame {
     }
     return ScopeGuard::from_token(
       attached(profiler, |state| {
-        state.open(label, Stream::Runtime, index.map(|index| index + 1))
+        state.open_selected(
+          label,
+          Stream::Runtime,
+          index.map(|index| index + 1),
+          true,
+        )
       })
       .flatten(),
     );

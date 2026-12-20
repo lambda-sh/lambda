@@ -15,17 +15,17 @@ use std::sync::atomic::{
 use lambda_profiler::{
   recording::{
     is_recorder_thread,
+    HeapSample,
     HeapSource,
   },
   HeapReport,
   HeapTotals,
 };
 
+#[cfg(feature = "profiling-allocation-scopes")]
+use super::scopes;
 #[cfg(feature = "profiling-heap-baseline")]
-use super::startup::{
-  StartupHeap,
-  STARTUP,
-};
+use super::startup::StartupHeap;
 use super::Change;
 use crate::profiling::ProfilerError;
 
@@ -37,6 +37,10 @@ static GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Fixed storage outlives delayed requests and overlapping finalizers.
 struct Bank {
+  #[cfg(feature = "profiling-allocation-scopes")]
+  scopes: scopes::Slots,
+  #[cfg(feature = "profiling-allocation-scopes")]
+  totals_enabled: AtomicBool,
   leased: AtomicBool,
   writers: AtomicU64,
   revision: AtomicU64,
@@ -53,6 +57,10 @@ struct Bank {
 impl Bank {
   const fn new() -> Self {
     return Self {
+      #[cfg(feature = "profiling-allocation-scopes")]
+      scopes: scopes::Slots::new(),
+      #[cfg(feature = "profiling-allocation-scopes")]
+      totals_enabled: AtomicBool::new(true),
       leased: AtomicBool::new(false),
       writers: AtomicU64::new(0),
       revision: AtomicU64::new(0),
@@ -94,6 +102,13 @@ impl Bank {
 
   /// A successful replacement contributes both layouts as one transaction.
   fn apply(&self, change: Change) {
+    #[cfg(feature = "profiling-allocation-scopes")]
+    {
+      self.scopes.apply(change);
+      if !self.totals_enabled.load(Relaxed) {
+        return;
+      }
+    }
     match change {
       Change::Allocate(size) | Change::Zeroed(size) => {
         self.add(&self.allocations, 1);
@@ -187,9 +202,22 @@ pub(super) fn finish(ticket: u64, change: Change) {
 
 /// Claim a bounded set of counters before starting the recorder.
 pub(in crate::profiling) fn prepare(
+  totals: bool,
+  #[cfg(feature = "profiling-heap-baseline")] opening: StartupHeap,
+  #[cfg(feature = "profiling-allocation-scopes")] names: Option<scopes::Names>,
 ) -> Result<(u64, Box<dyn HeapSource>), ProfilerError> {
+  let source = |bank| Source {
+    bank,
+    totals,
+    #[cfg(feature = "profiling-heap-baseline")]
+    opening,
+    #[cfg(feature = "profiling-allocation-scopes")]
+    names: names.clone(),
+    #[cfg(feature = "profiling-allocation-scopes")]
+    published: std::cell::Cell::new(None),
+  };
   if !OBSERVED.load(Acquire) {
-    return Ok((0, Box::new(Source::new(None))));
+    return Ok((0, Box::new(source(None))));
   }
   let generation = GENERATION
     .fetch_update(Relaxed, Relaxed, |current| {
@@ -206,7 +234,12 @@ pub(in crate::profiling) fn prepare(
     {
       bank.reset();
       let ticket = generation * BANK_COUNT as u64 + index as u64;
-      let source = Source::new(Some(bank));
+      #[cfg(feature = "profiling-allocation-scopes")]
+      {
+        bank.scopes.reset(names.is_some());
+        bank.totals_enabled.store(totals, Relaxed);
+      }
+      let source = source(Some(bank));
       return Ok((ticket, Box::new(source)));
     }
   }
@@ -228,27 +261,18 @@ pub(in crate::profiling) fn deactivate() {
 /// The worker releases this lease after reading the final counts.
 struct Source {
   bank: Option<&'static Bank>,
+  totals: bool,
   #[cfg(feature = "profiling-heap-baseline")]
   opening: StartupHeap,
+  #[cfg(feature = "profiling-allocation-scopes")]
+  names: Option<scopes::Names>,
+  #[cfg(feature = "profiling-allocation-scopes")]
+  published: std::cell::Cell<Option<u64>>,
 }
 
 impl Source {
-  /// Retain the opening balance through asynchronous finalization. A
-  /// later recording or an intervening free cannot alter this snapshot.
-  fn new(bank: Option<&'static Bank>) -> Self {
-    return Self {
-      bank,
-      #[cfg(feature = "profiling-heap-baseline")]
-      opening: STARTUP.read(),
-    };
-  }
-}
-
-impl HeapSource for Source {
-  fn read(&self) -> Option<HeapReport> {
-    let Some(bank) = self.bank else {
-      return Some(HeapReport::MissingAllocator);
-    };
+  /// Retain the pre-setup balance through asynchronous finalization.
+  fn totals(&self, bank: &Bank) -> Option<HeapReport> {
     let report = bank.snapshot()?;
     #[cfg(feature = "profiling-heap-baseline")]
     if let HeapReport::Measured(mut totals) = report {
@@ -256,6 +280,54 @@ impl HeapSource for Source {
       return Some(HeapReport::Measured(totals));
     }
     return Some(report);
+  }
+}
+
+impl HeapSource for Source {
+  fn read(&self) -> Option<HeapSample> {
+    let Some(bank) = self.bank else {
+      return Some(HeapSample {
+        totals: self.totals.then_some(HeapReport::MissingAllocator),
+        #[cfg(feature = "profiling-allocation-scopes")]
+        scopes: self
+          .names
+          .as_ref()
+          .map(|_| lambda_profiler::AllocationReport::MissingAllocator),
+        #[cfg(not(feature = "profiling-allocation-scopes"))]
+        scopes: None,
+      });
+    };
+    #[cfg(feature = "profiling-allocation-scopes")]
+    let revision = bank.revision.load(SeqCst);
+    let totals = if self.totals {
+      Some(self.totals(bank)?)
+    } else {
+      None
+    };
+    #[cfg(feature = "profiling-allocation-scopes")]
+    if let Some(names) = &self.names {
+      if self.published.get() != Some(revision) {
+        if bank.writers.load(SeqCst) != 0 {
+          return None;
+        }
+        let report = bank.scopes.snapshot(names);
+        std::sync::atomic::fence(SeqCst);
+        if bank.writers.load(SeqCst) != 0
+          || bank.revision.load(SeqCst) != revision
+        {
+          return None;
+        }
+        self.published.set(Some(revision));
+        return Some(HeapSample {
+          totals,
+          scopes: Some(report),
+        });
+      }
+    }
+    return Some(HeapSample {
+      totals,
+      scopes: None,
+    });
   }
 }
 
@@ -275,17 +347,31 @@ mod tests {
   #[test]
   fn stale_ticket_cannot_write_to_reused_bank() {
     OBSERVED.store(true, Release);
-    let (first, previous) = prepare().unwrap();
+    let (first, previous) = prepare(
+      true,
+      #[cfg(feature = "profiling-heap-baseline")]
+      StartupHeap::Disabled,
+      #[cfg(feature = "profiling-allocation-scopes")]
+      None,
+    )
+    .unwrap();
     activate(first);
     let delayed = begin();
     deactivate();
     drop(previous);
-    let (second, current) = prepare().unwrap();
+    let (second, current) = prepare(
+      true,
+      #[cfg(feature = "profiling-heap-baseline")]
+      StartupHeap::Disabled,
+      #[cfg(feature = "profiling-allocation-scopes")]
+      None,
+    )
+    .unwrap();
     activate(second);
     finish(delayed, Change::Allocate(128));
     deactivate();
     assert_eq!(
-      current.read(),
+      current.read().unwrap().totals,
       Some(HeapReport::Measured(HeapTotals::default()))
     );
   }

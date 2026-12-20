@@ -1,0 +1,195 @@
+//! Keep name registration on scope entry and copying on the consumer.
+//! The allocator reads only a constant-initialized index and fixed counters.
+
+use std::{
+  cell::Cell,
+  collections::HashMap,
+  sync::{
+    atomic::{
+      AtomicBool,
+      AtomicU64,
+      Ordering::Relaxed,
+    },
+    Arc,
+    OnceLock,
+  },
+};
+
+use lambda_profiler::{
+  AllocationGroup,
+  AllocationReport,
+  Stream,
+  ALLOCATION_SCOPE_LIMIT,
+};
+
+use super::Change;
+
+type Name = (Stream, &'static str);
+const UNKNOWN: usize = ALLOCATION_SCOPE_LIMIT + 1;
+thread_local! {
+  static CURRENT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Published once per slot by the session's sole registered scope producer.
+pub(in crate::profiling) type Names = Arc<[OnceLock<Name>]>;
+
+/// Allocate labels before enabling the allocator hook.
+pub(in crate::profiling) fn names() -> Names {
+  return (0..ALLOCATION_SCOPE_LIMIT)
+    .map(|_| OnceLock::new())
+    .collect();
+}
+
+/// A bounded lookup used only outside the allocator.
+pub(in crate::profiling) struct Registry {
+  names: Names,
+  indices: HashMap<Name, usize>,
+}
+
+impl Registry {
+  /// Reserve enough space for every valid label before recording starts.
+  pub(in crate::profiling) fn new(names: Names) -> Self {
+    return Self {
+      names,
+      indices: HashMap::with_capacity(ALLOCATION_SCOPE_LIMIT),
+    };
+  }
+
+  /// Publish a label before its first request. Use an explicit lost slot
+  /// for invalid or excess labels so the parent never inherits their bytes.
+  pub(in crate::profiling) fn enter(
+    &mut self,
+    stream: Stream,
+    label: &'static str,
+  ) -> usize {
+    let key = (stream, label);
+    let index = if label.len() > 256 || label.trim().is_empty() {
+      UNKNOWN
+    } else if let Some(existing) = self.indices.get(&key) {
+      *existing
+    } else if let Some(slot) = self.names.get(self.indices.len()) {
+      let index = self.indices.len() + 1;
+      let _ = slot.set(key);
+      self.indices.insert(key, index);
+      index
+    } else {
+      UNKNOWN
+    };
+    select(index);
+    return index;
+  }
+}
+
+/// Restore the parent slot on normal exit, early return or abandoned guards.
+pub(in crate::profiling) fn select(index: usize) {
+  let _ = CURRENT.try_with(|current| current.set(index));
+}
+
+struct Volume {
+  allocations: AtomicU64,
+  bytes: AtomicU64,
+}
+
+/// A session owns the same generation lease as its optional heap totals.
+/// Slot zero collects requests outside registered scopes on every thread.
+pub(super) struct Slots {
+  enabled: AtomicBool,
+  skipped: AtomicU64,
+  overflow: AtomicBool,
+  values: [Volume; ALLOCATION_SCOPE_LIMIT + 1],
+}
+
+impl Slots {
+  pub(super) const fn new() -> Self {
+    return Self {
+      enabled: AtomicBool::new(false),
+      skipped: AtomicU64::new(0),
+      overflow: AtomicBool::new(false),
+      values: [const {
+        Volume {
+          allocations: AtomicU64::new(0),
+          bytes: AtomicU64::new(0),
+        }
+      }; ALLOCATION_SCOPE_LIMIT + 1],
+    };
+  }
+
+  /// Reinitialize the unused bank before publishing its generation.
+  pub(super) fn reset(&self, enabled: bool) {
+    self.enabled.store(enabled, Relaxed);
+    if enabled {
+      for value in &self.values {
+        value.allocations.store(0, Relaxed);
+        value.bytes.store(0, Relaxed);
+      }
+      self.skipped.store(0, Relaxed);
+      self.overflow.store(false, Relaxed);
+    }
+  }
+
+  /// Update exactly one origin. A release never establishes a new origin.
+  pub(super) fn apply(&self, change: Change) {
+    if !self.enabled.load(Relaxed) {
+      return;
+    }
+    let size = match change {
+      Change::Allocate(size)
+      | Change::Zeroed(size)
+      | Change::Replace(_, size) => size as u64,
+      Change::Free(_) => return,
+      Change::Skipped => {
+        self.skip();
+        return;
+      }
+    };
+    let index = CURRENT.try_with(Cell::get).unwrap_or(UNKNOWN);
+    let Some(value) = self.values.get(index) else {
+      self.skip();
+      return;
+    };
+    let count = value.allocations.fetch_add(1, Relaxed);
+    let bytes = value.bytes.fetch_add(size, Relaxed);
+    if count == u64::MAX || bytes > u64::MAX - size {
+      self.overflow.store(true, Relaxed);
+    }
+  }
+
+  /// Retain the gap even if its count exceeds the supported representation.
+  fn skip(&self) {
+    if self.skipped.fetch_add(1, Relaxed) == u64::MAX {
+      self.overflow.store(true, Relaxed);
+    }
+  }
+
+  /// Materialize only populated groups on the recorder thread. The caller
+  /// checks the bank revision before publishing this result.
+  pub(super) fn snapshot(&self, names: &Names) -> AllocationReport {
+    if self.overflow.load(Relaxed) {
+      return AllocationReport::Overflow;
+    }
+    let mut groups = Vec::new();
+    for (index, value) in self.values.iter().enumerate() {
+      let allocations = value.allocations.load(Relaxed);
+      if allocations == 0 {
+        continue;
+      }
+      let (stream, scope) = if index == 0 {
+        (None, None)
+      } else if let Some(&(stream, label)) = names[index - 1].get() {
+        (Some(stream), Some(label.to_owned()))
+      } else {
+        return AllocationReport::Overflow;
+      };
+      groups.push(AllocationGroup {
+        stream,
+        scope,
+        allocations,
+        bytes: value.bytes.load(Relaxed),
+      });
+    }
+    return AllocationReport::Measured {
+      groups,
+      skipped: self.skipped.load(Relaxed),
+    };
+  }
+}

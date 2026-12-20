@@ -154,6 +154,9 @@ pub struct Summary {
   /// Requested heap activity. Disabled sessions and older files omit it.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub heap: Option<crate::HeapReport>,
+  /// Exclusive allocation volume by subsystem and static scope name.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub allocation_scopes: Option<crate::AllocationReport>,
   /// Latest process sample and policy, absent when sampling was disabled.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub process_memory: Option<crate::ProcessMemory>,
@@ -204,6 +207,15 @@ impl Summary {
     {
       return Err(SummaryError::Invalid(
         "invalid process memory sample or interval".into(),
+      ));
+    }
+    if self
+      .allocation_scopes
+      .as_ref()
+      .is_some_and(|report| !report.valid())
+    {
+      return Err(SummaryError::Invalid(
+        "invalid allocation scope groups".into(),
       ));
     }
     if let Some(crate::HeapReport::Measured(totals)) = self.heap {

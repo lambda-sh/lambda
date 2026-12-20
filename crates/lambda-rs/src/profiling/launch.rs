@@ -41,6 +41,8 @@ pub enum ProfileStream {
   Resources,
   /// Requested heap activity observed through the application's allocator.
   Allocations,
+  /// Exclusive requested bytes and counts by innermost active scope.
+  AllocationScopes,
 }
 
 /// Fixed capacities reserved when a manual recording starts.
@@ -190,7 +192,9 @@ impl ProfilerBuilder {
   /// # Arguments
   /// - `streams` - A nonempty list of compiled measurement sources.
   ///   Heap probes require explicit selection here or through their
-  ///   individual options. Other compiled streams participate by default.
+  ///   individual options. Select `ProfileStream::AllocationScopes` with
+  ///   `profiling-allocation-scopes` to retain scope identities independently
+  ///   of timing. Other compiled streams participate by default.
   ///
   /// # Returns
   /// The updated builder. A later call replaces the previous selection.
@@ -392,6 +396,11 @@ impl ProfilerBuilder {
       }
       for stream in selected {
         let missing = match stream {
+          ProfileStream::AllocationScopes
+            if !cfg!(feature = "profiling-allocation-scopes") =>
+          {
+            "profiling-allocation-scopes"
+          }
           ProfileStream::Allocations
             if !cfg!(feature = "profiling-allocations") =>
           {

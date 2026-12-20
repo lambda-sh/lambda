@@ -43,6 +43,12 @@ path = "tests/profiling/startup.rs"
 required-features = ["profiling-heap-baseline"]
 harness = false
 
+[[test]]
+name = "profiling_attribution"
+path = "tests/profiling/attribution.rs"
+required-features = ["profiling-allocation-scopes"]
+harness = false
+
 [dependencies]
 lambda-rs-platform = { path = "../lambda-rs-platform", version = "2023.1.30"}
 lambda-rs-logging = { path = "../lambda-rs-logging", version = "2023.1.30" }
@@ -78,6 +84,7 @@ profiling-render-errors = ["profiling-render", "lambda-rs-platform/profile-rende
 profiling-allocator = ["profiling-core"]
 profiling-allocations = ["profiling-allocator"]
 profiling-heap-baseline = ["profiling-allocator"]
+profiling-allocation-scopes = ["profiling-allocator"]
 profiling-gpu = ["profiling-core", "lambda-rs-platform/profile-gpu-timestamps"]
 profiling-gpu-detail = ["profiling-gpu", "lambda-rs-platform/profile-gpu-draw-timestamps"]
 profiling-physics = ["profiling-core"]
@@ -86,7 +93,7 @@ profiling-audio = ["profiling-core"]
 profiling-audio-detail = ["profiling-audio"]
 profiling-resources = ["profiling-core", "lambda-rs-platform/profile-process-memory"]
 profiling = ["profiling-resources", "profiling-core", "profiling-runtime", "profiling-render", "profiling-gpu", "profiling-physics", "profiling-audio"]
-profiling-all = ["profiling", "profiling-runtime-detail", "profiling-render-detail", "profiling-gpu-detail", "profiling-physics-detail", "profiling-audio-detail", "profiling-render-errors", "profiling-allocator", "profiling-allocations", "profiling-heap-baseline"]
+profiling-all = ["profiling", "profiling-runtime-detail", "profiling-render-detail", "profiling-gpu-detail", "profiling-physics-detail", "profiling-audio-detail", "profiling-render-errors", "profiling-allocator", "profiling-allocations", "profiling-heap-baseline", "profiling-allocation-scopes"]
 
 # ---------------------------------- AUDIO ------------------------------------
 

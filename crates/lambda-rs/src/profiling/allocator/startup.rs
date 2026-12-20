@@ -25,11 +25,11 @@ pub enum StartupHeap {
   Live(u64),
 }
 
-pub(super) static STARTUP: Balance = Balance::new();
+pub(in crate::profiling) static STARTUP: Balance = Balance::new();
 
 /// All fields are valid before the first application allocation. Once a
 /// request is missed, later successful requests cannot repair that gap.
-pub(super) struct Balance {
+pub(in crate::profiling) struct Balance {
   observed: AtomicBool,
   incomplete: AtomicBool,
   bytes: AtomicU64,
@@ -73,7 +73,7 @@ impl Balance {
   }
 
   /// Read an atomic process balance without allocating or waiting.
-  pub(super) fn read(&self) -> StartupHeap {
+  pub(in crate::profiling) fn read(&self) -> StartupHeap {
     let observed = self.observed.load(Acquire);
     let bytes = self.bytes.load(Relaxed);
     if self.incomplete.load(Acquire) {
@@ -86,7 +86,10 @@ impl Balance {
   }
 }
 
-#[cfg(feature = "profiling-allocations")]
+#[cfg(any(
+  feature = "profiling-allocations",
+  feature = "profiling-allocation-scopes"
+))]
 impl StartupHeap {
   /// Freeze the pre-setup balance for one session. Apply only measured
   /// changes to it, excluding recorder setup, background work and shutdown.
@@ -143,7 +146,10 @@ mod tests {
 
   /// A gap or impossible balance invalidates the endpoints without
   /// discarding the captured change or reporting a false zero.
-  #[cfg(feature = "profiling-allocations")]
+  #[cfg(any(
+    feature = "profiling-allocations",
+    feature = "profiling-allocation-scopes"
+  ))]
   #[test]
   fn session_change_must_be_complete_and_representable() {
     for (start, net_bytes, skipped) in [(5, -6, 0), (u64::MAX, 1, 0), (5, 0, 1)]
