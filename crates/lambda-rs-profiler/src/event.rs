@@ -107,6 +107,15 @@ pub struct GpuPass {
   pub submitted: Timestamp,
 }
 
+impl GpuPass {
+  /// Keep host submission time distinct from the device measurement.
+  pub(crate) fn trace_value(&self) -> Value {
+    let mut pass = json!(self);
+    pass["submitted_ns"] = json!(self.submitted);
+    return pass;
+  }
+}
+
 /// Keep Lambda fields outside counter arguments. Chrome interprets every
 /// numeric argument of a counter as an additional series.
 pub(crate) fn trace_event(thread: ThreadId, event: Event, name: &str) -> Value {

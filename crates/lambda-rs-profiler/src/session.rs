@@ -178,7 +178,7 @@ impl FrameDetail {
 /// A finalized recording, with lazy access to its individual traces.
 #[derive(Debug)]
 pub struct SessionReader {
-  root: PathBuf,
+  pub(crate) root: PathBuf,
   summary: Summary,
   index: SessionIndex,
 }
@@ -285,7 +285,10 @@ impl SessionReader {
   }
 
   /// Decode only a capture from this reader's validated index.
-  fn trace(&self, entry: &CaptureEntry) -> Result<Option<Value>, ReadError> {
+  pub(crate) fn trace(
+    &self,
+    entry: &CaptureEntry,
+  ) -> Result<Option<Value>, ReadError> {
     return Self::read_trace(&self.root, self.summary.session, entry);
   }
 

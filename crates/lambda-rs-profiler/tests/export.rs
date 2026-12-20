@@ -1,0 +1,284 @@
+//! Check direct and segmented exports with no dependency on the renderer.
+
+#![allow(clippy::needless_return)]
+
+use std::fs;
+
+use lambda_profiler::SessionReader;
+use serde_json::{
+  json,
+  Value,
+};
+
+/// Reader-only input from the original microsecond-only format. Simulate
+/// overlapping rolling saves and verify the number of identical markers.
+#[test]
+fn reader_only_clips_legacy_timestamps_and_deduplicates_windows() {
+  let root =
+    std::env::temp_dir().join(format!("lambda-window-{}", std::process::id()));
+  fs::create_dir_all(&root).unwrap();
+  let mut summary: Value =
+    serde_json::from_slice(include_bytes!("fixtures/summary.json")).unwrap();
+  summary["capture_count"] = json!(2);
+  fs::write(root.join("summary.json"), summary.to_string()).unwrap();
+  let marker = json!({
+    "ph": "I", "name": "ready", "ts": 1000.25, "tid": 1, "pid": 1,
+    "lambda": {"metric": 4, "frame": 1}
+  });
+  let scope = json!({
+    "ph": "X", "name": "game.update", "tid": 1, "ts": 0, "dur": 12000,
+    "pid": 1, "lambda": {"scope": 1, "metric": 1, "frame": 1}
+  });
+  let trace = json!({
+    "lambda": {"version": 1, "session": 73, "time_unit": "ns"},
+    "traceEvents": [scope, marker, marker]
+  });
+  let mut entries = Vec::new();
+  for number in 1..=2 {
+    let file = format!("captures/{number}/trace.json");
+    fs::create_dir_all(root.join(&file).parent().unwrap()).unwrap();
+    fs::write(root.join(&file), trace.to_string()).unwrap();
+    entries.push(json!({
+      "path": file, "start_ns": 0, "end_ns": 12000000,
+      "first_frame": 1, "last_frame": 1, "complete": true, "gpu_pending": false
+    }));
+  }
+  let index = json!({"version": 1, "session": 73, "captures": entries});
+  fs::write(root.join("index.json"), index.to_string()).unwrap();
+  let reader = SessionReader::open(&root).unwrap();
+  let mut bytes = Vec::new();
+  reader
+    .export_trace(1_000_250..1_000_750, &mut bytes)
+    .unwrap();
+  let output: Value = serde_json::from_slice(&bytes).unwrap();
+  let events = output["traceEvents"].as_array().unwrap();
+  assert_eq!(events.len(), 3);
+  assert_eq!(events[0]["dur"], 0.5);
+  assert_eq!(events[0]["ts"], 1000.25);
+  assert_eq!(events[0]["lambda"]["original_end_ns"], 12_000_000);
+  assert_eq!(events[1], marker);
+  assert_eq!(events[2], marker);
+  assert!(reader.export_trace(10..10, &mut bytes).is_err());
+  assert!(reader.export_trace(0..12_000_001, &mut bytes).is_err());
+  fs::remove_dir_all(root.join("captures")).unwrap();
+  assert!(reader
+    .export_trace(1..10, &mut bytes)
+    .unwrap_err()
+    .reason
+    .contains("unavailable"));
+  fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(feature = "segments")]
+mod segments {
+  use std::{
+    path::{
+      Path,
+      PathBuf,
+    },
+    sync::{
+      Arc,
+      OnceLock,
+    },
+  };
+
+  use lambda_profiler::{
+    recording::{
+      Event,
+      GpuPass,
+      GpuSource,
+      ManualConfig,
+      ManualSession,
+      PassResult,
+      Payload,
+    },
+    FrameId,
+    ScopeId,
+    SessionId,
+    Stream,
+    ThreadId,
+    Timestamp,
+  };
+
+  use super::*;
+
+  const SECOND: u64 = 1_000_000_000;
+
+  /// Release a pass only after all host events have reached the consumer.
+  /// The submission belongs inside the range even when reported at stop.
+  struct Late(Arc<OnceLock<SessionId>>, bool);
+
+  impl GpuSource for Late {
+    fn poll(
+      &mut self,
+      _expire: bool,
+      receive: &mut dyn FnMut(GpuPass),
+    ) -> bool {
+      if !self.1 {
+        if let Some(&session) = self.0.get() {
+          self.1 = true;
+          receive(GpuPass {
+            session,
+            frame: FrameId(700),
+            thread: ThreadId(1),
+            submitted: Timestamp(47 * SECOND),
+            submission: 1,
+            pass: 1,
+            label: "world".into(),
+            draw_support: None,
+            result: PassResult::Measured { duration_ns: 77 },
+          });
+        }
+      }
+      return !self.1;
+    }
+  }
+
+  /// In the direct control the producer supplies the seven-second window
+  /// itself, including its known initial counter. The segmented recording
+  /// must reproduce it from earlier values and scopes that outlive the range.
+  fn record(root: &Path, continuous: bool) -> PathBuf {
+    let ready = Arc::new(OnceLock::new());
+    let session = ManualSession::start_with_source(
+      ManualConfig {
+        directory: root.to_owned(),
+        continuous,
+        threads: 1,
+        capacity: 32,
+        max_events: if continuous { 3 } else { 32 },
+        ..Default::default()
+      },
+      None,
+      Some(Box::new(Late(ready.clone(), false))),
+    )
+    .unwrap();
+    let mut producer = session.register("game").unwrap();
+    let mut emit = |metric: &'static str, second: u64, payload: Payload| {
+      assert!(producer.record_named(Event {
+        metric,
+        stream: Stream::Application,
+        frame: Some(FrameId(if second < 42 { 699 } else { 700 })),
+        time: Timestamp(second * SECOND),
+        payload
+      }));
+    };
+    if continuous {
+      emit("game.items", 39, Payload::Counter(1.0));
+      emit("game.items", 41, Payload::Counter(4.0));
+    } else {
+      emit("game.items", 42, Payload::Counter(4.0));
+    }
+    emit("left", 42, Payload::Marker);
+    emit("tick", 45, Payload::Marker);
+    emit("tick", 45, Payload::Marker);
+    emit("game.items", 47, Payload::Counter(7.0));
+    if continuous {
+      emit("right", 49, Payload::Marker);
+    }
+    emit(
+      "game.child",
+      if continuous { 51 } else { 49 },
+      Payload::Scope {
+        id: ScopeId(2),
+        parent: Some(ScopeId(1)),
+        start: Timestamp(43 * SECOND),
+        component: None,
+        child_count: 0,
+      },
+    );
+    emit(
+      "game.update",
+      if continuous { 52 } else { 49 },
+      Payload::Scope {
+        id: ScopeId(1),
+        parent: None,
+        start: Timestamp(if continuous { 40 * SECOND } else { 42 * SECOND }),
+        component: None,
+        child_count: 1,
+      },
+    );
+    producer.report_loss(Stream::Physics, Timestamp(46 * SECOND));
+    drop(producer);
+    if continuous {
+      let directory = root.join(session.id().0.to_string());
+      let start = std::time::Instant::now();
+      while !directory.join("segments/3.lps").exists() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+      }
+    }
+    ready.set(session.id()).unwrap();
+    return session.stop().wait().unwrap();
+  }
+
+  /// Compare independent producer output with the decoded range, retaining
+  /// the unrounded counter provenance and exactly one late device result.
+  #[test]
+  fn seven_seconds_match_direct_recording() {
+    let root =
+      std::env::temp_dir().join(format!("lambda-seven-{}", std::process::id()));
+    let direct = record(&root, false);
+    let full = record(&root, true);
+    let reader = SessionReader::open(&full).unwrap();
+    assert_eq!(reader.index().captures.len(), 4);
+    let mut output = Vec::new();
+    reader
+      .export_trace(42 * SECOND..49 * SECOND, &mut output)
+      .unwrap();
+    let expected: Value =
+      serde_json::from_slice(&fs::read(direct.join("trace.json")).unwrap())
+        .unwrap();
+    let actual: Value = serde_json::from_slice(&output).unwrap();
+    let events = actual["traceEvents"].as_array().unwrap();
+    assert_eq!(events.len(), 8);
+    let direct_events = expected["traceEvents"].as_array().unwrap();
+    assert_eq!(events.len(), direct_events.len());
+    for (left, right) in events.iter().zip(direct_events) {
+      for field in ["tid", "name", "ts", "dur", "ph", "args"] {
+        assert_eq!(left[field], right[field], "{field}: {left} {right}");
+      }
+    }
+    assert_eq!(events[1]["lambda"]["clipped_start"], true);
+    assert_eq!(events[1]["lambda"]["clipped_end"], true);
+    assert_eq!(events[2]["lambda"]["carried_from_ns"], 41 * SECOND);
+    assert_eq!(events[2]["lambda"]["frame"], 699);
+    assert_eq!(events[3]["name"], "left");
+    assert_eq!(events[4]["lambda"]["parent"], 1);
+    assert_eq!(events[4]["lambda"]["clipped_end"], true);
+    assert_eq!(events[5]["name"], "tick");
+    assert_eq!(events[6]["name"], "tick");
+    assert_eq!(actual["lambda"]["gaps"], expected["lambda"]["gaps"]);
+    let passes = actual["lambda"]["gpu_passes"].as_array().unwrap();
+    assert_eq!(passes.len(), 1);
+    assert_eq!(passes[0]["duration_ns"], 77);
+    assert_eq!(passes[0]["submitted_ns"], 47 * SECOND);
+    assert_eq!(passes[0]["frame"], 700);
+    assert!(passes[0].get("ts").is_none());
+    let mut second = Vec::new();
+    reader
+      .export_trace(47 * SECOND..48 * SECOND, &mut second)
+      .unwrap();
+    let boundary: Value = serde_json::from_slice(&second).unwrap();
+    assert_eq!(
+      boundary["traceEvents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["ph"] == "C")
+        .count(),
+      1
+    );
+    if let Some(destination) = std::env::var_os("LAMBDA_TEST_RANGE_FIXTURE") {
+      fs::write(root.join("export.json"), output).unwrap();
+      fs::copy(direct.join("trace.json"), root.join("direct.json")).unwrap();
+      fs::write(
+        root.join("continuous.txt"),
+        full.file_name().unwrap().as_encoded_bytes(),
+      )
+      .unwrap();
+      fs::rename(&root, destination).unwrap();
+    } else {
+      fs::remove_dir_all(root).unwrap();
+    }
+  }
+}

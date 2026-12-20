@@ -12,6 +12,7 @@
 
 mod attribution;
 pub mod event;
+mod export;
 mod heap;
 mod model;
 mod process;

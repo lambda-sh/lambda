@@ -411,6 +411,12 @@ impl Segment {
       .map(|item| (item.id, item.key.as_str()))
       .collect();
     let mut events = Vec::new();
+    for (thread, name) in &self.header.threads {
+      events.push(json!({
+        "ph": "M", "name": "thread_name", "pid": 1, "tid": thread,
+        "args": {"name": name}
+      }));
+    }
     let mut passes = Vec::new();
     for (position, record) in self.records.iter().enumerate() {
       match record {
@@ -420,7 +426,7 @@ impl Segment {
             json!(self.header.first_record + position as u64);
           events.push(entry);
         }
-        SegmentRecord::Device(pass) => passes.push(json!(pass)),
+        SegmentRecord::Device(pass) => passes.push(pass.trace_value()),
       }
     }
     return json!({"traceEvents":events,"lambda":{"gpu_passes":passes}});

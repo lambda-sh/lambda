@@ -294,7 +294,14 @@ pub(super) fn write_trace(
       // The clocks have no shared origin. These are linked durations,
       // never synthetic trace spans placed on the host clock.
       writer.write_all(b",\"gpu_passes\":")?;
-      serde_json::to_writer(&mut *writer, passes)?;
+      writer.write_all(b"[")?;
+      for (position, pass) in passes.iter().enumerate() {
+        if position > 0 {
+          writer.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut *writer, &pass.trace_value())?;
+      }
+      writer.write_all(b"]")?;
     }
     return writer.write_all(b"}}\n");
   })?;

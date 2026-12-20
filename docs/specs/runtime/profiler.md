@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-20T22:49:30Z"
-version: "0.1.8"
+last_updated: "2026-12-20T23:02:40Z"
+version: "0.1.9"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "7e02e5b1370f33db18d0f3b3709f4ee36f890382"
+repo_commit: "c1ae8bbf148942847ba3c4535e2de1337bf7a344"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -746,7 +746,7 @@ events needed to draw a timeline for a selected interval. A summary alone
 cannot reconstruct those events.
 
 Short captures already use [Chrome Trace Event JSON](https://perfetto.dev/docs/getting-started/other-formats#chrome-json-format).
-Open them directly in Perfetto or Chrome DevTools. For continuous recordings,
+Open them in Perfetto or Microsoft Edge DevTools. For continuous recordings,
 `lambda-profile export` reads the relevant binary segments and writes one
 trace file. Keep the session files for baselines, the full recording index,
 and Lambda-specific fields that external viewers may ignore.
@@ -763,6 +763,16 @@ the last known counter value with its original time when available. Preserve
 gaps, event ordering per thread, and original frame links. Deduplicate
 overlapping records across segment boundaries and include late GPU results
 by their originating work.
+
+`SessionReader::export_trace` accepts a range in session nanoseconds and
+a writer. The output keeps the session clock origin. A clipped scope
+records its original boundary in `original_start_ns` or `original_end_ns`.
+A counter carried to the left edge retains `carried_from_ns` and its
+original frame. A real sample on that boundary replaces the carried value.
+Select device results by host submission time. For older traces without
+that timestamp, use retained frame links. Preserve the original time range
+and count of a partially overlapping gap, since the exact number of lost
+events inside the window is unknown.
 
 Writers MUST publish completed files and index updates atomically where
 supported. Readers MUST bound decoded lengths and validate versions, ranges,
@@ -1230,9 +1240,10 @@ cargo tree -p lambda-profile-tool -e features
 2. In the [collision demo](../../../demos/physics/src/bin/physics_collision_events_2d.rs),
    distinguish one slow physics step from several catch-up steps. Verify
    standalone recording in the [audio demo](../../../demos/audio/src/bin/sine_wave.rs).
-3. Import a short trace and an exported interval in Chrome DevTools and
-   Perfetto. Verify thread names, nested scopes, and markers. Check numeric
-   counter tracks in Perfetto. Compare with the CLI for the same interval.
+3. Import a short trace and an exported interval in the Performance panel
+   of Microsoft Edge DevTools and in Perfetto. Verify thread names, nested
+   scopes, and markers. Check numeric counter tracks in Perfetto. Compare
+   with the CLI for the same interval.
 4. Exercise Linux, macOS, and Windows. Record GPU and stack capabilities by
    device, operating system, and processor architecture. Use physical
    hardware for performance decisions. Flag unavailable or inconclusive
@@ -1253,6 +1264,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-20 (v0.1.9) — Define range export provenance and verify Chrome Trace
+  imports with Microsoft Edge DevTools and Perfetto.
 - 2026-12-20 (v0.1.8) — Specify continuous storage limits, checkpoints,
   and recovery of verified segments after interruptions.
 - 2026-12-20 (v0.1.7) — Bound compacted frame percentile error to 0.2% and
