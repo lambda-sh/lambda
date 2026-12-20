@@ -58,6 +58,12 @@ use super::{
   viewport::Viewport,
   RenderContext,
 };
+#[cfg(feature = "profiling-render")]
+use crate::profiling::render::{
+  Batch,
+  CheckedPhase,
+  Counts,
+};
 use crate::util;
 
 // ---------------------------------------------------------------------------
@@ -80,6 +86,8 @@ pub(crate) struct RenderPassDestinationInfo {
 /// The encoder owns the underlying platform encoder and manages its lifetime.
 pub struct CommandEncoder {
   inner: platform::command::CommandEncoder,
+  #[cfg(feature = "profiling-render")]
+  batch: Option<Batch>,
   #[cfg(feature = "profiling-gpu")]
   submission: Option<crate::profiling::gpu::Submission>,
 }
@@ -95,16 +103,19 @@ impl CommandEncoder {
       Some(label),
     );
     #[cfg(feature = "profiling-gpu")]
-    {
-      let mut inner = inner;
-      let submission = crate::profiling::gpu::Submission::begin(
-        render_context.gpu().platform(),
-        &mut inner,
-      );
-      return CommandEncoder { inner, submission };
-    }
-    #[cfg(not(feature = "profiling-gpu"))]
-    return CommandEncoder { inner };
+    let mut inner = inner;
+    #[cfg(feature = "profiling-gpu")]
+    let submission = crate::profiling::gpu::Submission::begin(
+      render_context.gpu().platform(),
+      &mut inner,
+    );
+    return CommandEncoder {
+      inner,
+      #[cfg(feature = "profiling-gpu")]
+      submission,
+      #[cfg(feature = "profiling-render")]
+      batch: Batch::begin(),
+    };
   }
 
   /// Execute a render pass with the provided configuration.
@@ -142,7 +153,7 @@ impl CommandEncoder {
     if let Some(submission) = &mut self.submission {
       submission.pass(pass.profiling_label());
     }
-    let pass_encoder = RenderPassEncoder::new(
+    let mut pass_encoder = RenderPassEncoder::new(
       &mut self.inner,
       pass,
       destination_info,
@@ -150,31 +161,82 @@ impl CommandEncoder {
       depth_texture,
     );
 
-    return func(&mut { pass_encoder });
+    #[cfg(feature = "profiling-render")]
+    {
+      pass_encoder.counts = self.batch.as_mut().map(|batch| &mut batch.counts);
+    }
+    return func(&mut pass_encoder);
   }
 
   /// Finish recording and submit the command buffer to the GPU.
   ///
-  /// This consumes the encoder and submits the recorded commands for
-  /// execution.
+  /// # Arguments
+  /// - `render_context` - Context owning the submission queue.
+  ///
+  /// # Returns
+  /// No value. Explicitly requested backend diagnostics are logged.
   pub fn finish(self, render_context: &RenderContext) {
+    if let Err(error) = self.prepare().submit(render_context) {
+      logging::error!("Render submission failed: {:?}", error);
+    }
+  }
+
+  /// Resolve device timestamps and finish encoding before timing submission.
+  pub(super) fn prepare(self) -> Prepared {
     #[cfg(feature = "profiling-gpu")]
     let mut encoder = self.inner;
     #[cfg(feature = "profiling-gpu")]
     let readback = encoder.resolve_pass_timestamps();
     #[cfg(not(feature = "profiling-gpu"))]
     let encoder = self.inner;
-    let buffer = encoder.finish();
-    render_context
-      .gpu()
-      .platform()
-      .submit(std::iter::once(buffer));
+    return Prepared {
+      buffer: encoder.finish(),
+      #[cfg(feature = "profiling-render")]
+      batch: self.batch,
+      #[cfg(feature = "profiling-gpu")]
+      submission: self.submission,
+      #[cfg(feature = "profiling-gpu")]
+      readback,
+    };
+  }
+}
+
+/// Recorded commands awaiting one queue handoff. A failed encoding or
+/// submission drops the batch without crediting its draws as submitted.
+pub(super) struct Prepared {
+  buffer: platform::command::CommandBuffer,
+  #[cfg(feature = "profiling-render")]
+  batch: Option<Batch>,
+  #[cfg(feature = "profiling-gpu")]
+  submission: Option<crate::profiling::gpu::Submission>,
+  #[cfg(feature = "profiling-gpu")]
+  readback: Option<platform::timestamps::Readback>,
+}
+
+impl Prepared {
+  /// Publish host and device observations only after a normal handoff.
+  pub(super) fn submit(
+    self,
+    context: &RenderContext,
+  ) -> Result<(), super::RenderError> {
+    let device = context.gpu().platform();
+    #[cfg(feature = "profiling-render")]
+    let phase = CheckedPhase::begin("render.submit", device);
+    device.submit(std::iter::once(self.buffer));
+    #[cfg(feature = "profiling-render")]
+    {
+      phase.finish()?;
+      if let Some(mut batch) = self.batch {
+        batch.submitted = true;
+      }
+    }
     #[cfg(feature = "profiling-runtime")]
     crate::profiling::RuntimeFrame::submitted();
     #[cfg(feature = "profiling-gpu")]
     if let Some(submission) = self.submission {
-      submission.submit(readback);
+      submission.submit(self.readback);
     }
+    return Ok(());
   }
 }
 
@@ -207,6 +269,8 @@ impl std::fmt::Debug for CommandEncoder {
 pub struct RenderPassEncoder<'pass> {
   /// Platform render pass for issuing GPU commands.
   pass: platform::render_pass::RenderPass<'pass>,
+  #[cfg(feature = "profiling-render")]
+  counts: Option<&'pass mut Counts>,
   /// Whether the pass uses color attachments.
   uses_color: bool,
   /// Whether the pass has a depth attachment.
@@ -302,6 +366,8 @@ impl<'pass> RenderPassEncoder<'pass> {
 
     return RenderPassEncoder {
       pass: platform_pass,
+      #[cfg(feature = "profiling-render")]
+      counts: None,
       uses_color: pass.uses_color(),
       has_depth_attachment,
       has_stencil,
@@ -612,6 +678,10 @@ impl<'pass> RenderPassEncoder<'pass> {
     vertices: Range<u32>,
     instances: Range<u32>,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render")]
+    if let Some(counts) = &mut self.counts {
+      counts.attempt();
+    }
     #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
     {
       if self.current_pipeline.is_none() {
@@ -642,10 +712,18 @@ impl<'pass> RenderPassEncoder<'pass> {
           instances.start,
           instances.end
         );
+        #[cfg(feature = "profiling-render")]
+        if let Some(counts) = &mut self.counts {
+          counts.accepted(&vertices, &instances);
+        }
         return Ok(());
       }
     }
 
+    #[cfg(feature = "profiling-render")]
+    if let Some(counts) = &mut self.counts {
+      counts.accepted(&vertices, &instances);
+    }
     self.pass.draw(vertices, instances);
     return Ok(());
   }
@@ -657,6 +735,10 @@ impl<'pass> RenderPassEncoder<'pass> {
     base_vertex: i32,
     instances: Range<u32>,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render")]
+    if let Some(counts) = &mut self.counts {
+      counts.attempt();
+    }
     #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
     {
       if self.current_pipeline.is_none() {
@@ -711,10 +793,18 @@ impl<'pass> RenderPassEncoder<'pass> {
           instances.start,
           instances.end
         );
+        #[cfg(feature = "profiling-render")]
+        if let Some(counts) = &mut self.counts {
+          counts.accepted(&indices, &instances);
+        }
         return Ok(());
       }
     }
 
+    #[cfg(feature = "profiling-render")]
+    if let Some(counts) = &mut self.counts {
+      counts.accepted(&indices, &instances);
+    }
     self.pass.draw_indexed(indices, base_vertex, instances);
     return Ok(());
   }

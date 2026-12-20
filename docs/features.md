@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T01:42:41Z"
-version: "0.1.33"
+last_updated: "2026-12-20T03:15:28Z"
+version: "0.1.34"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "580b4be8e340df1e7bd075118c403ca854a6cca9"
+repo_commit: "c41a169d6c5c71b7b48aa95f30533b68c0789b69"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -157,8 +157,9 @@ Usage examples
 
 Enable `profiling-core` to start a manual recording and use timed scopes,
 counters, and markers. The `profiling` bundle includes `profiling-core`,
-`profiling-runtime`, and `profiling-gpu`. The `profiling-all` bundle
-includes `profiling`, `profiling-runtime-detail`, and `profiling-allocator`.
+`profiling-runtime`, `profiling-render`, and `profiling-gpu`. The
+`profiling-all` bundle includes `profiling`, `profiling-runtime-detail`,
+`profiling-render-errors`, and `profiling-allocator`.
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -194,7 +195,8 @@ if profiler.mode() == CaptureMode::Manual {
 
 `with_streams` selects a nonempty set of compiled sources. The default
 includes application probes, runtime timings with `profiling-runtime`,
-and pass results with `profiling-gpu`. Omitted application probes skip
+CPU rendering with `profiling-render`, and pass results with
+`profiling-gpu`. Omitted application probes skip
 argument evaluation. Omitting the GPU stream skips its query request
 and readback queue. Use `with_limits(RecordingLimits { ... })` to change
 the defaults of 16 threads, 1,024 queued events per thread, and 65,536
@@ -331,6 +333,46 @@ cargo run -p lambda-demos-minimal --bin minimal \
   --capture --frames 6 --two-components --runtime-detail
 ```
 
+Enable `profiling-render` to measure acquisition, encoding, queue
+submission, and presentation on the CPU. Compare `render.attempts` with
+`render.skipped`, `render.rejected`, and `render.encoded_draws`.
+Only nonempty draws in lists handed to the queue without a known error
+contribute to `render.draws` and `render.instances`. These counts cannot
+establish GPU completion.
+
+Add `profiling-render-errors` and call
+`ProfilerBuilder::with_render_error_tracking(true)` to check encoding and
+submission for backend errors. Checks are off by default. Look for
+`render.backend_checks` alongside `render.backend_errors`. An unresolved
+check produces a gap. A reported error excludes that list from handoff
+counts and identifies the phase and error category.
+
+In automatic mode the instancing demo pauses for 80 ms on update four
+and exits after eight updates. Find `instanced.demo_hitch` in the capture
+and check for one indexed draw with 100 instances. Add
+`lambda-rs/profiling-render-errors` to the features and append
+`-- --render-errors` to repeat with diagnostics.
+
+```sh
+LAMBDA_PROFILE=automatic cargo run -p lambda-demos-render --bin \
+  instanced_quads --features \
+  lambda-rs/profiling-render,lambda-rs/profiling-runtime
+```
+
+Use the `instanced` and `offscreen` benchmark scenes for timing comparisons
+without the artificial hitch. Run `--mode off` in a default build, then
+`--mode inactive`, `--mode rolling`, and `--mode automatic` with
+`profiling-render` and `profiling-runtime`. Use `--mode errors` with
+`profiling-render-errors` for a separate rolling run with diagnostics.
+
+Keep the benchmark window visible. Each run uses
+`RenderContext::try_render` to verify 256 warmup presentations and every
+subsequent update, even in a compiled-out control. An occluded surface,
+skipped presentation, or rendering error invalidates the run. Repeat the
+matched runs together. The extra update closes the last measured interval.
+A presentation means the renderer called `present`. It cannot confirm
+that the display showed the frame.
+
 Enable `profiling-gpu` and attach a profiler before device creation to
 measure render passes independently of CPU phase timing. The two-pass
 demo records 60 updates with this feature and prints the session path.
@@ -411,6 +453,7 @@ for the complete feature relationships.
 | `profiling-runtime`           | Frame intervals, waits, component phases.                                                           | Clock reads and events per phase.                          |
 | `profiling-runtime-detail`    | Individual dispatches and operations.                                                               | Additional timings per operation.                          |
 | `profiling-render`            | CPU rendering phases, draws, instances.                                                             | Phase timings and count updates.                           |
+| `profiling-render-errors`     | Check encoding and submission for backend errors via `profile-render-errors`.                       | Error scopes and checks per phase when requested.          |
 | `profiling-render-detail`     | Draw encoding, state, uploads.                                                                      | Events per command and upload.                             |
 | `profiling-gpu`               | Pass timings via `profile-gpu-timestamps`.                                                          | Query pairs, pooled storage, asynchronous readback.        |
 | `profiling-gpu-detail`        | Draw timings via `profile-gpu-draw-timestamps`.                                                     | Additional queries per measured draw.                      |
@@ -490,8 +533,11 @@ Physics
 
 The internal `profile-gpu-timestamps` feature enables `wgpu` and lets the
 engine request pass timestamps with `GpuBuilder::with_pass_timestamps(true)`.
-The `profile-probes` bundle enables `profile-gpu-timestamps` and
-`profile-stack-capture`. All three default to **off in debug and release**.
+The `profile-probes` bundle enables `profile-gpu-timestamps`,
+`profile-render-errors`, and `profile-stack-capture`. All four features
+default to **off in debug and release**. The `profile-render-errors`
+feature requires `wgpu`. Each requested check opens three error scopes
+and polls each result once without waiting for the device.
 The remaining platform probes join the bundle when implemented.
 
 The builder checks required rendering features first. If the adapter lacks
@@ -532,6 +578,7 @@ waits. Repeat on each newly supported system.
 
 | Feature                       | Purpose                                               | Expected runtime cost                     |
 | ----------------------------- | ----------------------------------------------------- | ----------------------------------------- |
+| `profile-render-errors`       | Check for backend errors during a render phase.       | Three error scopes per checked phase.     |
 | `profile-gpu-timestamps`      | Measure pass durations with optional queries.         | Pooled queries and asynchronous readback. |
 | `profile-gpu-draw-timestamps` | Extend `profile-gpu-timestamps` with in-pass queries. | Extra queries per draw.                   |
 | `profile-process-memory`      | Process memory measurement.                           | Platform calls at the sample interval.    |
@@ -565,6 +612,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.34 (2026-12-20) — Describe CPU rendering phases, draw counts, and
+  optional backend diagnostics.
 - 0.1.33 (2026-12-20) — Describe frame intervals, wait accounting, actual
   presentations, and opt-in dispatch timings.
 - 0.1.32 (2026-12-20) — Document automatic hitch capture, timing controls,

@@ -3,6 +3,8 @@
 
 #[cfg(feature = "profiling-gpu")]
 pub(crate) mod gpu;
+#[cfg(feature = "profiling-render")]
+pub(crate) mod render;
 
 #[cfg(feature = "profiling-runtime")]
 mod pacing;
@@ -15,7 +17,11 @@ use std::{
   thread,
 };
 
-#[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+#[cfg(any(
+  feature = "profiling-runtime",
+  feature = "profiling-render",
+  feature = "profiling-gpu"
+))]
 use lambda_platform::winit::EventLoopPolicy;
 use lambda_profiler::{
   recording::{
@@ -67,6 +73,8 @@ pub(super) fn build(
       .map_err(translate)?;
   }
   let application = builder.selected(ProfileStream::Application);
+  #[cfg(feature = "profiling-render")]
+  let render = builder.selected(ProfileStream::Render);
   #[cfg(feature = "profiling-runtime")]
   let runtime = builder.selected(ProfileStream::Runtime);
   #[cfg(feature = "profiling-gpu")]
@@ -128,7 +136,15 @@ pub(super) fn build(
   if runtime {
     runtime::register(&mut config, &names)?;
   }
+  #[cfg(feature = "profiling-render")]
+  if render {
+    render::register(&mut config, &names)?;
+  }
   return Ok(Profiler {
+    #[cfg(feature = "profiling-render")]
+    render,
+    #[cfg(feature = "profiling-render-errors")]
+    render_errors: builder.render_errors,
     #[cfg(feature = "profiling-runtime-detail")]
     runtime_detail: builder.detail.contains(&ProfileStream::Runtime),
     config: config.into(),
@@ -184,7 +200,11 @@ struct State {
   pacing: pacing::Pacing,
   #[cfg(feature = "profiling-runtime")]
   activity: runtime::Activity,
-  #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+  #[cfg(any(
+    feature = "profiling-runtime",
+    feature = "profiling-render",
+    feature = "profiling-gpu"
+  ))]
   next_frame: u64,
   #[cfg(feature = "profiling-gpu")]
   sender: Option<gpu::Sender>,
@@ -219,7 +239,11 @@ pub(super) fn attach(
     pacing: pacing::Pacing::default(),
     #[cfg(feature = "profiling-runtime")]
     activity: runtime::Activity::default(),
-    #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+    #[cfg(any(
+      feature = "profiling-runtime",
+      feature = "profiling-render",
+      feature = "profiling-gpu"
+    ))]
     next_frame: 1,
     #[cfg(feature = "profiling-gpu")]
     sender,
@@ -430,12 +454,20 @@ pub(super) fn exit(token: Token) {
 
 /// One logical update across the component stack. This scope measures
 /// active work only. Pacing uses the time between successive starts.
-#[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+#[cfg(any(
+  feature = "profiling-runtime",
+  feature = "profiling-render",
+  feature = "profiling-gpu"
+))]
 pub(crate) struct RuntimeFrame {
   session: Option<SessionId>,
 }
 
-#[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+#[cfg(any(
+  feature = "profiling-runtime",
+  feature = "profiling-render",
+  feature = "profiling-gpu"
+))]
 impl RuntimeFrame {
   /// Set the frame identity before entering any component. A separately
   /// configured runtime must never contribute to another handle's capture.
@@ -510,7 +542,11 @@ impl RuntimeFrame {
   }
 }
 
-#[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+#[cfg(any(
+  feature = "profiling-runtime",
+  feature = "profiling-render",
+  feature = "profiling-gpu"
+))]
 impl Drop for RuntimeFrame {
   fn drop(&mut self) {
     // Frame identity also links selected device or application events
@@ -619,6 +655,8 @@ mod tests {
   /// Check attachment identity, unwinding on early return and frame cleanup.
   #[test]
   fn only_attached_frames_label_application_work() {
+    #[cfg(feature = "profiling-render")]
+    let _reservation = render::TEST_SESSION.lock().unwrap();
     let root = std::env::temp_dir()
       .join(format!("lambda-frames-{}", std::process::id()));
     fs::create_dir(&root).unwrap();

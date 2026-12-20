@@ -296,6 +296,21 @@ fn launch_configuration() {
   }
 }
 
+/// Diagnostics are optional even when all recording features are compiled.
+#[test]
+fn backend_reports_require_render_and_their_own_feature() {
+  let builder = || ProfilerBuilder::new().with_render_error_tracking(true);
+  assert_eq!(
+    builder().build().is_ok(),
+    cfg!(feature = "profiling-render-errors")
+  );
+  assert!(builder()
+    .with_streams(&[ProfileStream::Application])
+    .build()
+    .is_err());
+  assert!(builder().with_render_error_tracking(false).build().is_ok());
+}
+
 /// Never pretend a compiled-out stream was enabled.
 #[test]
 fn streams_require_individual_features() {
@@ -307,6 +322,7 @@ fn streams_require_individual_features() {
     (ProfileStream::Application, true),
     (ProfileStream::Runtime, cfg!(feature = "profiling-runtime")),
     (ProfileStream::Gpu, cfg!(feature = "profiling-gpu")),
+    (ProfileStream::Render, cfg!(feature = "profiling-render")),
   ] {
     assert_eq!(
       ProfilerBuilder::new()

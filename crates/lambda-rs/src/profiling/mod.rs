@@ -38,7 +38,13 @@ mod probes;
 mod snapshot;
 #[cfg(feature = "profiling-gpu")]
 pub(crate) use active::gpu;
-#[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+#[cfg(feature = "profiling-render")]
+pub(crate) use active::render;
+#[cfg(any(
+  feature = "profiling-runtime",
+  feature = "profiling-render",
+  feature = "profiling-gpu"
+))]
 pub(crate) use active::RuntimeFrame;
 #[cfg(feature = "profiling-core")]
 pub use snapshot::{
@@ -137,6 +143,7 @@ pub struct ProfilerBuilder {
   mode: Option<Result<CaptureMode, String>>,
   streams: Option<Vec<ProfileStream>>,
   detail: Vec<ProfileStream>,
+  render_errors: bool,
   limits: RecordingLimits,
   history: Option<(std::time::Duration, usize)>,
   hitch_threshold: Option<std::time::Duration>,
@@ -240,6 +247,10 @@ pub struct Profiler {
   mode: CaptureMode,
   #[cfg(feature = "profiling-core")]
   application: bool,
+  #[cfg(feature = "profiling-render")]
+  render: bool,
+  #[cfg(feature = "profiling-render-errors")]
+  render_errors: bool,
   #[cfg(feature = "profiling-runtime")]
   runtime: bool,
   #[cfg(feature = "profiling-runtime-detail")]
@@ -313,6 +324,8 @@ impl Profiler {
       let source = None;
       let streams: Vec<_> = [
         (ProfileStream::Application, self.application),
+        #[cfg(feature = "profiling-render")]
+        (ProfileStream::Render, self.render),
         #[cfg(feature = "profiling-runtime")]
         (ProfileStream::Runtime, self.runtime),
         #[cfg(feature = "profiling-gpu")]

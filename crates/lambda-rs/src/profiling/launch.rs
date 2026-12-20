@@ -28,6 +28,8 @@ pub enum ProfileStream {
   Application,
   /// Runtime frame work and component callbacks.
   Runtime,
+  /// CPU rendering phases and command counts.
+  Render,
   /// Render pass durations and device capability reports.
   Gpu,
 }
@@ -171,6 +173,22 @@ impl ProfilerBuilder {
     return self;
   }
 
+  /// Collect backend error reports during encoding and submission.
+  ///
+  /// Requires `profiling-render-errors` and the render stream. Captured
+  /// errors reach the renderer instead of the default backend handler.
+  /// This option is off by default, including in full profiler builds.
+  ///
+  /// # Arguments
+  /// - `enabled` - Whether to check both phases for backend reports.
+  ///
+  /// # Returns
+  /// The updated builder. A clean check cannot prove device completion.
+  pub fn with_render_error_tracking(mut self, enabled: bool) -> Self {
+    self.render_errors = enabled;
+    return self;
+  }
+
   /// Set bounded recording storage before reserving any buffers.
   ///
   /// # Arguments
@@ -226,6 +244,14 @@ impl ProfilerBuilder {
         "LAMBDA_PROFILE mode {mode:?} is unavailable, choose off, manual, rolling or automatic"
       )));
     }
+    if self.render_errors
+      && (!cfg!(feature = "profiling-render-errors")
+        || !self.selected(ProfileStream::Render))
+    {
+      return Err(ProfilerError::Invalid(
+        "enable profiling-render-errors and select the render stream for backend reports".into()
+      ));
+    }
     for stream in &self.detail {
       if !self.selected(*stream) {
         return Err(ProfilerError::Invalid(format!(
@@ -258,6 +284,9 @@ impl ProfilerBuilder {
         let missing = match stream {
           ProfileStream::Runtime if !cfg!(feature = "profiling-runtime") => {
             "profiling-runtime"
+          }
+          ProfileStream::Render if !cfg!(feature = "profiling-render") => {
+            "profiling-render"
           }
           ProfileStream::Gpu if !cfg!(feature = "profiling-gpu") => {
             "profiling-gpu"

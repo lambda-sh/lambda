@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-20T01:34:52Z"
-version: "0.1.3"
+last_updated: "2026-12-20T03:04:44Z"
+version: "0.1.4"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "7fbdb92d3dbaeea26295a5ecce4b44bec3ef6469"
+repo_commit: "c41a169d6c5c71b7b48aa95f30533b68c0789b69"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -403,12 +403,36 @@ the runtime skips its render callback.
 #### CPU Rendering
 
 Measure surface acquisition, command encoding, submission, and presentation
-individually. This separates time waiting for a surface from time spent
-building commands. Count draws and instances when the
-[encoder](../../../crates/lambda-rs/src/render/encoder.rs) issues a draw
-after its checks. Skipped commands MUST NOT inflate counts. Preserve retries
-and distinguish attempted work from submitted work on failure. Detail adds
-draw encoding times, state changes, and uploads.
+individually. A slow acquire can otherwise look like expensive command
+encoding. Count surface acquisition attempts and retries separately. An
+offscreen-only list MUST NOT report a surface acquisition or presentation.
+
+**Standard CPU recording.** With `profiling-render`, count each draw that
+reaches the [encoder](../../../crates/lambda-rs/src/render/encoder.rs)
+as an attempt. Track validation rejections, empty ranges, and nonempty
+draws issued after the enabled checks separately. Count instances by
+range length. Publish submitted draws and instances only after a normal
+queue handoff with no known failure. A failed list retains its attempted
+and encoded counts. A retry MUST NOT duplicate submitted work. Backend
+acceptance remains unverified. Keep existing validation settings and error
+delivery unchanged in standard mode.
+
+**Optional backend diagnostics.** Enable `profiling-render-errors` and
+request `ProfilerBuilder::with_render_error_tracking(true)` with the
+render stream. Check encoding and submission separately for validation,
+internal, and out-of-memory errors. Record the phase and category and
+surface the diagnostic through the renderer. A reported error prevents
+crediting that batch as submitted. Count reports, never infer a number of
+rejected draws from a batch error. Distinguish disabled, incomplete, and
+checked phases. Never wait for device completion. Measure this extra cost
+separately from standard recording.
+
+For example, if a list attempts 100 draws and two have empty ranges,
+98 nonempty draws can reach the queue. A backend error for that batch
+does not identify which draw caused it. Neither a normal CPU return nor
+an empty error scope proves that the GPU completed those 98 draws.
+`profiling-render-detail` independently adds draw encoding times, state
+changes, and uploads.
 
 #### Physics
 
@@ -826,6 +850,7 @@ let `profiling-render-detail` enable both rendering levels and the recorder.
 profiling-core = ["dep:lambda-rs-profiler", "lambda-rs-profiler/record"]
 profiling-render = ["profiling-core"]
 profiling-render-detail = ["profiling-render"]
+profiling-render-errors = ["profiling-render", "lambda-rs-platform/profile-render-errors"]
 ```
 
 Each detail feature enables its corresponding standard feature.
@@ -842,7 +867,8 @@ Each detail feature enables its corresponding standard feature.
   `profiling-resources`, and `profiling-continuous`. Continuous writing still
   requires an explicit runtime request.
 - `profiling-all` composes `profiling`, the five detail features, and
-  `profiling-allocator`, `profiling-allocations`, `profiling-allocation-scopes`,
+  `profiling-render-errors`, `profiling-allocator`, `profiling-allocations`,
+  `profiling-allocation-scopes`,
   `profiling-allocation-stacks`, and `profiling-heap-baseline`. Each of the
   latter four independently requires `profiling-allocator`.
 - Reuse existing `with-wgpu` and `lambda-rs-platform/wgpu` support for GPU
@@ -862,14 +888,15 @@ features, and `segments` requires `record`. The shared crate has no default
 features. Its reader, comparison logic, and exporter MUST work without
 recording support.
 
-The four `profile-` features belong to `lambda-rs-platform`. Its
-`profile-probes` umbrella composes all four. The draw probe requires
+The five `profile-` features belong to `lambda-rs-platform`. Its
+`profile-probes` umbrella composes all five. The draw probe requires
 `profile-gpu-timestamps`.
 
 | Public feature                | Internal mapping              |
 | ----------------------------- | ----------------------------- |
 | `profiling-core`              | `record`                      |
 | `profiling-continuous`        | `segments`                    |
+| `profiling-render-errors`     | `profile-render-errors`       |
 | `profiling-gpu`               | `profile-gpu-timestamps`      |
 | `profiling-gpu-detail`        | `profile-gpu-draw-timestamps` |
 | `profiling-resources`         | `profile-process-memory`      |
@@ -1047,6 +1074,10 @@ Run global allocator and environment cases in separate processes.
   Deliberate idle time never triggers a hitch.
 - **Two components, empty commands, and surface retry.** Separate update,
   submission, and presentation counts. No duplicate successful draw.
+- **Rejected draw, failed list, and backend error.** Keep attempted and
+  encoded counts, exclude failed submissions, and distinguish unavailable
+  checks from a clean diagnostic result. Compare standard and diagnostic
+  captures of the same valid scene with validation enabled and disabled.
 - **Delayed results, missing capabilities, pool exhaustion, and stop followed
   by restart.** Measurements remain with the original session or show an
   explicit gap.
@@ -1127,6 +1158,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-20 (v0.1.4) — Define CPU queue handoff counts and separate
+  opt-in backend error reports from GPU completion.
 - 2026-12-20 (v0.1.3) — Set the default hitch threshold to 50 ms and specify
   bounded, linked parts for overlapping captures.
 - 2026-12-19 (v0.1.2) — Default application counters to the latest sample

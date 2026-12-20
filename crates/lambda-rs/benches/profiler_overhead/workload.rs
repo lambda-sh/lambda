@@ -1,5 +1,8 @@
 //! Deterministic simulation and frame measurement shared with integration tests.
 
+#[path = "render.rs"]
+mod render;
+
 use std::{
   hint::black_box,
   mem::size_of_val,
@@ -67,7 +70,9 @@ fn advance(bodies: &mut [Body]) {
 }
 
 /// Validate the requested configuration before allocating sample storage.
-fn configuration(arguments: &[String]) -> Result<(usize, String), String> {
+fn configuration(
+  arguments: &[String],
+) -> Result<(usize, String, String), String> {
   let parsed = ArgumentParser::new("profiler_overhead")
     .with_argument(Argument::new("--scene").is_required(true))
     .with_argument(Argument::new("--mode").is_required(true))
@@ -79,23 +84,30 @@ fn configuration(arguments: &[String]) -> Result<(usize, String), String> {
     .with_argument(Argument::new("--bench").with_type(ArgumentType::Boolean))
     .parse(arguments)
     .map_err(|error| error.to_string())?;
-  if parsed.get_string("--scene").as_deref() != Some("simulation") {
-    return Err("expected --scene simulation".into());
-  }
+  let scene = parsed.get_string("--scene").unwrap_or_default();
   let mode = parsed.get_string("--mode").unwrap_or_default();
+  let rendering = match scene.as_str() {
+    "simulation" => false,
+    "instanced" | "offscreen" => true,
+    _ => {
+      return Err("expected --scene simulation, instanced or offscreen".into())
+    }
+  };
   match (mode.as_str(), cfg!(feature = "profiling-core")) {
-    ("off", false) | ("inactive" | "recording", true) => {}
-    (_, false) => {
-      return Err("use --mode off or build with profiling-core".into())
-    }
-    (_, true) => {
-      return Err(
-        "use --mode inactive or --mode recording with profiling-core".into(),
-      )
-    }
+    ("off", false) => {}
+    ("recording" | "inactive", true) if !rendering => {}
+    ("inactive" | "rolling" | "automatic" | "errors", true)
+      if rendering && cfg!(feature = "profiling-render") => {}
+    (_, false) => return Err("use --mode off or compile the profiler".into()),
+    (_, true) if rendering => return Err(
+      "enable profiling-render and choose inactive, rolling, automatic or errors".into(),
+    ),
+    _ => return Err("use --mode inactive or --mode recording with profiling-core".into()),
   }
   match parsed.get_i64("--frames") {
-    Some(count @ 1..=MAXIMUM_FRAMES) => return Ok((count as usize, mode)),
+    Some(count @ 1..=MAXIMUM_FRAMES) => {
+      return Ok((count as usize, mode, scene))
+    }
     _ => return Err(format!("expected --frames in 1..={MAXIMUM_FRAMES}")),
   }
 }
@@ -116,7 +128,11 @@ pub(super) fn measure(
   arguments: &[String],
   mut now: impl FnMut() -> Duration,
 ) -> Result<Value, String> {
-  let (frames, mode) = configuration(arguments)?;
+  let (frames, mode, scene) = configuration(arguments)?;
+  if scene != "simulation" {
+    return render::measure(&scene, &mode, frames)
+      .map_err(|error| error.to_string());
+  }
   // Allocate identical simulation and sample storage before any
   // mode-specific preparation can influence their placement.
   let mut bodies = initial_bodies();

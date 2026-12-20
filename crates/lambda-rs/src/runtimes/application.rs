@@ -327,7 +327,11 @@ impl ApplicationRuntime {
   /// Keep device setup and all early exits inside the recording lifetime.
   fn run_loop(self) -> Result<(), String> {
     let mut remaining_frames = self.frame_limit;
-    #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+    #[cfg(any(
+      feature = "profiling-runtime",
+      feature = "profiling-render",
+      feature = "profiling-gpu"
+    ))]
     let profiler = self.profiler;
     #[cfg(feature = "profiling-runtime")]
     let startup = crate::profiling::RuntimeFrame::startup(profiler.as_ref());
@@ -534,6 +538,7 @@ impl ApplicationRuntime {
             let duration = &current_frame.duration_since(last_frame);
             #[cfg(any(
               feature = "profiling-runtime",
+              feature = "profiling-render",
               feature = "profiling-gpu"
             ))]
             let frame = crate::profiling::RuntimeFrame::begin(
@@ -541,7 +546,7 @@ impl ApplicationRuntime {
               event_loop_policy,
             );
             #[cfg(all(
-              feature = "profiling-gpu",
+              any(feature = "profiling-gpu", feature = "profiling-render"),
               not(feature = "profiling-runtime")
             ))]
             let _frame = frame;

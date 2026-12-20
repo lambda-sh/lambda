@@ -4,6 +4,11 @@
 //! `--features profiling-runtime` before `--` and select `--mode inactive`
 //! or `--mode recording`. Standard output is one JSON
 //! document per run. Frame numbers start at one after warmup.
+//!
+//! For surface workloads use `--scene instanced` or `--scene offscreen`.
+//! Compare `off` against `inactive`, `rolling` and `automatic` with
+//! `profiling-render,profiling-runtime`. The `errors` mode additionally
+//! requires `profiling-render-errors` and measures its cost in isolation.
 
 #![allow(clippy::needless_return)]
 

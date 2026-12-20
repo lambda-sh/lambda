@@ -1,0 +1,390 @@
+//! CPU rendering observations. Keep counts on the encoder until its
+//! command list either reaches the queue or is abandoned.
+
+use std::ops::Range;
+
+use lambda_platform::wgpu::gpu::Gpu;
+#[cfg(feature = "profiling-render-errors")]
+use lambda_platform::wgpu::render_errors::{
+  RenderChecks,
+  Report,
+};
+
+use super::{
+  with_state,
+  Aggregation,
+  FrameId,
+  HashSet,
+  ManualConfig,
+  ManualSession,
+  MetricDefinition,
+  MetricId,
+  MetricKind,
+  Payload,
+  ProfilerError,
+  SessionId,
+  State,
+  Stream,
+};
+use crate::{
+  profiling::ScopeGuard,
+  render::RenderError,
+};
+
+/// The runtime and renderer tests share one process-wide recording slot.
+#[cfg(test)]
+pub(crate) static TEST_SESSION: std::sync::Mutex<()> =
+  std::sync::Mutex::new(());
+
+/// Register additive counters before the first frame. A missing backend
+/// sample must remain distinguishable from a completed, clean check.
+pub(super) fn register(
+  config: &mut ManualConfig,
+  names: &HashSet<String>,
+) -> Result<(), ProfilerError> {
+  for key in [
+    "render.acquire_attempts",
+    "render.acquire_retries",
+    "render.attempts",
+    "render.skipped",
+    "render.rejected",
+    "render.encoded_draws",
+    "render.encoded_instances",
+    "render.draws",
+    "render.instances",
+    "render.failed_lists",
+    #[cfg(feature = "profiling-render-errors")]
+    "render.backend_checks",
+    #[cfg(feature = "profiling-render-errors")]
+    "render.backend_errors",
+  ] {
+    if names.contains(key) || config.metrics.len() == 65_536 {
+      return Err(ProfilerError::Invalid(format!(
+        "reserve a free counter definition for {key}"
+      )));
+    }
+    config.metrics.push(MetricDefinition {
+      id: MetricId(config.metrics.len() as u32 + 1),
+      key: key.into(),
+      stream: Stream::Render,
+      kind: MetricKind::Counter,
+      unit: "count".into(),
+      aggregation: Aggregation::Sum,
+    });
+  }
+  return Ok(());
+}
+
+/// Only a selected stream may read the clock or open backend scopes.
+fn active<T>(observe: impl FnOnce(&mut State) -> T) -> Option<T> {
+  if !ManualSession::is_reserved() {
+    return None;
+  }
+  return with_state(|state| {
+    return state.owner.render.then(|| observe(state));
+  })
+  .flatten();
+}
+
+/// Open a CPU phase independently of device timestamp support.
+pub(crate) fn phase(name: &'static str) -> ScopeGuard {
+  return ScopeGuard::from_token(
+    active(|state| {
+      let component = state.stack.last().and_then(|scope| scope.component);
+      state.open(name, Stream::Render, component)
+    })
+    .flatten(),
+  );
+}
+
+/// Count actual calls, including a second attempt after surface recovery.
+pub(crate) fn acquisition(retry: bool) {
+  active(|state| {
+    let time = state.now();
+    state.emit(
+      Stream::Render,
+      "render.acquire_attempts",
+      time,
+      Payload::Counter(1.0),
+    );
+    if retry {
+      state.emit(
+        Stream::Render,
+        "render.acquire_retries",
+        time,
+        Payload::Counter(1.0),
+      );
+    }
+  });
+}
+
+/// Every attempted draw starts as rejected. The successful path classifies
+/// it as either an empty range or an encoded draw after all engine checks.
+#[derive(Default)]
+pub(crate) struct Counts {
+  attempts: u64,
+  skipped: u64,
+  encoded: u64,
+  instances: u64,
+}
+
+impl Counts {
+  pub(crate) fn attempt(&mut self) {
+    self.attempts += 1;
+  }
+
+  /// Account only for nonempty ranges even when release builds elide
+  /// the validation checks that normally skip empty draws.
+  pub(crate) fn accepted(
+    &mut self,
+    elements: &Range<u32>,
+    instances: &Range<u32>,
+  ) {
+    if elements.start > elements.end || instances.start > instances.end {
+      return;
+    }
+    if elements.is_empty() || instances.is_empty() {
+      self.skipped += 1;
+      return;
+    }
+    self.encoded += 1;
+    self.instances += u64::from(instances.end - instances.start);
+  }
+
+  /// Failed lists retain evidence of what was attempted and encoded.
+  fn totals(&self, submitted: bool) -> [(&'static str, u64); 8] {
+    return [
+      ("render.attempts", self.attempts),
+      ("render.skipped", self.skipped),
+      (
+        "render.rejected",
+        self.attempts - self.skipped - self.encoded,
+      ),
+      ("render.encoded_draws", self.encoded),
+      ("render.encoded_instances", self.instances),
+      ("render.draws", if submitted { self.encoded } else { 0 }),
+      (
+        "render.instances",
+        if submitted { self.instances } else { 0 },
+      ),
+      ("render.failed_lists", u64::from(!submitted)),
+    ];
+  }
+}
+
+/// Identifies work even when a pass returns early or submission unwinds.
+pub(crate) struct Batch {
+  session: SessionId,
+  frame: Option<FrameId>,
+  pub(crate) counts: Counts,
+  pub(crate) submitted: bool,
+}
+
+impl Batch {
+  /// Capture one session identity for both successful and abandoned lists.
+  pub(crate) fn begin() -> Option<Self> {
+    return active(|state| Self {
+      session: state.session,
+      frame: state.frame,
+      counts: Counts::default(),
+      submitted: false,
+    });
+  }
+}
+
+impl Drop for Batch {
+  fn drop(&mut self) {
+    with_state(|state| {
+      if state.session != self.session || state.frame != self.frame {
+        return;
+      }
+      let time = state.now();
+      for (name, value) in self.counts.totals(self.submitted) {
+        state.emit(Stream::Render, name, time, Payload::Counter(value as f64));
+      }
+      if self.submitted {
+        state.emit(Stream::Render, "render.cpu_handoff", time, Payload::Marker);
+      }
+    });
+  }
+}
+
+/// One optional diagnostic check for either encoding or submission.
+pub(crate) struct CheckedPhase {
+  timing: ScopeGuard,
+  #[cfg(feature = "profiling-render-errors")]
+  checks: Option<RenderChecks>,
+}
+
+impl CheckedPhase {
+  /// Start backend checks only when the application explicitly requests them.
+  pub(crate) fn begin(label: &'static str, gpu: &Gpu) -> Self {
+    let timing = phase(label);
+    #[cfg(not(feature = "profiling-render-errors"))]
+    let _ = gpu;
+    return Self {
+      timing,
+      #[cfg(feature = "profiling-render-errors")]
+      checks: active(|state| state.owner.render_errors)
+        .unwrap_or(false)
+        .then(|| RenderChecks::begin(gpu)),
+    };
+  }
+
+  /// Preserve the renderer's existing error path. A diagnostic belongs to
+  /// the phase that produced it, never to every draw in the command list.
+  pub(crate) fn finish(self) -> Result<(), RenderError> {
+    #[cfg(feature = "profiling-render-errors")]
+    if let Some(checks) = self.checks {
+      report(checks.finish())?;
+    }
+    drop(self.timing);
+    return Ok(());
+  }
+}
+
+/// Record category markers before closing the phase. Leave unresolved
+/// checks visible as lost coverage and propagate actual errors to the caller.
+#[cfg(feature = "profiling-render-errors")]
+fn report(reports: [Report; 3]) -> Result<(), RenderError> {
+  let mut first = None;
+  let mut failures = 0;
+  let mut complete = true;
+  for result in reports {
+    let (name, reason) = match result {
+      Report::Clear => continue,
+      Report::Incomplete => {
+        complete = false;
+        active(|state| {
+          let time = state.now();
+          state.emit(
+            Stream::Render,
+            "render.check_incomplete",
+            time,
+            Payload::Marker,
+          );
+          state.producer.report_loss(Stream::Render, time);
+        });
+        continue;
+      }
+      Report::Validation(reason) => ("render.validation_error", reason),
+      Report::Internal(reason) => ("render.internal_error", reason),
+      Report::OutOfMemory(reason) => ("render.out_of_memory", reason),
+    };
+    failures += 1;
+    first.get_or_insert(reason);
+    active(|state| {
+      state.emit(Stream::Render, name, state.now(), Payload::Marker)
+    });
+  }
+  active(|state| {
+    let time = state.now();
+    if complete {
+      state.emit(
+        Stream::Render,
+        "render.backend_checks",
+        time,
+        Payload::Counter(1.0),
+      );
+    }
+    if complete || failures > 0 {
+      state.emit(
+        Stream::Render,
+        "render.backend_errors",
+        time,
+        Payload::Counter(f64::from(failures)),
+      );
+    }
+  });
+  if let Some(reason) = first {
+    return Err(RenderError::Configuration(reason));
+  }
+  return Ok(());
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// Simulate a backend reporting an error after accepting a command buffer.
+  /// Do not infer a failing draw index or count it as a successful handoff.
+  #[cfg(feature = "profiling-render-errors")]
+  #[test]
+  fn backend_error_reaches_the_renderer_and_aborts_the_batch() {
+    use crate::profiling::{
+      ProfilerBuilder,
+      SnapshotWindow,
+    };
+    let _reservation = TEST_SESSION.lock().unwrap();
+    let root = std::env::temp_dir()
+      .join(format!("lambda-rejected-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let profiler = ProfilerBuilder::new()
+      .with_output_directory(&root)
+      .with_render_error_tracking(true)
+      .build()
+      .unwrap();
+    let recording = profiler.start().unwrap();
+    {
+      let mut batch = Batch::begin().unwrap();
+      batch.counts.attempt();
+      batch.counts.accepted(&(0..6), &(0..100));
+      let _submit = phase("render.submit");
+      let error = report([
+        Report::Clear,
+        Report::Clear,
+        Report::Validation("destroyed buffer".into()),
+      ])
+      .unwrap_err();
+      assert!(
+        matches!(error, RenderError::Configuration(reason) if reason == "destroyed buffer")
+      );
+    }
+    recording.stop().unwrap().wait().unwrap();
+    let snapshot = profiler.snapshot().unwrap();
+    let value = |key| {
+      snapshot
+        .counter(key, SnapshotWindow::Cumulative)
+        .unwrap()
+        .value
+    };
+    assert_eq!(value("render.backend_checks"), 1.0);
+    assert_eq!(value("render.backend_errors"), 1.0);
+    assert_eq!(value("render.encoded_instances"), 100.0);
+    assert_eq!(value("render.rejected"), 0.0);
+    assert_eq!(value("render.failed_lists"), 1.0);
+    assert_eq!(value("render.draws"), 0.0);
+    assert_eq!(value("render.instances"), 0.0);
+    std::fs::remove_dir_all(root).unwrap();
+  }
+
+  /// A pass error following a valid draw invalidates the entire handoff.
+  #[test]
+  fn successful_and_aborted_lists_keep_separate_counts() {
+    let mut counts = Counts::default();
+    counts.attempt();
+    counts.accepted(&(0..6), &(5..105));
+    counts.attempt();
+    counts.accepted(&(0..6), &(2..2));
+    counts.attempt();
+    counts.accepted(&(0..0), &(0..1));
+    counts.attempt();
+    let totals = |submitted| {
+      counts
+        .totals(submitted)
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    for submitted in [true, false] {
+      let result = totals(submitted);
+      assert_eq!(result["render.attempts"], 4);
+      assert_eq!(result["render.skipped"], 2);
+      assert_eq!(result["render.rejected"], 1);
+      assert_eq!(result["render.encoded_draws"], 1);
+      assert_eq!(result["render.encoded_instances"], 100);
+      assert_eq!(result["render.draws"], u64::from(submitted));
+      assert_eq!(result["render.instances"], if submitted { 100 } else { 0 });
+      assert_eq!(result["render.failed_lists"], u64::from(!submitted));
+    }
+  }
+}

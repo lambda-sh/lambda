@@ -438,11 +438,7 @@ impl RenderContext {
   /// - Errors are logged and do not panic (e.g., lost/outdated surface,
   ///   missing resources, invalid dynamic offsets). See `RenderError`.
   pub fn render(&mut self, commands: Vec<RenderCommand>) {
-    if commands.is_empty() {
-      return;
-    }
-
-    if let Err(err) = self.render_internal(commands) {
+    if let Err(err) = self.try_render(commands) {
       let key = format!("{:?}", err);
       if self.seen_error_messages.insert(key) {
         logging::error!("Render error: {:?}", err);
@@ -575,13 +571,25 @@ impl RenderContext {
       .view_ref();
   }
 
-  /// Encode and submit GPU work for a single frame.
-  fn render_internal(
+  /// Render one command list and report whether it reached presentation.
+  ///
+  /// # Arguments
+  /// - `commands` - Passes and draw commands for this submission.
+  ///
+  /// # Returns
+  /// True after calling present. Empty lists, zero-sized surfaces, and
+  /// offscreen-only work return false. Presentation does not guarantee
+  /// device completion or that the compositor displayed the frame.
+  ///
+  /// # Errors
+  /// Returns the first surface, encoding, or submission error observed by
+  /// the renderer. Use [`Self::render`] for automatic error logging.
+  pub fn try_render(
     &mut self,
     commands: Vec<RenderCommand>,
-  ) -> Result<(), RenderError> {
-    if self.size.0 == 0 || self.size.1 == 0 {
-      return Ok(());
+  ) -> Result<bool, RenderError> {
+    if commands.is_empty() || self.size.0 == 0 || self.size.1 == 0 {
+      return Ok(false);
     }
 
     // Determine whether this command list needs access to the presentation
@@ -598,42 +606,53 @@ impl RenderContext {
       )
     });
 
-    let mut frame = if requires_surface {
-      // Acquire exactly one surface frame up-front and reuse its `TextureView`
-      // for all surface-backed render passes in this command list. The acquired
-      // frame is presented after encoding completes.
-      //
-      // If acquisition fails due to surface loss/outdated config, attempt to
-      // reconfigure the surface to the current context size and retry once.
-      let acquired = {
+    let frame = if requires_surface {
+      #[cfg(feature = "profiling-render")]
+      let _acquire = crate::profiling::render::phase("render.acquire");
+      Some(acquire_frame(|retry| {
+        if retry {
+          self.reconfigure_surface(self.size)?;
+        }
         let surface = self.surface.as_mut().ok_or_else(|| {
           RenderError::Configuration(
             "No surface attached to RenderContext".to_string(),
           )
         })?;
-        surface.acquire_frame()
-      };
-
-      Some(match acquired {
-        Ok(frame) => frame,
-        Err(err) => match err {
-          targets::surface::SurfaceError::Lost
-          | targets::surface::SurfaceError::Outdated => {
-            self.reconfigure_surface(self.size)?;
-            let surface = self.surface.as_mut().ok_or_else(|| {
-              RenderError::Configuration(
-                "No surface attached to RenderContext".to_string(),
-              )
-            })?;
-            surface.acquire_frame().map_err(RenderError::Surface)?
-          }
-          _ => return Err(RenderError::Surface(err)),
-        },
-      })
+        #[cfg(feature = "profiling-render")]
+        crate::profiling::render::acquisition(retry);
+        return surface.acquire_frame().map_err(RenderError::Surface);
+      })?)
     } else {
       None
     };
 
+    #[cfg(feature = "profiling-render")]
+    let encoding = crate::profiling::render::CheckedPhase::begin(
+      "render.encode",
+      self.gpu().platform(),
+    );
+    let prepared = self.encode_list(commands, frame.as_ref());
+    #[cfg(feature = "profiling-render")]
+    encoding.finish()?;
+    prepared?.submit(self)?;
+    if let Some(frame) = frame {
+      #[cfg(feature = "profiling-render")]
+      let _present = crate::profiling::render::phase("render.present");
+      frame.present();
+      #[cfg(feature = "profiling-runtime")]
+      crate::profiling::RuntimeFrame::presented();
+      return Ok(true);
+    }
+    return Ok(false);
+  }
+
+  /// Build one command buffer. Keep validation failures inside the encoding
+  /// boundary so a discarded command list never contributes a submission.
+  fn encode_list(
+    &mut self,
+    commands: Vec<RenderCommand>,
+    frame: Option<&targets::surface::Frame>,
+  ) -> Result<encoder::Prepared, RenderError> {
     let mut encoder =
       CommandEncoder::new(self, "lambda-render-command-encoder");
 
@@ -645,7 +664,6 @@ impl RenderContext {
           viewport,
         } => {
           let view = frame
-            .as_ref()
             .ok_or_else(|| {
               RenderError::Configuration(
                 "Surface render pass requested but no surface is attached"
@@ -668,7 +686,6 @@ impl RenderContext {
         } => match destination {
           RenderDestination::Surface => {
             let view = frame
-              .as_ref()
               .ok_or_else(|| {
                 RenderError::Configuration(
                   "Surface render pass requested but no surface is attached"
@@ -703,13 +720,7 @@ impl RenderContext {
       }
     }
 
-    encoder.finish(self);
-    if let Some(frame) = frame.take() {
-      frame.present();
-      #[cfg(feature = "profiling-runtime")]
-      crate::profiling::RuntimeFrame::presented();
-    }
-    return Ok(());
+    return Ok(encoder.prepare());
   }
 
   fn encode_surface_render_pass<'view>(
@@ -1111,6 +1122,20 @@ impl RenderContext {
   }
 }
 
+/// Retry only surface loss or an outdated configuration. One list owns
+/// a single acquired frame even if it contains multiple surface passes.
+fn acquire_frame<Frame>(
+  mut attempt: impl FnMut(bool) -> Result<Frame, RenderError>,
+) -> Result<Frame, RenderError> {
+  return match attempt(false) {
+    Err(RenderError::Surface(
+      targets::surface::SurfaceError::Lost
+      | targets::surface::SurfaceError::Outdated,
+    )) => attempt(true),
+    result => result,
+  };
+}
+
 /// Errors reported while preparing or presenting a frame.
 #[derive(Debug)]
 ///
@@ -1164,6 +1189,39 @@ impl std::error::Error for RenderContextError {}
 mod tests {
   use super::*;
   use crate::render::render_pass;
+
+  /// Retry only a recoverable acquisition and never loop on a broken surface.
+  #[test]
+  fn acquisition_retries_once_for_recoverable_surface_errors() {
+    for error in [
+      targets::surface::SurfaceError::Lost,
+      targets::surface::SurfaceError::Outdated,
+    ] {
+      let mut error = Some(error);
+      let mut calls = Vec::new();
+      let result = acquire_frame(|retry| {
+        calls.push(retry);
+        if let Some(error) = error.take() {
+          return Err(RenderError::Surface(error));
+        }
+        return Ok(42);
+      });
+      assert_eq!(result.unwrap(), 42);
+      assert_eq!(calls, [false, true]);
+    }
+    let mut calls = 0;
+    assert!(acquire_frame::<()>(|_| {
+      calls += 1;
+      return Err(RenderError::Surface(targets::surface::SurfaceError::Lost));
+    })
+    .is_err());
+    assert_eq!(calls, 2);
+    assert!(acquire_frame::<()>(|retry| {
+      assert!(!retry);
+      return Err(RenderError::Configuration("no surface".into()));
+    })
+    .is_err());
+  }
 
   /// Ensures the internal attachment predicate returns false when neither depth
   /// nor stencil operations are configured.
@@ -1455,6 +1513,86 @@ mod tests {
     .expect_err("must require EndRenderPass");
 
     assert!(err.to_string().contains("EndRenderPass"));
+  }
+
+  /// Exercise real pass encoding with an empty list, a successful offscreen
+  /// list with an empty draw, and a list discarded after its first draw.
+  #[cfg(feature = "profiling-render")]
+  fn check_render_profile(
+    context: &mut RenderContext,
+    commands: &[RenderCommand],
+  ) {
+    use crate::profiling::{
+      ProfileStream,
+      ProfilerBuilder,
+      SnapshotWindow,
+    };
+    let _reservation = crate::profiling::render::TEST_SESSION.lock().unwrap();
+    let root = std::env::temp_dir()
+      .join(format!("lambda-render-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let profiler = ProfilerBuilder::new()
+      .with_output_directory(&root)
+      .with_streams(&[ProfileStream::Render])
+      .with_render_error_tracking(cfg!(feature = "profiling-render-errors"))
+      .build()
+      .unwrap();
+    let recording = profiler.start().unwrap();
+    context.render(Vec::new());
+    let mut valid = commands.to_vec();
+    valid.insert(
+      valid.len() - 1,
+      RenderCommand::Draw {
+        vertices: 0..3,
+        instances: 0..0,
+      },
+    );
+    context.try_render(valid).unwrap();
+
+    let mut failed = commands.to_vec();
+    failed.pop();
+    // In a build with encoder validation, reject an out-of-range draw.
+    // Otherwise use the missing pass terminator to discard the same list.
+    let validation =
+      cfg!(any(debug_assertions, feature = "render-validation-encoder"));
+    if validation {
+      failed.push(RenderCommand::DrawIndexed {
+        indices: 0..u32::MAX,
+        base_vertex: 0,
+        instances: 0..9,
+      });
+      failed.push(RenderCommand::EndRenderPass);
+    }
+    assert!(context.try_render(failed).is_err());
+    recording.stop().unwrap().wait().unwrap();
+    let view = profiler.snapshot().unwrap();
+    let window = SnapshotWindow::Cumulative;
+    let counter = |name| view.counter(name, window).map(|entry| entry.value);
+    assert_eq!(
+      counter("render.attempts"),
+      Some(if validation { 4.0 } else { 3.0 })
+    );
+    assert_eq!(
+      counter("render.rejected"),
+      Some(if validation { 1.0 } else { 0.0 })
+    );
+    assert_eq!(counter("render.skipped"), Some(1.0));
+    assert_eq!(counter("render.encoded_draws"), Some(2.0));
+    assert_eq!(counter("render.draws"), Some(1.0));
+    assert_eq!(counter("render.instances"), Some(1.0));
+    assert_eq!(counter("render.failed_lists"), Some(1.0));
+    assert_eq!(view.scope("render.encode", window).unwrap().count, 2);
+    assert_eq!(view.scope("render.submit", window).unwrap().count, 1);
+    assert!(view.scope("render.acquire", window).is_none());
+    assert!(view.scope("render.present", window).is_none());
+    if cfg!(feature = "profiling-render-errors") {
+      assert_eq!(counter("render.backend_checks"), Some(3.0));
+      assert_eq!(counter("render.backend_errors"), Some(0.0));
+    } else {
+      assert!(counter("render.backend_checks").is_none());
+    }
+    std::fs::remove_dir_all(root).unwrap();
+    println!("Verified offscreen counts with encoder validation {validation}");
   }
 
   /// End-to-end GPU test that renders into both "surface-style" and offscreen
@@ -1908,44 +2046,48 @@ mod tests {
 
     encoder.finish(&render_context);
 
-    // Cover headless `render_internal` (offscreen-only) as well.
-    render_context
-      .render_internal(vec![
-        RenderCommand::SetPipeline {
-          pipeline: pipeline_id,
-        },
-        RenderCommand::BeginRenderPassTo {
-          render_pass: pass_id,
-          viewport: viewport.clone(),
-          destination: command::RenderDestination::Offscreen(offscreen_id),
-        },
-        RenderCommand::SetPipeline {
-          pipeline: pipeline_id,
-        },
-        RenderCommand::SetBindGroup {
-          set: 0,
-          group: group_id,
-          dynamic_offsets: vec![0],
-        },
-        RenderCommand::BindVertexBuffer {
-          pipeline: pipeline_id,
-          buffer: 0,
-        },
-        RenderCommand::BindIndexBuffer {
-          buffer: index_id,
-          format: IndexFormat::Uint16,
-        },
-        RenderCommand::DrawIndexed {
-          indices: 0..3,
-          base_vertex: 0,
-          instances: 0..1,
-        },
-        RenderCommand::EndRenderPass,
-      ])
-      .expect("headless render_internal should support offscreen passes");
+    // Cover headless `try_render` (offscreen-only) as well.
+    let commands = vec![
+      RenderCommand::SetPipeline {
+        pipeline: pipeline_id,
+      },
+      RenderCommand::BeginRenderPassTo {
+        render_pass: pass_id,
+        viewport: viewport.clone(),
+        destination: command::RenderDestination::Offscreen(offscreen_id),
+      },
+      RenderCommand::SetPipeline {
+        pipeline: pipeline_id,
+      },
+      RenderCommand::SetBindGroup {
+        set: 0,
+        group: group_id,
+        dynamic_offsets: vec![0],
+      },
+      RenderCommand::BindVertexBuffer {
+        pipeline: pipeline_id,
+        buffer: 0,
+      },
+      RenderCommand::BindIndexBuffer {
+        buffer: index_id,
+        format: IndexFormat::Uint16,
+      },
+      RenderCommand::DrawIndexed {
+        indices: 0..3,
+        base_vertex: 0,
+        instances: 0..1,
+      },
+      RenderCommand::EndRenderPass,
+    ];
+    #[cfg(feature = "profiling-render")]
+    check_render_profile(&mut render_context, &commands);
+    assert!(!render_context.try_render(Vec::new()).unwrap());
+    assert!(!render_context
+      .try_render(commands)
+      .expect("headless rendering should support offscreen passes"));
 
     let err = render_context
-      .render_internal(vec![RenderCommand::BeginRenderPassTo {
+      .try_render(vec![RenderCommand::BeginRenderPassTo {
         render_pass: pass_id,
         viewport: viewport.clone(),
         destination: command::RenderDestination::Surface,

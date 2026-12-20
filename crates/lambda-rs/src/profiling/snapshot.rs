@@ -320,6 +320,7 @@ pub(super) fn source(stream: ProfileStream) -> Stream {
   return match stream {
     ProfileStream::Application => Stream::Application,
     ProfileStream::Runtime => Stream::Runtime,
+    ProfileStream::Render => Stream::Render,
     ProfileStream::Gpu => Stream::Gpu,
   };
 }
