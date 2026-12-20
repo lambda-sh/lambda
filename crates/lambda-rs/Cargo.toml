@@ -20,6 +20,13 @@ harness = false
 name = "profiling_allocator"
 path = "tests/profiling/allocator.rs"
 
+# Keep the stack walker and its allocator in a fresh, single-test process.
+[[test]]
+name = "profiling_stack_capture"
+path = "tests/profiling/stack_capture.rs"
+required-features = ["profiling-allocator"]
+harness = false
+
 [dependencies]
 lambda-rs-platform = { path = "../lambda-rs-platform", version = "2023.1.30"}
 lambda-rs-logging = { path = "../lambda-rs-logging", version = "2023.1.30" }

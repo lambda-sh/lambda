@@ -60,7 +60,8 @@ wgpu-with-gl = ["wgpu", "wgpu/webgl"]
 # -------------------------------- PROFILING ----------------------------------
 
 profile-gpu-timestamps = ["wgpu"]
-profile-probes = ["profile-gpu-timestamps"]
+profile-stack-capture = []
+profile-probes = ["profile-gpu-timestamps", "profile-stack-capture"]
 
 # ---------------------------------- AUDIO ------------------------------------
 

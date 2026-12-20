@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-19T23:02:33Z"
-version: "0.1.27"
+last_updated: "2026-12-20T00:57:31Z"
+version: "0.1.28"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "211214e3ddd14bacb7a57c95838a7e19964434dc"
+repo_commit: "ad7ce47649bea10898b10e2caa9cea6862d8b4c6"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -346,9 +346,9 @@ Physics
 
 The internal `profile-gpu-timestamps` feature enables `wgpu` and lets the
 engine request pass timestamps with `GpuBuilder::with_pass_timestamps(true)`.
-The `profile-probes` bundle currently includes only this feature. Both
-default to **off in debug and release**. The remaining platform probes
-join the bundle when implemented.
+The `profile-probes` bundle enables `profile-gpu-timestamps` and
+`profile-stack-capture`. All three default to **off in debug and release**.
+The remaining platform probes join the bundle when implemented.
 
 The builder checks required rendering features first. If the adapter lacks
 timestamp support, rendering continues and `Gpu::pass_timestamps()` returns
@@ -362,6 +362,29 @@ can read an earlier frame's end timestamp. The worker waits for a queue
 completion callback before it submits a separate resolve and copy on Metal.
 It polls without blocking and maps the results asynchronously. If all
 slots are busy, rendering proceeds and the profiler reports the gap.
+
+On Apple silicon running macOS, `profile-stack-capture` lets a caller
+record up to 32 return addresses in a prepared slot. An extra address
+detects truncation. A worker resolves symbols later, outside the allocator.
+A missing frame chain reports `Unavailable`. Other targets report
+`Unsupported` until their walkers pass the allocator checks. Without the
+feature, capture reports `Disabled`. Compiling the walker alone does not
+install an allocator or initiate sampling.
+
+Run the isolated [allocator test](../crates/lambda-rs/tests/profiling/stack_capture.rs)
+with both features to check the known site, full slots, and thread exit.
+
+```sh
+cargo test -p lambda-rs --test profiling_stack_capture \
+  --features profiling-allocator,lambda-rs-platform/profile-stack-capture
+```
+
+On macOS, run the [debugger commands](../crates/lambda-rs/tests/profiling/stack_capture.lldb)
+with `lldb -b -s crates/lambda-rs/tests/profiling/stack_capture.lldb -- <binary>`.
+Use the test binary path Cargo printed. Confirm both observation boundaries
+stop once and both native breakpoint groups resolve with zero hits. The
+first group checks allocation functions and the second checks locks and
+waits. Repeat on each newly supported system.
 
 | Feature                       | Purpose                                               | Expected runtime cost                     |
 | ----------------------------- | ----------------------------------------------------- | ----------------------------------------- |
@@ -398,6 +421,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.28 (2026-12-20) — Document bounded stack collection, platform coverage,
+  and the isolated allocation and lock checks.
 - 0.1.27 (2026-12-19) — Document opt-in allocator installation, forwarding,
   and the cost of idle and active checks.
 - 0.1.26 (2026-12-19) — Document GPU pass recording, pooled readback,
