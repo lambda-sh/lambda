@@ -247,6 +247,7 @@ mod tests {
       gaps: Vec::new(),
       scopes: Vec::new(),
       counters: Vec::new(),
+      heap: None,
       process_memory: None,
       gpu: BTreeMap::new(),
     };

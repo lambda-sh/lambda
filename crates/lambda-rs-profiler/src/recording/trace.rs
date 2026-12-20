@@ -204,6 +204,12 @@ pub(super) fn write_trace(
     serde_json::to_writer(&mut *writer, &summary.gaps)?;
     writer.write_all(b",\"coverage\":")?;
     serde_json::to_writer(&mut *writer, &summary.coverage)?;
+    if let Some(report) = &summary.heap {
+      if window.is_none() {
+        writer.write_all(b",\"heap\":")?;
+        serde_json::to_writer(&mut *writer, report)?;
+      }
+    }
     if let Some(memory) = &summary.process_memory {
       // The latest reading may fall outside a saved window. Only the
       // sampling policy applies to every range in the session.
@@ -253,9 +259,15 @@ pub(super) fn coverage(
     {
       continue;
     }
-    let available = if stream == Stream::Resources
-      && summary.process_memory.is_some()
-    {
+    let available = if stream == Stream::Allocations {
+      match summary.heap {
+        Some(crate::HeapReport::MissingAllocator) => {
+          CoverageStatus::Unsupported
+        }
+        Some(crate::HeapReport::Overflow) => CoverageStatus::Lost,
+        _ => CoverageStatus::Complete,
+      }
+    } else if stream == Stream::Resources && summary.process_memory.is_some() {
       // This describes the collection policy. The latest query has its
       // own status, which must not overwrite earlier successful readings.
       CoverageStatus::Sampled

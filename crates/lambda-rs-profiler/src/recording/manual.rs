@@ -26,6 +26,7 @@ use std::{
 
 use super::{
   dictionary::Dictionary,
+  heap,
   process,
   rolling::{
     History,
@@ -344,8 +345,7 @@ impl ManualSession {
       source,
       snapshots,
       rolling,
-      None,
-      None,
+      heap::BackgroundSources::default(),
     );
   }
 
@@ -357,8 +357,7 @@ impl ManualSession {
   /// - `source` - Optional asynchronous device results.
   /// - `snapshots` - Reader mailbox and selected streams.
   /// - `rolling` - Optional retention bounds.
-  /// - `samples` - Additional measurements drained by this session's worker.
-  /// - `process` - Optional process query isolated from the recorder.
+  /// - `background` - Optional callback, process and heap sources.
   ///
   /// # Returns
   /// A session that finalizes both ordinary and background measurements.
@@ -371,8 +370,7 @@ impl ManualSession {
     source: Option<Box<dyn GpuSource>>,
     snapshots: Option<(&Snapshots, &[Stream])>,
     rolling: Option<HistoryLimits>,
-    samples: Option<Box<dyn SampleSource>>,
-    process: Option<process::ProcessSampler>,
+    background: heap::BackgroundSources,
   ) -> Result<Self, SessionError> {
     ACTIVE
       .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -392,6 +390,7 @@ impl ManualSession {
       gaps: Vec::new(),
       scopes: Vec::new(),
       counters: Vec::new(),
+      heap: None,
       process_memory: None,
       gpu: BTreeMap::new(),
     };
@@ -407,13 +406,22 @@ impl ManualSession {
     })?;
     let result = Arc::new(OnceLock::new());
     let stopped = Arc::new(OnceLock::new());
+    let heap::BackgroundSources {
+      callbacks: samples,
+      process,
+      heap,
+    } = background;
     let mut tracks = BTreeMap::new();
+    let prepare_heap = heap.is_some();
+    if prepare_heap {
+      tracks.insert(heap::TRACK, "Heap activity".to_owned());
+    }
     if let Some(input) = &samples {
       tracks.insert(ThreadId(0), input.name().to_owned());
     }
     let clock = SessionClock::new(read_nanoseconds);
     let process = if let Some(sampler) = process {
-      let (memory, worker) = sampler.start(clock)?;
+      let (memory, worker) = sampler.start(clock, prepare_heap)?;
       summary.process_memory = Some(memory);
       if worker.is_some() {
         tracks.insert(process::TRACK, "Process memory".to_owned());
@@ -424,7 +432,9 @@ impl ManualSession {
     };
     let names = Arc::new(Mutex::new(tracks));
     let (history, saver) = rolling
-      .map(|limits| History::prepare(limits, config.max_events, clock))
+      .map(|limits| {
+        History::prepare(limits, config.max_events, clock, prepare_heap)
+      })
       .transpose()?
       .unzip();
     let sink = Capture {
@@ -439,6 +449,7 @@ impl ManualSession {
       events,
       samples,
       process,
+      heap,
       limit: config.max_events,
       source,
       passes: Vec::new(),
@@ -446,8 +457,9 @@ impl ManualSession {
       stopped: stopped.clone(),
       clock,
     };
-    let recorder = Recorder::with_sink(config.threads, config.capacity, sink)
-      .map_err(SessionError::Recorder)?;
+    let recorder =
+      Recorder::with_sink(config.threads, config.capacity, sink, prepare_heap)
+        .map_err(SessionError::Recorder)?;
     return Ok(Self {
       saver,
       recorder,
@@ -597,6 +609,7 @@ struct Capture {
   events: Vec<(ThreadId, Event)>,
   limit: usize,
   process: Option<process::Worker>,
+  heap: Option<Box<dyn heap::HeapSource>>,
   samples: Option<Box<dyn SampleSource>>,
   source: Option<Box<dyn GpuSource>>,
   passes: Vec<GpuPass>,
@@ -655,6 +668,33 @@ impl Capture {
     if !full {
       self.passes.push(pass);
     }
+  }
+
+  /// A live view can skip a concurrent update. Only the background worker
+  /// retries on shutdown after new allocator observations have been disabled.
+  fn sample_heap(&mut self) -> bool {
+    let Some(source) = &self.heap else {
+      return true;
+    };
+    let Some(report) = source.read() else {
+      return false;
+    };
+    let previous = self.summary.heap.replace(report);
+    if previous == Some(report) {
+      return true;
+    }
+    if let crate::HeapReport::Measured(totals) = report {
+      if totals != crate::HeapTotals::default() {
+        let time = self.stopped.get().map_or_else(
+          || self.clock.elapsed_ns(),
+          |stop| stop.elapsed.saturating_sub(1),
+        );
+        heap::publish(totals, previous, crate::Timestamp(time), |event| {
+          self.observe(event);
+        });
+      }
+    }
+    return true;
   }
 
   /// Accept a completed process query without waiting on the operating system.
@@ -806,6 +846,7 @@ impl Sink for Capture {
   }
 
   fn poll(&mut self) {
+    self.sample_heap();
     self.sample_process();
     self.drain_samples();
     let pending = self.collect(false);
@@ -848,6 +889,10 @@ impl Sink for Capture {
       std::thread::yield_now();
     }
     self.samples = None;
+    while !self.sample_heap() {
+      std::thread::yield_now();
+    }
+    self.heap = None;
     self.sample_process();
     self.process = None;
     while self.collect(false) {

@@ -39,6 +39,8 @@ pub enum ProfileStream {
   /// Process memory and logical buffers and textures with `profiling-resources`.
   /// Logical counts cover new resources on the recording thread only.
   Resources,
+  /// Requested heap activity observed through the application's allocator.
+  Allocations,
 }
 
 /// Fixed capacities reserved when a manual recording starts.
@@ -102,6 +104,20 @@ impl ProfilerBuilder {
   /// The updated builder.
   pub fn with_mode(mut self, mode: CaptureMode) -> Self {
     self.mode = Some(Ok(mode));
+    return self;
+  }
+
+  /// Enable or disable process-wide allocation totals for this recording.
+  ///
+  /// # Arguments
+  /// - `enabled` - Require `profiling-allocations` and request totals from
+  ///   the installed profiling allocator. Tracking is opt-in.
+  ///
+  /// # Returns
+  /// The updated builder. An explicit stream list must include
+  /// [`ProfileStream::Allocations`] when enabling this option.
+  pub fn with_allocation_totals(mut self, enabled: bool) -> Self {
+    self.allocation_totals = Some(enabled);
     return self;
   }
 
@@ -173,7 +189,8 @@ impl ProfilerBuilder {
   ///
   /// # Arguments
   /// - `streams` - A nonempty list of compiled measurement sources.
-  ///   By default all compiled streams participate.
+  ///   Heap probes require explicit selection here or through their
+  ///   individual options. Other compiled streams participate by default.
   ///
   /// # Returns
   /// The updated builder. A later call replaces the previous selection.
@@ -253,6 +270,24 @@ impl ProfilerBuilder {
     {
       return Err(ProfilerError::Invalid(
         "LAMBDA_PROFILE=automatic requires profiling-runtime and the runtime stream".into(),
+      ));
+    }
+    if self.allocation_totals == Some(true)
+      && (!cfg!(feature = "profiling-allocations")
+        || !self.selected(ProfileStream::Allocations))
+    {
+      return Err(ProfilerError::Invalid(
+        "enable profiling-allocations and include the allocations stream"
+          .into(),
+      ));
+    }
+    if self.allocation_totals == Some(false)
+      && self.streams.is_some()
+      && self.selected(ProfileStream::Allocations)
+    {
+      return Err(ProfilerError::Invalid(
+        "remove the explicitly disabled allocations stream from with_streams"
+          .into(),
       ));
     }
     if let Some(interval) = self.process_interval {
@@ -357,6 +392,11 @@ impl ProfilerBuilder {
       }
       for stream in selected {
         let missing = match stream {
+          ProfileStream::Allocations
+            if !cfg!(feature = "profiling-allocations") =>
+          {
+            "profiling-allocations"
+          }
           ProfileStream::Resources
             if !cfg!(feature = "profiling-resources") =>
           {

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use lambda_profiler::{
   recording::Snapshot,
   CoverageStatus,
+  HeapReport,
   MetricId,
   ProcessReading,
   Stream,
@@ -102,6 +103,32 @@ pub struct PassStatistics {
   pub missing: u64,
 }
 
+/// Heap requests observed during one session. A replacement contributes
+/// one allocation and one release. Net bytes may be negative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocationTotals {
+  /// Successful requests, including zeroed and replacement allocations.
+  pub allocations: u64,
+  /// Requests that returned zero-filled storage.
+  pub zeroed_allocations: u64,
+  /// Successful changes to a live allocation's size.
+  pub reallocations: u64,
+  /// Successful releases including replaced layouts.
+  pub frees: u64,
+  /// Requested bytes allocated during capture.
+  pub allocated_bytes: u64,
+  /// Bytes released during capture, regardless of allocation time.
+  pub freed_bytes: u64,
+  /// Signed difference between allocated and freed bytes.
+  pub net_bytes: i64,
+  /// Live requested bytes at start, unknown on demand.
+  pub starting_bytes: Option<u64>,
+  /// Live requested bytes at publication, unknown on demand.
+  pub ending_bytes: Option<u64>,
+  /// Operations bypassed during recursion or unavailable thread state.
+  pub skipped: u64,
+}
+
 /// The last process query as of a snapshot's session time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessMemoryStatus {
@@ -152,6 +179,38 @@ impl Profiler {
 }
 
 impl ProfileSnapshot {
+  /// Read cumulative heap activity as of this publication.
+  ///
+  /// # Returns
+  /// Exact observed counts or `None` if the session omitted allocation totals.
+  /// Inspect `skipped` and stream gaps before relying on complete coverage.
+  ///
+  /// # Errors
+  /// Reports a missing wrapper or a count outside the supported range.
+  pub fn allocation_totals(
+    &self,
+  ) -> Result<Option<AllocationTotals>, super::ProfilerError> {
+    return match self.0.summary.heap {
+      None => Ok(None),
+      Some(HeapReport::MissingAllocator) => Err(super::ProfilerError::Recording(
+        "install ProfilingAllocator around the application's global allocator".into())),
+      Some(HeapReport::Overflow) => Err(super::ProfilerError::Recording(
+        "heap counter overflow, record a shorter interval".into())),
+      Some(HeapReport::Measured(totals)) => Ok(Some(AllocationTotals {
+        allocations: totals.allocations,
+        zeroed_allocations: totals.zeroed_allocations,
+        reallocations: totals.reallocations,
+        frees: totals.frees,
+        allocated_bytes: totals.allocated_bytes,
+        freed_bytes: totals.freed_bytes,
+        net_bytes: totals.net_bytes,
+        starting_bytes: totals.starting_bytes,
+        ending_bytes: totals.ending_bytes,
+        skipped: totals.skipped,
+      })),
+    };
+  }
+
   /// Read process memory without issuing a system call.
   ///
   /// # Returns
@@ -413,5 +472,6 @@ pub(super) fn source(stream: ProfileStream) -> Stream {
     ProfileStream::Physics => Stream::Physics,
     ProfileStream::Audio => Stream::Audio,
     ProfileStream::Resources => Stream::Resources,
+    ProfileStream::Allocations => Stream::Allocations,
   };
 }

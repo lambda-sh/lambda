@@ -87,6 +87,11 @@ pub(super) fn build(
       .map_err(translate)?;
   }
   let application = builder.selected(ProfileStream::Application);
+  #[cfg(feature = "profiling-allocations")]
+  let allocation_totals = builder.allocation_totals.unwrap_or_else(|| {
+    return builder.streams.is_some()
+      && builder.selected(ProfileStream::Allocations);
+  });
   #[cfg(all(
     feature = "profiling-audio",
     any(
@@ -205,7 +210,27 @@ pub(super) fn build(
       aggregation: Aggregation::Last,
     });
   }
+  #[cfg(feature = "profiling-allocations")]
+  if allocation_totals {
+    for (key, unit) in lambda_profiler::recording::HEAP_METRICS {
+      if names.contains(key) || config.metrics.len() == 65_536 {
+        return Err(ProfilerError::Invalid(format!(
+          "reserve a free heap counter definition for {key}"
+        )));
+      }
+      config.metrics.push(MetricDefinition {
+        id: MetricId(config.metrics.len() as u32 + 1),
+        key: key.into(),
+        unit: unit.into(),
+        stream: Stream::Allocations,
+        kind: MetricKind::Counter,
+        aggregation: Aggregation::Last,
+      });
+    }
+  }
   return Ok(Profiler {
+    #[cfg(feature = "profiling-allocations")]
+    allocation_totals,
     #[cfg(feature = "profiling-resources")]
     process_interval,
     #[cfg(all(
@@ -365,6 +390,8 @@ pub(super) fn attach(
 /// Unfinished guards cannot provide valid durations. Account for them before
 /// the recorder closes admission, then retire the producer.
 pub(super) fn detach() {
+  #[cfg(feature = "profiling-allocations")]
+  super::allocator::totals::deactivate();
   if let Some(mut state) = CURRENT.take() {
     #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
     if state.owner.audio {

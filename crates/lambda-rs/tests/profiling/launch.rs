@@ -368,6 +368,107 @@ fn backend_reports_require_render_and_their_own_feature() {
   assert!(builder().with_render_error_tracking(false).build().is_ok());
 }
 
+/// Heap instrumentation always requires explicit selection.
+#[test]
+fn heap_selection_and_feature_must_agree() {
+  assert_eq!(
+    ProfilerBuilder::new()
+      .with_allocation_totals(true)
+      .build()
+      .is_ok(),
+    cfg!(feature = "profiling-allocations")
+  );
+  assert!(ProfilerBuilder::new()
+    .with_allocation_totals(true)
+    .with_streams(&[ProfileStream::Application])
+    .build()
+    .is_err());
+  assert!(ProfilerBuilder::new()
+    .with_allocation_totals(false)
+    .with_streams(&[ProfileStream::Allocations])
+    .build()
+    .is_err());
+  assert!(ProfilerBuilder::new()
+    .with_allocation_totals(false)
+    .build()
+    .is_ok());
+}
+
+/// An application without the wrapper still records its own measurements.
+#[cfg(feature = "profiling-allocations")]
+#[test]
+fn missing_allocator_preserves_application_work() {
+  const CHILD: &str = "LAMBDA_TEST_NO_ALLOCATOR";
+  if std::env::var_os(CHILD).is_none() {
+    let output = Command::new(std::env::current_exe().unwrap())
+      .args([
+        "--exact",
+        "profiling::launch::missing_allocator_preserves_application_work",
+        "--nocapture",
+      ])
+      .env(CHILD, "1")
+      .output()
+      .unwrap();
+    assert!(
+      output.status.success()
+        && String::from_utf8_lossy(&output.stdout)
+          .contains("verified missing allocator"),
+      "{output:?}"
+    );
+    return;
+  }
+  let directory = std::env::temp_dir()
+    .join(format!("lambda-no-allocator-{}", std::process::id()));
+  let profiler = ProfilerBuilder::new()
+    .with_output_directory(&directory)
+    .with_streams(&[ProfileStream::Application, ProfileStream::Allocations])
+    .build()
+    .unwrap();
+  let recording = profiler.start().unwrap();
+  profiling::counter!("test.frames", 12);
+  let path = recording.stop().unwrap().wait().unwrap();
+  let view = profiler.snapshot().unwrap();
+  assert!(view
+    .allocation_totals()
+    .unwrap_err()
+    .to_string()
+    .contains("ProfilingAllocator"));
+  assert_eq!(
+    view
+      .coverage(ProfileStream::Allocations)
+      .next()
+      .unwrap()
+      .status,
+    profiling::StreamStatus::Unsupported
+  );
+  assert_eq!(
+    view
+      .counter("test.frames", profiling::SnapshotWindow::Cumulative)
+      .unwrap()
+      .value,
+    12.0
+  );
+  let saved: serde_json::Value =
+    serde_json::from_reader(fs::File::open(path.join("summary.json")).unwrap())
+      .unwrap();
+  assert_eq!(saved["heap"]["status"], "missing_allocator");
+  assert!(saved["heap"].get("allocations").is_none());
+  let disabled = ProfilerBuilder::new()
+    .with_output_directory(&directory)
+    .with_streams(&[ProfileStream::Application])
+    .build()
+    .unwrap();
+  disabled.start().unwrap().stop().unwrap().wait().unwrap();
+  assert!(disabled
+    .snapshot()
+    .unwrap()
+    .allocation_totals()
+    .unwrap()
+    .is_none());
+  fs::remove_dir_all(directory).unwrap();
+  println!("verified missing allocator");
+}
+
 /// Never pretend a compiled-out stream was enabled.
 #[test]
 fn streams_require_individual_features() {
@@ -377,6 +478,10 @@ fn streams_require_individual_features() {
   ));
   for (stream, compiled) in [
     (ProfileStream::Application, true),
+    (
+      ProfileStream::Allocations,
+      cfg!(feature = "profiling-allocations"),
+    ),
     (
       ProfileStream::Resources,
       cfg!(feature = "profiling-resources"),

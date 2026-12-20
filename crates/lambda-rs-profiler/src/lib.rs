@@ -9,6 +9,7 @@
 
 #![allow(clippy::needless_return)]
 
+mod heap;
 mod model;
 mod process;
 #[cfg(feature = "record")]
@@ -16,6 +17,10 @@ pub mod recording;
 mod scopes;
 mod summary;
 
+pub use heap::{
+  HeapReport,
+  HeapTotals,
+};
 pub use model::*;
 pub use process::{
   ProcessMemory,

@@ -74,8 +74,10 @@ fn frames_and_shutdown_do_not_wait_for_process_samples() {
     None,
     Some((&snapshots, &[Stream::Resources, Stream::Runtime])),
     None,
-    None,
-    Some(sampler),
+    lambda_profiler::recording::BackgroundSources {
+      process: Some(sampler),
+      ..Default::default()
+    },
   )
   .unwrap();
   let mut producer = session.register("test frames").unwrap();

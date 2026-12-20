@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T20:46:34Z"
-version: "0.1.40"
+last_updated: "2026-12-20T21:14:42Z"
+version: "0.1.41"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "cc764b406faad0dfa191824033fbae1c3c773967"
+repo_commit: "530113f42ed1c735f563f4bb42e1b866932b1a40"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -162,7 +162,8 @@ counters, and markers. The `profiling` bundle includes `profiling-core`,
 includes `profiling`,
 `profiling-runtime-detail`,
 `profiling-render-detail`, `profiling-gpu-detail`, `profiling-render-errors`,
-`profiling-physics-detail`, `profiling-audio-detail`, and `profiling-allocator`.
+`profiling-physics-detail`, `profiling-audio-detail`, `profiling-allocator`,
+and `profiling-allocations`.
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -197,7 +198,7 @@ if profiler.mode() == CaptureMode::Manual {
 ```
 
 `with_streams` selects a nonempty set of compiled sources. The default
-includes application probes, runtime timings with `profiling-runtime`,
+excludes heap tracking and includes application probes, runtime timings with `profiling-runtime`,
 CPU rendering with `profiling-render`, pass results with `profiling-gpu`,
 physics measurements with `profiling-physics` and `physics-2d`, enabled
 audio paths with `profiling-audio`, and process sampling with
@@ -576,10 +577,41 @@ static ALLOCATOR: ProfilingAllocator<System> =
   ProfilingAllocator::new(System);
 ```
 
-The installed wrapper checks one shared flag while idle. During recording,
-it guards against recursive observation with fixed thread-local storage
+The installed wrapper checks activity while idle. During recording, it
+guards against recursive observation with fixed thread-local storage
 and forwards every request to the inner allocator. The wrapper alone
 does not collect allocation totals or stacks.
+
+Enable `profiling-allocations` to count successful heap requests across
+threads. Call `ProfilerBuilder::with_allocation_totals(true)` or include
+`ProfileStream::Allocations` in an explicit stream list. Both standard
+and zeroed requests count once. A successful resize releases the old size
+and allocates the new size. Failed requests leave the counts unchanged.
+
+Start recording outside time-sensitive callbacks. Heap capture waits for
+the profiler's worker threads to initialize before counting requests.
+Rolling and automatic heap captures reuse a prepared writer so saving a
+window does not start a new thread during measurement.
+
+Run the [level buffer example](../crates/lambda-rs/examples/profile_level.rs)
+to record a one-mebibyte allocation and release.
+
+```sh
+cargo run -p lambda-rs --example profile_level --features profiling-allocations
+```
+
+Read `ProfileSnapshot::allocation_totals()` for cumulative requests, frees,
+and bytes. The `heap` field in `summary.json` preserves integer counts.
+On-demand tracking leaves the starting and ending balances unknown.
+Freeing storage allocated before recording can make the net change negative.
+A missing wrapper produces an actionable error and an unsupported stream.
+Other streams continue recording.
+
+The hook updates fixed atomic counters. The worker publishes cumulative
+`heap.*` trace counters when totals change. Their timestamps identify
+the observation of a batch. Check `skipped` and the stream gaps for
+incomplete observations. Four sessions can retain counters while their
+workers finish. Wait for an earlier completion if all four are busy.
 
 For the simulation benchmark, run `profiler_overhead` with `--mode off`
 in the default build. Build with `profiling-runtime` to compare
@@ -773,6 +805,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.41 (2026-12-20) — Document on-demand allocation totals, resize accounting,
+  and the level buffer example.
 - 0.1.40 (2026-12-20) — Explain logical resource gauges, shared storage,
   and partial coverage on late activation.
 - 0.1.39 (2026-12-20) — Document process memory sampling, platform measures,

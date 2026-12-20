@@ -62,6 +62,7 @@ pub(crate) use active::resources;
 pub(crate) use active::RuntimeFrame;
 #[cfg(feature = "profiling-core")]
 pub use snapshot::{
+  AllocationTotals,
   CounterStatistics,
   GpuDrawSupport,
   PassStatistics,
@@ -166,6 +167,7 @@ pub struct ProfilerBuilder {
   mode: Option<Result<CaptureMode, String>>,
   streams: Option<Vec<ProfileStream>>,
   detail: Vec<ProfileStream>,
+  allocation_totals: Option<bool>,
   render_errors: bool,
   limits: RecordingLimits,
   history: Option<(std::time::Duration, usize)>,
@@ -271,6 +273,8 @@ pub struct Profiler {
   mode: CaptureMode,
   #[cfg(feature = "profiling-core")]
   application: bool,
+  #[cfg(feature = "profiling-allocations")]
+  allocation_totals: bool,
   #[cfg(feature = "profiling-resources")]
   process_interval: Option<std::time::Duration>,
   #[cfg(feature = "profiling-render")]
@@ -343,6 +347,10 @@ impl Profiler {
 
   /// Start a recording and attach the calling thread.
   ///
+  /// With heap totals selected, setup waits for profiler threads to mark
+  /// themselves as internal before counting application allocations. Start
+  /// outside time-sensitive callbacks. Setup never waits for a sample.
+  ///
   /// # Returns
   /// A thread-bound owner of the active recording.
   ///
@@ -369,6 +377,8 @@ impl Profiler {
       let source = None;
       let streams: Vec<_> = [
         (ProfileStream::Application, self.application),
+        #[cfg(feature = "profiling-allocations")]
+        (ProfileStream::Allocations, self.allocation_totals),
         #[cfg(feature = "profiling-resources")]
         (ProfileStream::Resources, self.process_interval.is_some()),
         #[cfg(all(
@@ -415,14 +425,26 @@ impl Profiler {
       });
       #[cfg(not(feature = "profiling-resources"))]
       let process = None;
+      #[cfg(feature = "profiling-allocations")]
+      let (heap_ticket, heap) = if self.allocation_totals {
+        let (ticket, source) = allocator::totals::prepare()?;
+        (ticket, Some(source))
+      } else {
+        (0, None)
+      };
+      #[cfg(not(feature = "profiling-allocations"))]
+      let heap = None;
       let session = ManualSession::start_with_samples(
         (*self.config).clone(),
         clock,
         source,
         Some((&self.snapshots, &streams)),
         self.history,
-        samples,
-        process,
+        lambda_profiler::recording::BackgroundSources {
+          callbacks: samples,
+          process,
+          heap,
+        },
       )
       .map_err(translate)?;
       active::attach(
@@ -435,6 +457,10 @@ impl Profiler {
       if let Some(registration) = registration {
         registration.activate(session.clock());
       }
+      // Release setup storage before opening the heap measurement window.
+      drop(streams);
+      #[cfg(feature = "profiling-allocations")]
+      allocator::totals::activate(heap_ticket);
       return Ok(Recording {
         session: Some(session),
         local: PhantomData,

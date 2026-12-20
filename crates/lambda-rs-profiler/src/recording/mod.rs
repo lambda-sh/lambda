@@ -4,6 +4,7 @@
 mod buffer;
 mod dictionary;
 mod gpu;
+mod heap;
 mod manual;
 mod process;
 mod rolling;
@@ -42,6 +43,11 @@ pub use gpu::{
   GpuPass,
   GpuSource,
   PassResult,
+};
+pub use heap::{
+  BackgroundSources,
+  HeapSource,
+  HEAP_METRICS,
 };
 pub use manual::{
   Completion,
@@ -176,9 +182,38 @@ thread_local! {
 /// Identify work performed by the recorder itself.
 ///
 /// # Returns
-/// True on the consumer thread, where probes must skip instrumentation.
+/// True on internal workers, where probes must skip instrumentation.
 pub fn is_recorder_thread() -> bool {
-  return INTERNAL.get();
+  return INTERNAL.try_with(Cell::get).unwrap_or(true);
+}
+
+/// Rust can allocate thread-local destructor storage before entering the
+/// closure. When measuring the heap, finish this bootstrap and install the
+/// exclusion flag before the application opens its measurement window.
+/// A disconnected worker fails preparation instead of stranding the caller.
+/// Neither the allocator nor an active producer takes part in this handshake.
+fn spawn_worker<Value: Send + 'static>(
+  name: &str,
+  prepare_heap: bool,
+  run: impl FnOnce() -> Value + Send + 'static,
+) -> Result<JoinHandle<Value>, RecorderError> {
+  let (ready, started) = prepare_heap
+    .then(|| std::sync::mpsc::sync_channel(0))
+    .unzip();
+  let worker = thread::Builder::new()
+    .name(name.into())
+    .spawn(move || {
+      INTERNAL.set(true);
+      if let Some(ready) = ready {
+        let _ = ready.send(());
+      }
+      return run();
+    })
+    .map_err(RecorderError::Spawn)?;
+  if let Some(started) = started {
+    started.recv().map_err(|_| RecorderError::ConsumerFailed)?;
+  }
+  return Ok(worker);
 }
 
 // The registering thread exclusively claims a free slot. On exit it
@@ -401,7 +436,7 @@ impl Recorder {
     capacity: usize,
     sink: impl FnMut(Observation) + Send + 'static,
   ) -> Result<Self, RecorderError> {
-    return Self::with_sink(threads, capacity, sink);
+    return Self::with_sink(threads, capacity, sink, false);
   }
 
   /// Use a sink with optional finalization on the consumer thread.
@@ -409,6 +444,7 @@ impl Recorder {
     threads: usize,
     capacity: usize,
     sink: impl Sink,
+    prepare_heap: bool,
   ) -> Result<Self, RecorderError> {
     if threads == 0 || capacity == 0 || threads > u32::MAX as usize {
       return Err(RecorderError::Capacity);
@@ -433,13 +469,9 @@ impl Recorder {
     });
     let mut cursors = vec![0; threads];
     let consumer = shared.clone();
-    let worker = thread::Builder::new()
-      .name("lambda-profiler".into())
-      .spawn(move || {
-        INTERNAL.set(true);
-        consume(&consumer, &mut cursors, sink);
-      })
-      .map_err(RecorderError::Spawn)?;
+    let worker = spawn_worker("lambda-profiler", prepare_heap, move || {
+      consume(&consumer, &mut cursors, sink);
+    })?;
     return Ok(Self {
       shared,
       worker: Some(worker),
@@ -478,7 +510,8 @@ impl Recorder {
         Ordering::Relaxed,
         Ordering::Relaxed,
         |current| {
-          return current.checked_add(1);
+          // The top two identifiers belong to the process and heap tracks.
+          return current.checked_add(1).filter(|next| *next <= heap::TRACK.0);
         },
       ) else {
         slot.state.store(FREE, Ordering::Release);

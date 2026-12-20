@@ -1,0 +1,296 @@
+//! Session-specific counters shared by all threads using the wrapper.
+//! The allocator never owns a pointer into a recording or a worker queue.
+
+use std::sync::atomic::{
+  AtomicBool,
+  AtomicU64,
+  Ordering::{
+    Acquire,
+    Relaxed,
+    Release,
+    SeqCst,
+  },
+};
+
+use lambda_profiler::{
+  recording::{
+    is_recorder_thread,
+    HeapSource,
+  },
+  HeapReport,
+  HeapTotals,
+};
+
+use crate::profiling::ProfilerError;
+
+const BANK_COUNT: usize = 4;
+static BANKS: [Bank; BANK_COUNT] = [const { Bank::new() }; BANK_COUNT];
+static OBSERVED: AtomicBool = AtomicBool::new(false);
+static ACTIVE: AtomicU64 = AtomicU64::new(0);
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// One change per successful outer operation.
+#[derive(Clone, Copy)]
+pub(super) enum Change {
+  Allocate(usize),
+  Zeroed(usize),
+  Replace(usize, usize),
+  Free(usize),
+  Skipped,
+}
+
+/// Fixed storage outlives delayed requests and overlapping finalizers.
+struct Bank {
+  leased: AtomicBool,
+  writers: AtomicU64,
+  revision: AtomicU64,
+  overflow: AtomicBool,
+  allocations: AtomicU64,
+  zeroed: AtomicU64,
+  replacements: AtomicU64,
+  frees: AtomicU64,
+  allocated: AtomicU64,
+  freed: AtomicU64,
+  skipped: AtomicU64,
+}
+
+impl Bank {
+  const fn new() -> Self {
+    return Self {
+      leased: AtomicBool::new(false),
+      writers: AtomicU64::new(0),
+      revision: AtomicU64::new(0),
+      overflow: AtomicBool::new(false),
+      allocations: AtomicU64::new(0),
+      zeroed: AtomicU64::new(0),
+      replacements: AtomicU64::new(0),
+      frees: AtomicU64::new(0),
+      allocated: AtomicU64::new(0),
+      freed: AtomicU64::new(0),
+      skipped: AtomicU64::new(0),
+    };
+  }
+
+  /// Only the new lease can reset counts. A delayed caller may still touch
+  /// the writer count, but cannot pass the generation check.
+  fn reset(&self) {
+    for counter in [
+      &self.allocations,
+      &self.zeroed,
+      &self.replacements,
+      &self.frees,
+      &self.allocated,
+      &self.freed,
+      &self.skipped,
+    ] {
+      counter.store(0, Relaxed);
+    }
+    self.overflow.store(false, Relaxed);
+  }
+
+  /// Record overflow independently so a wrapped count is never published.
+  #[inline]
+  fn add(&self, counter: &AtomicU64, amount: u64) {
+    if counter.fetch_add(amount, Relaxed) > u64::MAX - amount {
+      self.overflow.store(true, Relaxed);
+    }
+  }
+
+  /// A successful replacement contributes both layouts as one transaction.
+  fn apply(&self, change: Change) {
+    match change {
+      Change::Allocate(size) | Change::Zeroed(size) => {
+        self.add(&self.allocations, 1);
+        self.add(&self.allocated, size as u64);
+        if matches!(change, Change::Zeroed(_)) {
+          self.add(&self.zeroed, 1);
+        }
+      }
+      Change::Replace(old, new) => {
+        self.add(&self.replacements, 1);
+        self.add(&self.frees, 1);
+        self.add(&self.freed, old as u64);
+        self.add(&self.allocations, 1);
+        self.add(&self.allocated, new as u64);
+      }
+      Change::Free(size) => {
+        self.add(&self.frees, 1);
+        self.add(&self.freed, size as u64);
+      }
+      Change::Skipped => self.add(&self.skipped, 1),
+    }
+  }
+
+  /// Reject partial transactions by checking both active and intervening
+  /// writers. A reader retries on a future poll without delaying a writer.
+  fn snapshot(&self) -> Option<HeapReport> {
+    let revision = self.revision.load(SeqCst);
+    if self.writers.load(SeqCst) != 0 {
+      return None;
+    }
+    let allocated_bytes = self.allocated.load(Relaxed);
+    let freed_bytes = self.freed.load(Relaxed);
+    let net = i128::from(allocated_bytes) - i128::from(freed_bytes);
+    let totals = HeapTotals {
+      allocations: self.allocations.load(Relaxed),
+      zeroed_allocations: self.zeroed.load(Relaxed),
+      reallocations: self.replacements.load(Relaxed),
+      frees: self.frees.load(Relaxed),
+      allocated_bytes,
+      freed_bytes,
+      skipped: self.skipped.load(Relaxed),
+      ..HeapTotals::default()
+    };
+    let overflow = self.overflow.load(Relaxed);
+    // Keep the count reads between the two admission checks on weakly
+    // ordered processors as well as on the development host.
+    std::sync::atomic::fence(SeqCst);
+    if self.writers.load(SeqCst) != 0 || revision != self.revision.load(SeqCst)
+    {
+      return None;
+    }
+    let Ok(net_bytes) = i64::try_from(net) else {
+      return Some(HeapReport::Overflow);
+    };
+    if overflow {
+      return Some(HeapReport::Overflow);
+    }
+    return Some(HeapReport::Measured(HeapTotals {
+      net_bytes,
+      ..totals
+    }));
+  }
+}
+
+/// Identify wrapper use even when the application never starts a recording.
+/// The first wrapped request publishes availability without allocating.
+#[inline]
+pub(super) fn begin() -> u64 {
+  if !OBSERVED.load(Relaxed) {
+    OBSERVED.store(true, Release);
+  }
+  let ticket = ACTIVE.load(Acquire);
+  if ticket == 0 || is_recorder_thread() {
+    return 0;
+  }
+  return ticket;
+}
+
+/// Check admission after forwarding. Never hold a writer slot while the
+/// application allocator executes or admit a late result into a restart.
+#[inline]
+pub(super) fn finish(ticket: u64, change: Change) {
+  let bank = &BANKS[ticket as usize % BANK_COUNT];
+  bank.writers.fetch_add(1, SeqCst);
+  if ACTIVE.load(SeqCst) == ticket && ticket != 0 {
+    bank.apply(change);
+    bank.revision.fetch_add(1, SeqCst);
+  }
+  bank.writers.fetch_sub(1, SeqCst);
+}
+
+/// Claim a bounded set of counters before starting the recorder.
+pub(in crate::profiling) fn prepare(
+) -> Result<(u64, Box<dyn HeapSource>), ProfilerError> {
+  if !OBSERVED.load(Acquire) {
+    return Ok((0, Box::new(Source(None))));
+  }
+  let generation = GENERATION
+    .fetch_update(Relaxed, Relaxed, |current| {
+      return (current < u64::MAX / BANK_COUNT as u64).then(|| current + 1);
+    })
+    .map_err(|_| {
+      ProfilerError::Recording("heap session identifiers exhausted".into())
+    })?;
+  for (index, bank) in BANKS.iter().enumerate() {
+    if bank
+      .leased
+      .compare_exchange(false, true, Acquire, Relaxed)
+      .is_ok()
+    {
+      bank.reset();
+      let ticket = generation * BANK_COUNT as u64 + index as u64;
+      return Ok((ticket, Box::new(Source(Some(bank)))));
+    }
+  }
+  return Err(ProfilerError::Recording(
+    "heap counters are still draining, wait for an earlier recording".into(),
+  ));
+}
+
+/// Open the measurement window after all recording setup allocations.
+pub(in crate::profiling) fn activate(ticket: u64) {
+  ACTIVE.store(ticket, SeqCst);
+}
+
+/// Close admission before the caller releases any recorder storage.
+pub(in crate::profiling) fn deactivate() {
+  ACTIVE.store(0, SeqCst);
+}
+
+/// The worker releases this lease after reading the final counts.
+struct Source(Option<&'static Bank>);
+
+impl HeapSource for Source {
+  fn read(&self) -> Option<HeapReport> {
+    return match self.0 {
+      None => Some(HeapReport::MissingAllocator),
+      Some(bank) => bank.snapshot(),
+    };
+  }
+}
+
+impl Drop for Source {
+  fn drop(&mut self) {
+    if let Some(bank) = self.0 {
+      bank.leased.store(false, Release);
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// A request returning after a restart must not affect the next session.
+  #[test]
+  fn stale_ticket_cannot_write_to_reused_bank() {
+    OBSERVED.store(true, Release);
+    let (first, previous) = prepare().unwrap();
+    activate(first);
+    let delayed = begin();
+    deactivate();
+    drop(previous);
+    let (second, current) = prepare().unwrap();
+    activate(second);
+    finish(delayed, Change::Allocate(128));
+    deactivate();
+    assert_eq!(
+      current.read(),
+      Some(HeapReport::Measured(HeapTotals::default()))
+    );
+  }
+
+  /// A concurrent write delays publication. An overflow invalidates the
+  /// balance until the next owner resets its counters.
+  #[test]
+  fn transaction_and_overflow_boundaries() {
+    let bank = Bank::new();
+    bank.apply(Change::Replace(128, 64));
+    let Some(HeapReport::Measured(totals)) = bank.snapshot() else {
+      panic!("expected complete counts");
+    };
+    assert_eq!(totals.net_bytes, -64);
+    bank.writers.store(1, SeqCst);
+    assert!(bank.snapshot().is_none());
+    bank.writers.store(0, SeqCst);
+    bank.allocated.store(u64::MAX, Relaxed);
+    bank.apply(Change::Allocate(1));
+    assert_eq!(bank.snapshot(), Some(HeapReport::Overflow));
+    bank.reset();
+    assert_eq!(
+      bank.snapshot(),
+      Some(HeapReport::Measured(HeapTotals::default()))
+    );
+  }
+}

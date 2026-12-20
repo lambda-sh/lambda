@@ -3,6 +3,7 @@
 //! immutable copy until publication completes.
 
 mod automatic;
+mod writer;
 
 use std::{
   collections::{
@@ -26,10 +27,6 @@ use std::{
     },
     Arc,
   },
-  thread::{
-    self,
-    JoinHandle,
-  },
   time::{
     Duration,
     Instant,
@@ -40,6 +37,10 @@ use automatic::Automatic;
 pub use automatic::{
   Hitch,
   HitchBasis,
+};
+use writer::{
+  Pending,
+  Writer,
 };
 
 use super::{
@@ -251,7 +252,8 @@ pub(super) struct History {
   busy: Arc<AtomicBool>,
   requests: Receiver<Request>,
   frozen: Option<Frozen>,
-  writer: Option<JoinHandle<()>>,
+  publisher: Writer,
+  writer: Option<Pending<()>>,
 }
 
 impl History {
@@ -260,6 +262,7 @@ impl History {
     config: HistoryLimits,
     events: usize,
     clock: SessionClock,
+    prepare_heap: bool,
   ) -> Result<(Self, SaveHandle), SessionError> {
     let limit = config.capacity(events)?;
     let mut entries = VecDeque::new();
@@ -273,9 +276,11 @@ impl History {
       busy: busy.clone(),
       queue,
     };
+    let publisher = Writer::prepare(prepare_heap)?;
     return Ok((
       Self {
-        automatic: Automatic::default(),
+        automatic: Automatic::new(publisher.clone()),
+        publisher,
         entries,
         limit,
         duration_ns: config.duration.as_nanos() as u64,
@@ -432,9 +437,9 @@ impl History {
       .join("captures")
       .join(self.number.to_string());
     let summary = summary.clone();
-    self.writer = thread::Builder::new()
-      .name("lambda-capture".into())
-      .spawn(move || {
+    self.writer = self
+      .publisher
+      .submit("lambda-capture", move || {
         let end = frozen.request.end;
         let result = write_window(
           &directory,
@@ -458,9 +463,7 @@ impl History {
   /// Complete an accepted save before final session publication.
   pub(super) fn finish(&mut self) -> Result<(), SessionError> {
     if let Some(writer) = self.writer.take() {
-      writer
-        .join()
-        .map_err(|_| SessionError::Recorder(RecorderError::ConsumerFailed))?;
+      writer.finish()?;
     }
     return self.automatic.finish();
   }
@@ -564,7 +567,7 @@ mod tests {
     assert!(HistoryLimits { bytes: 0, ..limits }.capacity(1).is_err());
     assert_eq!(limits.capacity(1).unwrap(), 1);
     let (history, handle) =
-      History::prepare(limits, 1, SessionClock::new(None)).unwrap();
+      History::prepare(limits, 1, SessionClock::new(None), false).unwrap();
     let save = handle.save_recent().unwrap();
     assert!(!save.is_finished());
     assert!(handle.save_recent().is_err());

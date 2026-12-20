@@ -62,6 +62,7 @@ impl ProcessSampler {
   pub(super) fn start(
     mut self,
     clock: SessionClock,
+    prepare_heap: bool,
   ) -> Result<(ProcessMemory, Option<Worker>), SessionError> {
     let interval_ns = u64::try_from(self.interval.as_nanos())
       .ok()
@@ -77,9 +78,8 @@ impl ProcessSampler {
     };
     let (request, requests) = sync_channel(1);
     let (reply, replies) = sync_channel(1);
-    let started = std::thread::Builder::new()
-      .name("lambda-process-memory".into())
-      .spawn(move || {
+    let started =
+      super::spawn_worker("lambda-process-memory", prepare_heap, move || {
         while requests.recv().is_ok() {
           let bytes = (self.read)();
           if reply.send((clock.elapsed_ns(), bytes)).is_err() {
@@ -179,7 +179,7 @@ mod tests {
       ProcessSampler::new(None, Duration::from_secs(1), || {
         panic!("unexpected system query")
       })
-      .start(SessionClock::new(None))
+      .start(SessionClock::new(None), false)
       .unwrap();
     assert!(worker.is_none());
     assert_eq!(memory.reading, ProcessReading::Unsupported);

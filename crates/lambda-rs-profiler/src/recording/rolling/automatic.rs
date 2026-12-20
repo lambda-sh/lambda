@@ -5,13 +5,13 @@ use super::{
   write_window,
   Entry,
   History,
-  JoinHandle,
   Outcome,
   Output,
-  RecorderError,
+  Pending,
   SessionError,
   VecDeque,
   Window,
+  Writer,
 };
 use crate::FrameId;
 
@@ -76,7 +76,8 @@ pub(super) struct Automatic {
   // Keep only the last completed tail. Monotonic trigger times and a
   // fixed history mean no older, disjoint group can overlap again.
   last: Option<(u64, u64, u64)>,
-  writer: Option<JoinHandle<Outcome>>,
+  publisher: Writer,
+  writer: Option<Pending<Outcome>>,
   error: Option<SessionError>,
 }
 
@@ -159,6 +160,14 @@ impl History {
 }
 
 impl Automatic {
+  /// Share any prestarted writer with explicit rolling saves.
+  pub(super) fn new(publisher: Writer) -> Self {
+    return Self {
+      publisher,
+      ..Self::default()
+    };
+  }
+
   /// Split full detail on the consumer. Equal timestamps can straddle
   /// parts, so each part owns distinct records within the logical range.
   pub(super) fn observe(
@@ -265,23 +274,18 @@ impl Automatic {
     } else {
       self.last = Some((part.capture, *number, part.end));
     }
-    match std::thread::Builder::new()
-      .name("lambda-hitch".into())
-      .spawn(move || write_window(&directory, summary, &names, items, window))
-    {
+    match self.publisher.submit("lambda-hitch", move || {
+      return write_window(&directory, summary, &names, items, window);
+    }) {
       Ok(worker) => self.writer = Some(worker),
-      Err(cause) => {
-        self.error = Some(SessionError::Recorder(RecorderError::Spawn(cause)))
-      }
+      Err(cause) => self.error = Some(SessionError::Recorder(cause)),
     }
   }
 
   /// Report a failed part while allowing publication of the session summary.
   pub(super) fn finish(&mut self) -> Result<(), SessionError> {
     if let Some(writer) = self.writer.take() {
-      writer
-        .join()
-        .map_err(|_| SessionError::Recorder(RecorderError::ConsumerFailed))??;
+      writer.finish()??;
     }
     if let Some(error) = self.error.take() {
       return Err(error);
