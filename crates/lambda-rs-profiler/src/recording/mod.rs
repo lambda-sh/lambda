@@ -95,7 +95,7 @@ pub enum Payload {
   },
 }
 
-/// A fixed-size observation referencing a metric identifier or static label.
+/// A fixed-size observation referencing a metric identifier or label.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Event<Metric = MetricId> {
   /// Coverage domain, also retained when a full ring rejects the event.
@@ -112,12 +112,14 @@ pub struct Event<Metric = MetricId> {
 
 /// The consumer receives events in producer order. Loss reports travel
 /// independently and carry their original timestamps.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Observation {
   /// Accepted measurement and its registered owner.
   Event(ThreadId, Event),
   /// Static label resolved by the consumer outside measured callbacks.
   Named(ThreadId, Event<&'static str>),
+  /// A named CPU pass sharing immutable label storage with its descriptor.
+  RenderPass(ThreadId, Event<Arc<str>>),
   /// A frame crossed the configured threshold on the runtime thread.
   Hitch(Hitch),
   /// Affected interval and count, even if no further event fits.
@@ -263,6 +265,24 @@ impl Producer {
       Some(Observation::Named(self.thread, event)),
       event.stream,
       event.time,
+    );
+  }
+
+  /// Transfer one completed render pass without copying the label bytes.
+  ///
+  /// # Arguments
+  /// - `event` - Timed pass with a shared, preallocated name.
+  ///
+  /// # Returns
+  /// True when accepted. Rejected passes contribute to stream loss.
+  #[must_use]
+  pub fn record_render_pass(&mut self, event: Event<Arc<str>>) -> bool {
+    let stream = event.stream;
+    let time = event.time;
+    return self.submit(
+      Some(Observation::RenderPass(self.thread, event)),
+      stream,
+      time,
     );
   }
 

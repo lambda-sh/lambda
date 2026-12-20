@@ -1515,6 +1515,149 @@ mod tests {
     assert!(err.to_string().contains("EndRenderPass"));
   }
 
+  /// Replay the same offscreen list twice. Only the detail capture should
+  /// carry individual operations, all nested in the original named pass.
+  #[cfg(feature = "profiling-render-detail")]
+  fn check_render_detail(
+    context: &mut RenderContext,
+    commands: &[RenderCommand],
+    pipeline: ResourceId,
+    viewport: viewport::Viewport,
+  ) {
+    use lambda_platform::winit::EventLoopPolicy;
+    use texture::{
+      TextureBuilder,
+      TextureFormat,
+    };
+
+    use crate::profiling::{
+      ProfileStream,
+      ProfilerBuilder,
+      RuntimeFrame,
+      SnapshotWindow,
+    };
+
+    let _reservation = crate::profiling::render::TEST_SESSION.lock().unwrap();
+    let root = std::env::temp_dir()
+      .join(format!("lambda-render-detail-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    // Skip the out-of-pass command used by the validation test.
+    let mut sequence = commands[1..].to_vec();
+    sequence.splice(
+      sequence.len() - 2..sequence.len() - 2,
+      [
+        RenderCommand::Immediates {
+          pipeline,
+          offset: 0,
+          bytes: vec![0; 4],
+        },
+        RenderCommand::SetViewports {
+          start_at: 0,
+          viewports: vec![viewport.clone()],
+        },
+        RenderCommand::SetScissors {
+          start_at: 0,
+          viewports: vec![viewport],
+        },
+        RenderCommand::Draw {
+          vertices: 0..3,
+          instances: 0..3,
+        },
+      ],
+    );
+
+    for detail in [false, true] {
+      let profiler = ProfilerBuilder::new()
+        .with_output_directory(&root)
+        .with_streams(&[ProfileStream::Render])
+        .with_detail(if detail {
+          &[ProfileStream::Render]
+        } else {
+          &[]
+        })
+        .build()
+        .unwrap();
+      let recording = profiler.start().unwrap();
+      {
+        let _frame =
+          RuntimeFrame::begin(Some(&profiler), EventLoopPolicy::Poll);
+        let _component =
+          crate::profiling::render::component(Some(&profiler), 1);
+        let _texture = TextureBuilder::new_2d(TextureFormat::Rgba8Unorm)
+          .with_size(1, 1)
+          .with_data(&[0; 4])
+          .build(context.gpu())
+          .unwrap();
+        assert!(!context.try_render(sequence.clone()).unwrap());
+      }
+      let directory = recording.stop().unwrap().wait().unwrap();
+      let view = profiler.snapshot().unwrap();
+      for (key, expected) in [
+        ("render.attempts", 2.0),
+        ("render.draws", 2.0),
+        ("render.instances", 4.0),
+      ] {
+        assert_eq!(
+          view.counter(key, SnapshotWindow::Cumulative).unwrap().value,
+          expected,
+          "{key}"
+        );
+      }
+      let trace: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(directory.join("trace.json")).unwrap(),
+      )
+      .unwrap();
+      assert_eq!(trace["lambda"]["gaps"], serde_json::json!([]));
+      let mut events = trace["traceEvents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| {
+          let name = event["name"].as_str().unwrap();
+          name.starts_with("render.command.")
+            || name.starts_with("render.upload.")
+            || name.starts_with("render.pass")
+        })
+        .collect::<Vec<_>>();
+      if !detail {
+        assert!(events.is_empty());
+        continue;
+      }
+      events.sort_by_key(|event| event["lambda"]["scope"].as_u64().unwrap());
+      let names: Vec<_> = events
+        .iter()
+        .map(|event| event["name"].as_str().unwrap())
+        .collect();
+      assert_eq!(
+        names,
+        [
+          "render.upload.texture",
+          "render.pass/lambda-e2e-pass",
+          "render.command.set_viewport",
+          "render.command.set_pipeline",
+          "render.command.set_bind_group",
+          "render.command.set_vertex_buffer",
+          "render.command.set_index_buffer",
+          "render.upload.immediates",
+          "render.command.set_viewport",
+          "render.command.set_scissor",
+          "render.command.draw",
+          "render.command.draw_indexed",
+        ]
+      );
+      for event in &events {
+        assert_eq!(event["ph"], "X");
+        assert_eq!(event["lambda"]["frame"], 1);
+        assert_eq!(event["lambda"]["component"], 2);
+      }
+      for event in &events[2..] {
+        assert_eq!(event["lambda"]["parent"], events[1]["lambda"]["scope"]);
+      }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+    println!("Verified ordered render detail and matching draw totals");
+  }
+
   /// Exercise real pass encoding with an empty list, a successful offscreen
   /// list with an empty draw, and a list discarded after its first draw.
   #[cfg(feature = "profiling-render")]
@@ -2081,6 +2224,13 @@ mod tests {
     ];
     #[cfg(feature = "profiling-render")]
     check_render_profile(&mut render_context, &commands);
+    #[cfg(feature = "profiling-render-detail")]
+    check_render_detail(
+      &mut render_context,
+      &commands,
+      pipeline_id,
+      viewport.clone(),
+    );
     assert!(!render_context.try_render(Vec::new()).unwrap());
     assert!(!render_context
       .try_render(commands)

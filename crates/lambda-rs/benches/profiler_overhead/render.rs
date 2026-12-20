@@ -17,6 +17,7 @@ use lambda::{
   },
   profiling::{
     CaptureMode,
+    ProfileStream,
     ProfilerBuilder,
   },
   render::{
@@ -292,6 +293,45 @@ fn validate(
   return Ok(());
 }
 
+/// Verify both the number of timed draws and the absence of detail
+/// overhead in standard runs, including builds with the probes available.
+fn validate_detail(
+  summary: &Value,
+  updates: usize,
+  offscreen: bool,
+  detail: bool,
+) -> Result<(), Box<dyn Error>> {
+  let metrics = summary["metrics"].as_array().ok_or("missing metrics")?;
+  let scopes = summary["scopes"].as_array().ok_or("missing scopes")?;
+  let passes = if offscreen { updates * 2 } else { updates };
+  for (key, count) in [
+    ("render.pass/surface", updates),
+    ("render.pass/offscreen", if offscreen { updates } else { 0 }),
+    ("render.command.set_pipeline", passes),
+    ("render.command.set_viewport", passes),
+    ("render.command.draw", passes),
+  ] {
+    let metric = metrics.iter().find(|metric| metric["key"] == key);
+    if !detail || count == 0 {
+      if metric.is_some() {
+        return Err(format!("unexpected render detail for {key}").into());
+      }
+      continue;
+    }
+    let actual = metric
+      .and_then(|metric| {
+        scopes.iter().find(|scope| scope["metric"] == metric["id"])
+      })
+      .and_then(|scope| scope["count"].as_u64());
+    if actual != Some(count as u64) {
+      return Err(
+        format!("{key} expected {count} scopes, got {actual:?}").into(),
+      );
+    }
+  }
+  return Ok(());
+}
+
 /// An early return from surface acquisition must fail the run even if
 /// every observation that did arrive was recorded correctly.
 #[test]
@@ -354,6 +394,11 @@ pub(super) fn measure(
     };
     let profiler = ProfilerBuilder::new()
       .with_mode(policy)
+      .with_detail(if mode == "detail" {
+        &[ProfileStream::Render]
+      } else {
+        &[]
+      })
       .with_render_error_tracking(errors)
       .build()?;
     if mode != "inactive" {
@@ -373,6 +418,7 @@ pub(super) fn measure(
       directory.join("summary.json"),
     )?)?;
     validate(&summary, updates, offscreen, errors)?;
+    validate_detail(&summary, updates, offscreen, mode == "detail")?;
     Some(json!({"directory":directory, "gaps":summary["gaps"]}))
   } else {
     None

@@ -249,6 +249,8 @@ pub struct Profiler {
   application: bool,
   #[cfg(feature = "profiling-render")]
   render: bool,
+  #[cfg(feature = "profiling-render-detail")]
+  render_detail: bool,
   #[cfg(feature = "profiling-render-errors")]
   render_errors: bool,
   #[cfg(feature = "profiling-runtime")]

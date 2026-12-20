@@ -96,11 +96,11 @@ fn configuration(
   match (mode.as_str(), cfg!(feature = "profiling-core")) {
     ("off", false) => {}
     ("recording" | "inactive", true) if !rendering => {}
-    ("inactive" | "rolling" | "automatic" | "errors", true)
+    ("inactive" | "rolling" | "automatic" | "errors" | "detail", true)
       if rendering && cfg!(feature = "profiling-render") => {}
     (_, false) => return Err("use --mode off or compile the profiler".into()),
     (_, true) if rendering => return Err(
-      "enable profiling-render and choose inactive, rolling, automatic or errors".into(),
+      "enable profiling-render and choose inactive, rolling, automatic, detail or errors".into(),
     ),
     _ => return Err("use --mode inactive or --mode recording with profiling-core".into()),
   }

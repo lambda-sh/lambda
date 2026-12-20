@@ -242,6 +242,25 @@ fn detail_selection_checks_the_enabled_streams() {
     requested().build().is_ok(),
     cfg!(feature = "profiling-runtime-detail")
   );
+  let render = || ProfilerBuilder::new().with_detail(&[ProfileStream::Render]);
+  assert_eq!(
+    render().build().is_ok(),
+    cfg!(feature = "profiling-render-detail")
+  );
+  assert!(render()
+    .with_streams(&[ProfileStream::Application])
+    .build()
+    .is_err());
+  assert_eq!(
+    ProfilerBuilder::new()
+      .with_detail(&[ProfileStream::Render, ProfileStream::Runtime])
+      .build()
+      .is_ok(),
+    cfg!(all(
+      feature = "profiling-render-detail",
+      feature = "profiling-runtime-detail"
+    ))
+  );
   assert!(ProfilerBuilder::new()
     .with_detail(&[ProfileStream::Application])
     .build()

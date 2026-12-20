@@ -1,4 +1,4 @@
-//! Resolve static application labels on the consumer. Producers copy the
+//! Resolve application and render labels on the consumer. Producers copy the
 //! label reference without hashing, formatting or allocating a string.
 
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ use crate::{
   Timestamp,
 };
 
-/// Session-local lookup for both explicit definitions and static labels.
+/// Session-local lookup for both explicit definitions and probe labels.
 pub(super) struct Dictionary {
   labels: BTreeMap<String, usize>,
   rules: BTreeMap<MetricId, Aggregation>,
@@ -44,12 +44,12 @@ impl Dictionary {
     };
   }
 
-  /// Convert a static label to a stable identifier. A conflicting probe
+  /// Convert a label to a stable identifier. A conflicting probe
   /// must leave the original definition intact.
   pub(super) fn resolve(
     &mut self,
     metrics: &mut Vec<MetricDefinition>,
-    event: Event<&'static str>,
+    event: Event<&str>,
   ) -> Option<Event> {
     let key = event.metric;
     let (kind, unit, aggregation) = match event.payload {

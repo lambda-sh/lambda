@@ -143,6 +143,8 @@ pub(super) fn build(
   return Ok(Profiler {
     #[cfg(feature = "profiling-render")]
     render,
+    #[cfg(feature = "profiling-render-detail")]
+    render_detail: builder.detail.contains(&ProfileStream::Render),
     #[cfg(feature = "profiling-render-errors")]
     render_errors: builder.render_errors,
     #[cfg(feature = "profiling-runtime-detail")]
@@ -183,6 +185,8 @@ pub(super) struct Token {
 }
 
 struct OpenScope {
+  #[cfg(feature = "profiling-render-detail")]
+  pass_label: Option<std::sync::Arc<str>>,
   label: &'static str,
   identity: NonZeroU64,
   start: Timestamp,
@@ -192,6 +196,8 @@ struct OpenScope {
 }
 
 struct State {
+  #[cfg(feature = "profiling-render-detail")]
+  render_component: Option<usize>,
   owner: Profiler,
   saver: Option<lambda_profiler::recording::SaveHandle>,
   #[cfg(feature = "profiling-runtime")]
@@ -232,6 +238,8 @@ pub(super) fn attach(
     .map_err(translate)?;
   CURRENT.replace(Some(State {
     owner: profiler.clone(),
+    #[cfg(feature = "profiling-render-detail")]
+    render_component: None,
     saver: session.saver().cloned(),
     #[cfg(feature = "profiling-runtime")]
     frame_scope: None,
@@ -392,6 +400,8 @@ impl State {
     // instead of reusing identifiers referenced by live guards.
     self.next = self.next.wrapping_add(1);
     self.stack.push(OpenScope {
+      #[cfg(feature = "profiling-render-detail")]
+      pass_label: None,
       label,
       identity,
       start,
@@ -424,21 +434,28 @@ impl State {
       return;
     }
     if let Some(scope) = self.stack.pop() {
-      self.emit(
-        scope.stream,
-        scope.label,
-        time,
-        Payload::Scope {
-          id: ScopeId(scope.identity.get()),
-          parent: self
-            .stack
-            .last()
-            .map(|parent| ScopeId(parent.identity.get())),
-          start: scope.start,
-          child_count: scope.children,
-          component: scope.component,
-        },
-      );
+      let payload = Payload::Scope {
+        id: ScopeId(scope.identity.get()),
+        parent: self
+          .stack
+          .last()
+          .map(|parent| ScopeId(parent.identity.get())),
+        start: scope.start,
+        child_count: scope.children,
+        component: scope.component,
+      };
+      #[cfg(feature = "profiling-render-detail")]
+      if let Some(label) = scope.pass_label {
+        let _ = self.producer.record_render_pass(Event {
+          metric: label,
+          stream: scope.stream,
+          frame: self.frame,
+          time,
+          payload,
+        });
+        return;
+      }
+      self.emit(scope.stream, scope.label, time, payload);
     }
   }
 }

@@ -162,6 +162,8 @@ impl ProfilerBuilder {
   ///
   /// Detail is off by default. Runtime detail measures each dispatched
   /// event and its listener callbacks with `profiling-runtime-detail`.
+  /// Render detail times individual commands and resource uploads with
+  /// `profiling-render-detail`. Each selection requires its standard stream.
   ///
   /// # Arguments
   /// - `streams` - Enabled streams with compiled detail support.
@@ -259,6 +261,12 @@ impl ProfilerBuilder {
         )));
       }
       match stream {
+        ProfileStream::Render if cfg!(feature = "profiling-render-detail") => {}
+        ProfileStream::Render => {
+          return Err(ProfilerError::Invalid(
+            "enable profiling-render-detail for individual commands and uploads".into(),
+          ));
+        }
         ProfileStream::Runtime
           if cfg!(feature = "profiling-runtime-detail") => {}
         ProfileStream::Runtime => {

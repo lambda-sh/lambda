@@ -604,6 +604,28 @@ impl Capture {
   }
 }
 
+impl Capture {
+  /// Keep name validation and loss reporting identical for static probes
+  /// and dynamically labeled passes.
+  fn resolve_name(
+    &mut self,
+    thread: ThreadId,
+    event: Event<&str>,
+  ) -> Option<Event> {
+    let resolved = self.dictionary.resolve(&mut self.summary.metrics, event);
+    if resolved.is_none() {
+      self.loss(Gap {
+        thread,
+        stream: event.stream,
+        first: event.time,
+        last: event.time,
+        count: 1,
+      });
+    }
+    return resolved;
+  }
+}
+
 impl Sink for Capture {
   fn observe(&mut self, observation: Observation) {
     let (thread, event) = match observation {
@@ -624,18 +646,30 @@ impl Sink for Capture {
       Observation::Gap(gap) => return self.loss(gap),
       Observation::Event(thread, event) => (thread, event),
       Observation::Named(thread, event) => {
-        let Some(resolved) =
-          self.dictionary.resolve(&mut self.summary.metrics, event)
-        else {
-          return self.loss(Gap {
-            thread,
-            stream: event.stream,
-            first: event.time,
-            last: event.time,
-            count: 1,
-          });
+        let Some(event) = self.resolve_name(thread, event) else {
+          return;
         };
-        (thread, resolved)
+        (thread, event)
+      }
+      Observation::RenderPass(thread, event) => {
+        // Bound formatting work even if the application supplies a very
+        // long debug label. The dictionary reports overlong keys as loss.
+        let label = if event.metric.len() > 256 {
+          String::new()
+        } else {
+          format!("render.pass/{}", event.metric)
+        };
+        let named = Event {
+          metric: label.as_str(),
+          stream: event.stream,
+          frame: event.frame,
+          time: event.time,
+          payload: event.payload,
+        };
+        let Some(event) = self.resolve_name(thread, named) else {
+          return;
+        };
+        (thread, event)
       }
     };
     self.dictionary.sample(event);

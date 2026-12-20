@@ -181,6 +181,8 @@ impl Buffer {
   ) -> Result<(), &'static str> {
     self.validate_cpu_write()?;
     let bytes = value_as_bytes(data);
+    #[cfg(feature = "profiling-render-detail")]
+    let _upload = crate::profiling::render::operation("render.upload.buffer");
     self.buffer.write_bytes(gpu.platform(), offset, bytes);
     return Ok(());
   }
@@ -215,6 +217,8 @@ impl Buffer {
     data: &[u8],
   ) -> Result<(), &'static str> {
     self.validate_cpu_write()?;
+    #[cfg(feature = "profiling-render-detail")]
+    let _upload = crate::profiling::render::operation("render.upload.buffer");
     self.buffer.write_bytes(gpu.platform(), offset, data);
     return Ok(());
   }
@@ -242,6 +246,8 @@ impl Buffer {
   ) -> Result<(), &'static str> {
     self.validate_cpu_write()?;
     let bytes = slice_as_bytes(data)?;
+    #[cfg(feature = "profiling-render-detail")]
+    let _upload = crate::profiling::render::operation("render.upload.buffer");
     self.buffer.write_bytes(gpu.platform(), offset, bytes);
     return Ok(());
   }
@@ -451,6 +457,8 @@ impl BufferBuilder {
       builder = builder.with_label(label);
     }
 
+    #[cfg(feature = "profiling-render-detail")]
+    let _upload = crate::profiling::render::operation("render.upload.buffer");
     let buffer = builder.build_init(gpu.platform(), bytes);
 
     return Ok(Buffer {

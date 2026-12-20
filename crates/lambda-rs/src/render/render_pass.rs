@@ -135,9 +135,12 @@ impl DepthOperations {
 /// The pass defines the initial clear for the color attachment and an optional
 /// label. Depth/stencil may be added in a future iteration.
 pub struct RenderPass {
-  #[cfg(feature = "profiling-gpu")]
+  #[cfg(any(feature = "profiling-gpu", feature = "profiling-render-detail"))]
   label: Option<std::sync::Arc<str>>,
-  #[cfg(not(feature = "profiling-gpu"))]
+  #[cfg(not(any(
+    feature = "profiling-gpu",
+    feature = "profiling-render-detail"
+  )))]
   label: Option<String>,
   color_operations: ColorOperations,
   depth_operations: Option<DepthOperations>,
@@ -154,8 +157,8 @@ impl RenderPass {
     self.label.as_deref()
   }
 
-  /// Retain the immutable label for asynchronous readback without copying.
-  #[cfg(feature = "profiling-gpu")]
+  /// Share a label with the recorder or GPU reader without copying its bytes.
+  #[cfg(any(feature = "profiling-gpu", feature = "profiling-render-detail"))]
   pub(crate) fn profiling_label(&self) -> Option<std::sync::Arc<str>> {
     return self.label.clone();
   }
@@ -366,9 +369,15 @@ impl RenderPassBuilder {
     );
 
     return RenderPass {
-      #[cfg(feature = "profiling-gpu")]
+      #[cfg(any(
+        feature = "profiling-gpu",
+        feature = "profiling-render-detail"
+      ))]
       label: self.label.map(Into::into),
-      #[cfg(not(feature = "profiling-gpu"))]
+      #[cfg(not(any(
+        feature = "profiling-gpu",
+        feature = "profiling-render-detail"
+      )))]
       label: self.label,
       color_operations: self.color_operations,
       depth_operations: self.depth_operations,

@@ -555,11 +555,20 @@ impl ApplicationRuntime {
               .as_mut()
               .expect("Couldn't get the active render context. ");
             let components = component_stack.iter_mut();
-            #[cfg(feature = "profiling-runtime")]
+            #[cfg(any(
+              feature = "profiling-runtime",
+              feature = "profiling-render-detail"
+            ))]
             let components = components.enumerate();
             for component in components {
-              #[cfg(feature = "profiling-runtime")]
+              #[cfg(any(
+                feature = "profiling-runtime",
+                feature = "profiling-render-detail"
+              ))]
               let (index, component) = component;
+              #[cfg(feature = "profiling-render-detail")]
+              let _render_component =
+                crate::profiling::render::component(profiler.as_ref(), index);
               let update_result = {
                 #[cfg(feature = "profiling-runtime")]
                 let _update = frame.phase(index, "runtime.component.update");
@@ -625,6 +634,11 @@ impl ApplicationRuntime {
                 );
                 for (index, component) in component_stack.iter_mut().enumerate()
                 {
+                  #[cfg(feature = "profiling-render-detail")]
+                  let _render_component = crate::profiling::render::component(
+                    profiler.as_ref(),
+                    index,
+                  );
                   #[cfg(feature = "profiling-runtime-detail")]
                   let _attach = crate::profiling::RuntimeFrame::operation(
                     profiler.as_ref(),
@@ -671,6 +685,9 @@ impl ApplicationRuntime {
             // have run and before the context releases its resources.
             if let Some(mut context) = active_render_context.take() {
               for index in attached.drain(..) {
+                #[cfg(feature = "profiling-render-detail")]
+                let _render_component =
+                  crate::profiling::render::component(profiler.as_ref(), index);
                 #[cfg(feature = "profiling-runtime-detail")]
                 let _detach = crate::profiling::RuntimeFrame::operation(
                   profiler.as_ref(),
@@ -731,6 +748,11 @@ impl ApplicationRuntime {
               }
             };
             let event_result = {
+              #[cfg(feature = "profiling-render-detail")]
+              let _render_component = crate::profiling::render::component(
+                profiler.as_ref(),
+                *component_index,
+              );
               #[cfg(feature = "profiling-runtime-detail")]
               let _listener = crate::profiling::RuntimeFrame::operation(
                 profiler.as_ref(),

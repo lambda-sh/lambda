@@ -91,7 +91,86 @@ pub(crate) fn phase(name: &'static str) -> ScopeGuard {
   return ScopeGuard::from_token(
     active(|state| {
       let component = state.stack.last().and_then(|scope| scope.component);
+      #[cfg(feature = "profiling-render-detail")]
+      let component = state.render_component.or(component);
       state.open(name, Stream::Render, component)
+    })
+    .flatten(),
+  );
+}
+
+/// Preserve component identity through command submission even when the
+/// runtime timing stream is disabled or its preparation scope has ended.
+#[cfg(feature = "profiling-render-detail")]
+pub(crate) struct Component {
+  session: SessionId,
+  previous: Option<usize>,
+}
+
+#[cfg(feature = "profiling-render-detail")]
+impl Drop for Component {
+  fn drop(&mut self) {
+    with_state(|state| {
+      if state.session == self.session {
+        state.render_component = self.previous;
+      }
+    });
+  }
+}
+
+/// Bind the callback to its one-based runtime instance until the guard drops.
+#[cfg(feature = "profiling-render-detail")]
+pub(crate) fn component(
+  profiler: Option<&super::Profiler>,
+  index: usize,
+) -> Option<Component> {
+  let profiler = profiler?;
+  if !profiler.render_detail {
+    return None;
+  }
+  return active(|state| {
+    if !std::sync::Arc::ptr_eq(&state.owner.config, &profiler.config) {
+      return None;
+    }
+    return Some(Component {
+      session: state.session,
+      previous: state.render_component.replace(index + 1),
+    });
+  })
+  .flatten();
+}
+
+/// Open a command or upload only when explicitly selected. Each scope id
+/// is also its position in producer entry order, even for equal timestamps.
+#[cfg(feature = "profiling-render-detail")]
+pub(crate) fn operation(name: &'static str) -> ScopeGuard {
+  return detail(name, None);
+}
+
+/// Group command timings under a unique pass scope. Named passes retain
+/// the label through the worker's dictionary lookup.
+#[cfg(feature = "profiling-render-detail")]
+pub(crate) fn pass(
+  pass: &crate::render::render_pass::RenderPass,
+) -> ScopeGuard {
+  return detail("render.pass", Some(pass));
+}
+
+#[cfg(feature = "profiling-render-detail")]
+fn detail(
+  name: &'static str,
+  pass: Option<&crate::render::render_pass::RenderPass>,
+) -> ScopeGuard {
+  return ScopeGuard::from_token(
+    active(|state| {
+      if !state.owner.render_detail {
+        return None;
+      }
+      let token = state.open(name, Stream::Render, state.render_component)?;
+      if let (Some(pass), Some(scope)) = (pass, state.stack.last_mut()) {
+        scope.pass_label = pass.profiling_label();
+      }
+      return Some(token);
     })
     .flatten(),
   );

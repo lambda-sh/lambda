@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T03:15:28Z"
-version: "0.1.34"
+last_updated: "2026-12-20T04:26:32Z"
+version: "0.1.35"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c41a169d6c5c71b7b48aa95f30533b68c0789b69"
+repo_commit: "b09123f95e16c54379608242335088a54bed4fa2"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -159,7 +159,7 @@ Enable `profiling-core` to start a manual recording and use timed scopes,
 counters, and markers. The `profiling` bundle includes `profiling-core`,
 `profiling-runtime`, `profiling-render`, and `profiling-gpu`. The
 `profiling-all` bundle includes `profiling`, `profiling-runtime-detail`,
-`profiling-render-errors`, and `profiling-allocator`.
+`profiling-render-detail`, `profiling-render-errors`, and `profiling-allocator`.
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -340,6 +340,20 @@ Only nonempty draws in lists handed to the queue without a known error
 contribute to `render.draws` and `render.instances`. These counts cannot
 establish GPU completion.
 
+Enable `profiling-render-detail` and select
+`ProfilerBuilder::with_detail(&[ProfileStream::Render])` to time individual
+CPU commands. Each named pass shares its label with the recorder. Find
+`render.pass/<label>` or the unnamed `render.pass` in a trace. Match its
+`lambda.scope` to each command's `lambda.parent` on that thread, then sort
+commands by `lambda.scope` to recover entry order even when timestamps tie.
+Use `lambda.component` to identify the component that issued the commands.
+
+Each `render.command.*` or `render.upload.*` scope adds clock reads and
+one event. A timed draw can still fail validation. Use the standard
+counters to check how much work reached the queue. Immediate data uploads
+occur within a pass. Buffer and texture uploads during component setup can
+precede the first frame.
+
 Add `profiling-render-errors` and call
 `ProfilerBuilder::with_render_error_tracking(true)` to check encoding and
 submission for backend errors. Checks are off by default. Look for
@@ -359,11 +373,18 @@ LAMBDA_PROFILE=automatic cargo run -p lambda-demos-render --bin \
   lambda-rs/profiling-render,lambda-rs/profiling-runtime
 ```
 
+To inspect command order, add `lambda-rs/profiling-render-detail` to the
+demo features and append `-- --render-detail`. Look for the viewport,
+pipeline, buffer bindings, and `render.command.draw_indexed` under
+`render.pass/instanced-grid`.
+
 Use the `instanced` and `offscreen` benchmark scenes for timing comparisons
 without the artificial hitch. Run `--mode off` in a default build, then
 `--mode inactive`, `--mode rolling`, and `--mode automatic` with
 `profiling-render` and `profiling-runtime`. Use `--mode errors` with
 `profiling-render-errors` for a separate rolling run with diagnostics.
+Use `--mode detail` with `profiling-render-detail` to measure command
+timings separately.
 
 Keep the benchmark window visible. Each run uses
 `RenderContext::try_render` to verify 256 warmup presentations and every
@@ -612,6 +633,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.35 (2026-12-20) — Document render detail selection, command order,
+  pass labels, upload timings, and the instancing demo.
 - 0.1.34 (2026-12-20) — Describe CPU rendering phases, draw counts, and
   optional backend diagnostics.
 - 0.1.33 (2026-12-20) — Describe frame intervals, wait accounting, actual

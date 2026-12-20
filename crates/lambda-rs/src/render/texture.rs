@@ -462,6 +462,11 @@ impl TextureBuilder {
       builder = builder.with_label(label);
     }
 
+    #[cfg(feature = "profiling-render-detail")]
+    let _upload = self
+      .data
+      .as_ref()
+      .map(|_| crate::profiling::render::operation("render.upload.texture"));
     if let Some(ref pixels) = self.data {
       builder = builder.with_data(pixels);
     }

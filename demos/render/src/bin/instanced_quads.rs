@@ -22,6 +22,7 @@ use lambda::{
   logging,
   profiling::{
     CaptureMode,
+    ProfileStream,
     ProfilerBuilder,
   },
   render::{
@@ -133,11 +134,12 @@ impl Component<ComponentResult, String> for InstancedQuadsExample {
     &mut self,
     render_context: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
-    let render_pass = RenderPassBuilder::new().build(
-      render_context.gpu(),
-      render_context.surface_format(),
-      render_context.depth_format(),
-    );
+    let render_pass =
+      RenderPassBuilder::new().with_label("instanced-grid").build(
+        render_context.gpu(),
+        render_context.surface_format(),
+        render_context.depth_format(),
+      );
 
     // Quad geometry in clip space centered at the origin.
     let quad_vertices: Vec<QuadVertex> = vec![
@@ -396,19 +398,26 @@ fn main() -> Result<(), Box<dyn Error>> {
   let mut arguments = std::env::args().skip(1);
   let mut frames: Option<NonZeroU64> = None;
   let mut errors = false;
+  let mut detail = false;
   while let Some(argument) = arguments.next() {
     match argument.as_str() {
       "--frames" if frames.is_none() => {
         frames = Some(arguments.next().ok_or("missing frame count")?.parse()?);
       }
       "--render-errors" => errors = true,
+      "--render-detail" => detail = true,
       _ => return Err(format!("unexpected argument {argument}").into()),
     }
   }
   let mut builder = ApplicationRuntimeBuilder::new("Instanced Quads Example");
   let mut automatic = false;
-  if std::env::var_os("LAMBDA_PROFILE").is_some() || errors {
+  if std::env::var_os("LAMBDA_PROFILE").is_some() || errors || detail {
     let profiler = ProfilerBuilder::from_env()
+      .with_detail(if detail {
+        &[ProfileStream::Render]
+      } else {
+        &[]
+      })
       .with_render_error_tracking(errors)
       .build()?;
     automatic = profiler.mode() == CaptureMode::Automatic;

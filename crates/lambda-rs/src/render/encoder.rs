@@ -149,6 +149,8 @@ impl CommandEncoder {
     PassFn:
       FnOnce(&mut RenderPassEncoder<'_>) -> Result<Output, RenderPassError>,
   {
+    #[cfg(feature = "profiling-render-detail")]
+    let _pass = crate::profiling::render::pass(pass);
     #[cfg(feature = "profiling-gpu")]
     if let Some(submission) = &mut self.submission {
       submission.pass(pass.profiling_label());
@@ -411,6 +413,9 @@ impl<'pass> RenderPassEncoder<'pass> {
     &mut self,
     pipeline: &RenderPipeline,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_pipeline");
     // Validation
     #[cfg(any(
       debug_assertions,
@@ -565,6 +570,9 @@ impl<'pass> RenderPassEncoder<'pass> {
 
   /// Set the viewport for subsequent draw commands.
   pub fn set_viewport(&mut self, viewport: &Viewport) {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_viewport");
     let (x, y, width, height, min_depth, max_depth) = viewport.viewport_f32();
     self
       .pass
@@ -576,12 +584,19 @@ impl<'pass> RenderPassEncoder<'pass> {
 
   /// Set only the scissor rectangle.
   pub fn set_scissor(&mut self, viewport: &Viewport) {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_scissor");
     let (x, y, width, height) = viewport.scissor_u32();
     self.pass.set_scissor_rect(x, y, width, height);
   }
 
   /// Set the stencil reference value.
   pub fn set_stencil_reference(&mut self, reference: u32) {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command = crate::profiling::render::operation(
+      "render.command.set_stencil_reference",
+    );
     self.pass.set_stencil_reference(reference);
   }
 
@@ -593,6 +608,9 @@ impl<'pass> RenderPassEncoder<'pass> {
     dynamic_offsets: &[u32],
     min_uniform_buffer_offset_alignment: u32,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_bind_group");
     validation::validate_dynamic_offsets(
       group.dynamic_binding_count(),
       dynamic_offsets,
@@ -612,6 +630,9 @@ impl<'pass> RenderPassEncoder<'pass> {
   /// When instancing validation is enabled, this updates the cached set of
   /// missing per-instance slots for the active pipeline.
   pub fn set_vertex_buffer(&mut self, slot: u32, buffer: &Buffer) {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_vertex_buffer");
     #[cfg(any(debug_assertions, feature = "render-validation-instancing"))]
     {
       self.bound_vertex_slots.insert(slot);
@@ -629,6 +650,9 @@ impl<'pass> RenderPassEncoder<'pass> {
     buffer: &Buffer,
     format: IndexFormat,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_index_buffer");
     #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
     {
       if buffer.buffer_type() != BufferType::Index {
@@ -678,6 +702,8 @@ impl<'pass> RenderPassEncoder<'pass> {
     vertices: Range<u32>,
     instances: Range<u32>,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command = crate::profiling::render::operation("render.command.draw");
     #[cfg(feature = "profiling-render")]
     if let Some(counts) = &mut self.counts {
       counts.attempt();
@@ -735,6 +761,9 @@ impl<'pass> RenderPassEncoder<'pass> {
     base_vertex: i32,
     instances: Range<u32>,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.draw_indexed");
     #[cfg(feature = "profiling-render")]
     if let Some(counts) = &mut self.counts {
       counts.attempt();
@@ -816,6 +845,9 @@ impl<'pass> RenderPassEncoder<'pass> {
   /// GPU for use by shaders that declare `push_constant` uniform blocks
   /// (the GLSL syntax remains unchanged).
   pub fn set_immediates(&mut self, offset: u32, data: &[u8]) {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.upload.immediates");
     self.pass.set_immediates(offset, data);
   }
 }

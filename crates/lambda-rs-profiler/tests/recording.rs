@@ -135,7 +135,7 @@ fn stalled_consumer_preserves_order_and_reports_trailing_loss() {
   loop {
     let observation = observations.recv_timeout(TIMEOUT).unwrap();
     records.push(observation);
-    if let Observation::Gap(gap) = observation {
+    if let Some(Observation::Gap(gap)) = records.last() {
       if gap.thread == main.thread() {
         assert_eq!((gap.first.0, gap.last.0, gap.count), (1004, 1004, 1));
         break;
@@ -241,7 +241,9 @@ fn concurrent_drain_accounts_for_each_stream() {
         delivered.push(event);
       }
       Observation::Hitch(_) => panic!("unexpected hitch"),
-      Observation::Named(..) => panic!("unexpected named sample"),
+      Observation::Named(..) | Observation::RenderPass(..) => {
+        panic!("unexpected named sample")
+      }
       Observation::Gap(gap) => {
         let parity = match gap.stream {
           Stream::Application => 0,

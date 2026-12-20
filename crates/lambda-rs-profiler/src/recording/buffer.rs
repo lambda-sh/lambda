@@ -2,7 +2,6 @@
 
 use std::{
   cell::UnsafeCell,
-  mem::MaybeUninit,
   sync::atomic::{
     AtomicBool,
     AtomicU64,
@@ -24,12 +23,13 @@ use crate::{
 /// Each cell changes ownership twice per trip around the ring.
 struct Entry {
   ready: AtomicBool,
-  event: UnsafeCell<MaybeUninit<Observation>>,
+  event: UnsafeCell<Option<Observation>>,
 }
 
 // SAFETY: Only the registered producer writes an empty cell. Only the
 // consumer reads a ready cell. Release/acquire transfers ownership of the
-// payload in both directions. Observations are Copy and require no destructor.
+// payload in both directions. Taking the Option transfers a shared label to
+// the consumer. Dropping an undrained ring releases any remaining labels.
 unsafe impl Sync for Entry {}
 
 /// Allocate the full capacity before any producer can register.
@@ -51,7 +51,7 @@ impl Ring {
       .map_err(|_| RecorderError::Capacity)?;
     entries.resize_with(capacity, || Entry {
       ready: AtomicBool::new(false),
-      event: UnsafeCell::new(MaybeUninit::uninit()),
+      event: UnsafeCell::new(None),
     });
     return Ok(Self(entries.into_boxed_slice()));
   }
@@ -71,13 +71,13 @@ impl Ring {
     }
     // SAFETY: The sole writer has acquired an empty entry. The reader
     // cannot access its payload until publication below.
-    unsafe { (*entry.event.get()).write(event) };
+    unsafe { *entry.event.get() = Some(event) };
     entry.ready.store(true, Ordering::Release);
     *cursor = self.next(*cursor);
     return true;
   }
 
-  /// Copy one initialized event before releasing its entry to the producer.
+  /// Move one initialized event before releasing its entry to the producer.
   ///
   /// # Safety
   /// Only the single consumer may advance the read cursor.
@@ -88,10 +88,10 @@ impl Ring {
     }
     // SAFETY: The acquire observed publication of an initialized event.
     // The writer cannot reuse this cell until the release below.
-    let event = unsafe { (*entry.event.get()).assume_init_read() };
+    let event = unsafe { (*entry.event.get()).take() };
     entry.ready.store(false, Ordering::Release);
     *cursor = self.next(*cursor);
-    return Some(event);
+    return event;
   }
 
   /// Wrap at the configured capacity, including non-power-of-two sizes.
@@ -147,4 +147,47 @@ impl Loss {
       .ok()?;
     return Some(gap);
   }
+}
+
+/// A rejected or abandoned pass must release its label exactly once, just
+/// like a pass that the consumer receives and finishes processing.
+#[test]
+fn pass_labels_follow_ring_ownership() {
+  use std::sync::Arc;
+
+  use super::{
+    Event,
+    Payload,
+  };
+
+  let label: Arc<str> = Arc::from("grid");
+  let pass = || {
+    Observation::RenderPass(
+      ThreadId(1),
+      Event {
+        stream: Stream::Render,
+        metric: label.clone(),
+        frame: None,
+        time: Timestamp(2),
+        payload: Payload::Marker,
+      },
+    )
+  };
+  let ring = Ring::new(1).unwrap();
+  let mut write = 0;
+  let mut read = 0;
+  // SAFETY: This test is the only producer and consumer. Each has its
+  // own cursor and all operations run on one thread.
+  unsafe {
+    assert!(ring.push(&mut write, pass()));
+    assert!(!ring.push(&mut write, pass()));
+    assert_eq!(Arc::strong_count(&label), 2);
+    let received = ring.pop(&mut read).unwrap();
+    assert_eq!(Arc::strong_count(&label), 2);
+    drop(received);
+    assert_eq!(Arc::strong_count(&label), 1);
+    assert!(ring.push(&mut write, pass()));
+  }
+  drop(ring);
+  assert_eq!(Arc::strong_count(&label), 1);
 }
