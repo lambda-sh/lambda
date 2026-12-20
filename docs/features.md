@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T22:01:21Z"
-version: "0.1.44"
+last_updated: "2026-12-20T22:10:27Z"
+version: "0.1.45"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "45a38c6fd59eb7968da892b14bd5b8a3cccf2b2d"
+repo_commit: "5b81b92455037b0376f39169a34cd351d1f71687"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -605,8 +605,13 @@ Read `ProfileSnapshot::allocation_totals()` for cumulative requests, frees,
 and bytes. The `heap` field in `summary.json` preserves integer counts.
 On-demand tracking leaves the starting and ending balances unknown.
 Freeing storage allocated before recording can make the net change negative.
-A missing wrapper produces an actionable error and an unsupported stream.
-Other streams continue recording.
+Before starting, check `Profiler::allocator_diagnostic()`. A message means
+the selected heap streams need a request through `ProfilingAllocator`.
+If the wrapper is missing, install it around the global allocator and
+restart the application. The affected streams report unsupported coverage.
+Process memory and logical resources continue recording independently.
+The diagnostic returns `None` if no heap stream needs the wrapper or the
+profiler has observed a wrapped request.
 
 The hook updates fixed atomic counters. The worker publishes cumulative
 `heap.*` trace counters when totals change. Their timestamps identify
@@ -896,6 +901,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.45 (2026-12-20) — Explain how to check allocator availability before
+  recording and which measurements remain usable without the wrapper.
 - 0.1.44 (2026-12-20) — Document opt-in allocation stack sampling, size
   and scope filters, bounded storage, and platform support.
 - 0.1.43 (2026-12-20) — Document exclusive allocation counts and bytes by scope,

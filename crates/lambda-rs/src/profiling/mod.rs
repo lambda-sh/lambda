@@ -338,6 +338,28 @@ impl Profiler {
     return self.mode;
   }
 
+  /// Check for a missing allocator before starting a heap recording.
+  ///
+  /// Availability means that at least one request has passed through
+  /// `ProfilingAllocator` in this process. This check cannot prove that
+  /// every external library routes its allocations through the wrapper.
+  /// Process and logical resource measurements remain independent.
+  ///
+  /// # Returns
+  /// Installation guidance if a requested heap stream has no observed
+  /// wrapper, or `None` when no wrapper is required or one was observed.
+  pub fn allocator_diagnostic(&self) -> Option<&'static str> {
+    #[cfg(any(
+      feature = "profiling-allocations",
+      feature = "profiling-allocation-scopes",
+      feature = "profiling-allocation-stacks"
+    ))]
+    if self.track_heap() {
+      return allocator::totals::diagnostic();
+    }
+    return None;
+  }
+
   /// Request recent history from the attached runtime on its recording thread.
   ///
   /// # Returns

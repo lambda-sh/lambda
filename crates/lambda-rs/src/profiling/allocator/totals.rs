@@ -214,6 +214,13 @@ pub(super) fn finish(ticket: u64, change: Change) {
   bank.writers.fetch_sub(1, SeqCst);
 }
 
+/// Identify missing wrapper support using the same signal as admission.
+pub(in crate::profiling) fn diagnostic() -> Option<&'static str> {
+  return (!OBSERVED.load(Acquire)).then_some(
+    "install ProfilingAllocator around the application's global allocator to record the selected heap streams",
+  );
+}
+
 /// Claim a bounded set of counters before starting the recorder.
 pub(in crate::profiling) fn prepare(
   totals: bool,
@@ -235,7 +242,7 @@ pub(in crate::profiling) fn prepare(
     #[cfg(feature = "profiling-allocation-scopes")]
     published: std::cell::Cell::new(None),
   };
-  if !OBSERVED.load(Acquire) {
+  if diagnostic().is_some() {
     return Ok((0, Box::new(source(None))));
   }
   let generation = GENERATION

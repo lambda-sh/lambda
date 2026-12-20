@@ -431,6 +431,10 @@ fn missing_allocator_preserves_application_work() {
     ])
     .build()
     .unwrap();
+  assert!(profiler
+    .allocator_diagnostic()
+    .unwrap()
+    .contains("ProfilingAllocator"));
   let recording = profiler.start().unwrap();
   profiling::counter!("test.frames", 12);
   let path = recording.stop().unwrap().wait().unwrap();

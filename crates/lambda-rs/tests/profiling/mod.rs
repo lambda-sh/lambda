@@ -10,6 +10,13 @@
 mod audio;
 #[cfg(feature = "profiling-core")]
 mod launch;
+#[cfg(all(
+  feature = "profiling-resources",
+  feature = "profiling-allocations",
+  feature = "profiling-allocation-scopes",
+  feature = "profiling-allocation-stacks"
+))]
+mod memory;
 #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
 mod physics;
 #[cfg(feature = "profiling-resources")]

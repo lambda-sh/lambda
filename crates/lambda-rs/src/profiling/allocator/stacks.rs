@@ -379,6 +379,40 @@ mod tests {
     assert_eq!(report.dropped, 0);
   }
 
+  /// An earlier stack session cannot leave a walker active in any of
+  /// the eight combinations that omit stacks. Use a positive control
+  /// before retiring the policy so the callback counter is meaningful.
+  #[test]
+  fn disabled_stream_never_calls_the_walker() {
+    let store = Store::new();
+    let calls = Cell::new(0);
+    let walk = |_: &mut StackTrace, _: usize| {
+      calls.set(calls.get() + 1);
+      return false;
+    };
+    store.reset(Some(AllocationStackPolicy {
+      every: 1,
+      ..Default::default()
+    }));
+    if SUPPORTED {
+      store.observe(Change::Allocate(64), true, walk);
+      assert_eq!(calls.replace(0), 1);
+    }
+    store.reset(None);
+    for _ in 0..129 {
+      for change in [
+        Change::Allocate(64),
+        Change::Zeroed(64),
+        Change::Replace(32, 64),
+        Change::Free(64),
+        Change::Skipped,
+      ] {
+        store.observe(change, true, walk);
+      }
+    }
+    assert_eq!(calls.get(), 0);
+  }
+
   /// Invalid selections and exhausted capacity must skip the walker.
   #[test]
   fn failed_walk_is_distinct_from_full_or_filtered() {

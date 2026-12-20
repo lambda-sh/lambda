@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-20T04:40:53Z"
-version: "0.1.5"
+last_updated: "2026-12-20T22:10:27Z"
+version: "0.1.6"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "956eb29d2f1068562aa3af04fdc4ca6856f39cfa"
+repo_commit: "5b81b92455037b0376f39169a34cd351d1f71687"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -258,7 +258,10 @@ when it owns the session.
 - `ProfilerBuilder` selects mode, streams, detail, thresholds, history,
   capture tail, sample rates, memory and disk limits, and output directory.
   `build` validates the settings. The handle reports available capabilities
-  and any changes after device creation.
+  and any changes after device creation. Call
+  `Profiler::allocator_diagnostic()` before starting to check whether
+  requested heap streams have seen a wrapped allocation. A missing
+  wrapper leaves process and logical resource measurements available.
 - `Profiler::start` registers the caller and returns a `Recording`. In
   rolling mode, `Recording::save_recent` saves the recent window while
   recording continues. `Recording::stop` ends the session.
@@ -1038,8 +1041,11 @@ describe the order of work.
 - Functionality
   - [ ] Standard and detailed probes attribute CPU, GPU, physics, audio,
     and rendering work to the correct session and frame.
-  - [ ] Each of the four memory streams works independently and in
-    combination, including on-demand and startup accounting.
+  - [x] Each of the four memory streams works independently and in
+    combination. The [memory matrix](../../../crates/lambda-rs/tests/profiling/memory.rs)
+    covers all 16 selections and on-demand activation. The
+    [startup test](../../../crates/lambda-rs/tests/profiling/startup.rs)
+    checks balances before, during, and between recordings.
   - [ ] Manual, rolling, automatic, and continuous recording preserve
     selected intervals and report their actual coverage.
   - [ ] Saved sessions support recovery, range export, and comparisons.
@@ -1217,6 +1223,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-20 (v0.1.6) — Document allocator diagnostics and verify independent
+  memory streams and startup accounting.
 - 2026-12-20 (v0.1.5) — Separate draw capability from native timing and
   document the scope and limits of Apple Silicon replay.
 - 2026-12-20 (v0.1.4) — Define CPU queue handoff counts and separate
