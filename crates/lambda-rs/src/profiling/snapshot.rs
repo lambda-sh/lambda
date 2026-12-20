@@ -6,6 +6,7 @@ use lambda_profiler::{
   recording::Snapshot,
   CoverageStatus,
   MetricId,
+  ProcessReading,
   Stream,
 };
 
@@ -101,6 +102,36 @@ pub struct PassStatistics {
   pub missing: u64,
 }
 
+/// The last process query as of a snapshot's session time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessMemoryStatus {
+  /// The worker has not yet completed its first query.
+  Pending,
+  /// This platform lacks a native measure.
+  Unsupported,
+  /// The query or worker failed. An earlier counter may still exist.
+  Unavailable,
+  /// The reading is at most one sampling interval old.
+  Current,
+  /// The last successful reading is older than one interval.
+  Stale,
+}
+
+/// A process-wide measurement independent of allocator tracking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessMemory<'snapshot> {
+  /// Platform-specific metric key, absent on unsupported platforms.
+  pub measure: Option<&'snapshot str>,
+  /// Minimum requested time between queries in nanoseconds.
+  pub interval_ns: u64,
+  /// Sample age at the end of this snapshot, absent without a reading.
+  pub age_ns: Option<u64>,
+  /// The native count, absent for pending, failed or unsupported queries.
+  pub bytes: Option<u64>,
+  /// Availability and freshness of the reported value.
+  pub status: ProcessMemoryStatus,
+}
+
 /// An immutable view, independent of further recording and restarts.
 ///
 /// Keep only the versions needed for display. Cloning shares this version.
@@ -121,6 +152,38 @@ impl Profiler {
 }
 
 impl ProfileSnapshot {
+  /// Read process memory without issuing a system call.
+  ///
+  /// # Returns
+  /// The latest outcome or `None` if the session omitted process sampling.
+  /// Stale samples retain their original byte count and age.
+  pub fn process_memory(&self) -> Option<ProcessMemory<'_>> {
+    let memory = self.0.summary.process_memory.as_ref()?;
+    let age_ns = memory.age_ns(self.0.summary.elapsed_ns);
+    let (status, bytes) = match memory.reading {
+      ProcessReading::Pending => (ProcessMemoryStatus::Pending, None),
+      ProcessReading::Unsupported => (ProcessMemoryStatus::Unsupported, None),
+      ProcessReading::Unavailable { .. } => {
+        (ProcessMemoryStatus::Unavailable, None)
+      }
+      ProcessReading::Sampled { bytes, .. } => {
+        let status = if age_ns.is_some_and(|age| age > memory.interval_ns) {
+          ProcessMemoryStatus::Stale
+        } else {
+          ProcessMemoryStatus::Current
+        };
+        (status, Some(bytes))
+      }
+    };
+    return Some(ProcessMemory {
+      measure: memory.measure.as_deref(),
+      interval_ns: memory.interval_ns,
+      age_ns,
+      bytes,
+      status,
+    });
+  }
+
   /// Identify the recording that produced this view.
   ///
   /// # Returns
@@ -349,5 +412,6 @@ pub(super) fn source(stream: ProfileStream) -> Stream {
     ProfileStream::Gpu => Stream::Gpu,
     ProfileStream::Physics => Stream::Physics,
     ProfileStream::Audio => Stream::Audio,
+    ProfileStream::Resources => Stream::Resources,
   };
 }

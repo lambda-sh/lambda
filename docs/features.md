@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T20:20:52Z"
-version: "0.1.38"
+last_updated: "2026-12-20T20:38:40Z"
+version: "0.1.39"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "29092dc8d3e89fe027d0bcaa68fc5228a8261900"
+repo_commit: "22d43796d4a6ed3838ea42cfb7717946fcb137c1"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -158,7 +158,8 @@ Usage examples
 Enable `profiling-core` to start a manual recording and use timed scopes,
 counters, and markers. The `profiling` bundle includes `profiling-core`,
 `profiling-runtime`, `profiling-render`, `profiling-gpu`, `profiling-physics`,
-and `profiling-audio`. The `profiling-all` bundle includes `profiling`,
+`profiling-audio`, and `profiling-resources`. The `profiling-all` bundle
+includes `profiling`,
 `profiling-runtime-detail`,
 `profiling-render-detail`, `profiling-gpu-detail`, `profiling-render-errors`,
 `profiling-physics-detail`, `profiling-audio-detail`, and `profiling-allocator`.
@@ -198,8 +199,9 @@ if profiler.mode() == CaptureMode::Manual {
 `with_streams` selects a nonempty set of compiled sources. The default
 includes application probes, runtime timings with `profiling-runtime`,
 CPU rendering with `profiling-render`, pass results with `profiling-gpu`,
-physics measurements with `profiling-physics` and `physics-2d`, and enabled
-audio paths with `profiling-audio`. Omitted application probes skip
+physics measurements with `profiling-physics` and `physics-2d`, enabled
+audio paths with `profiling-audio`, and process sampling with
+`profiling-resources`. Omitted application probes skip
 argument evaluation. Omitting the GPU stream skips its query request
 and readback queue. Use `with_limits(RecordingLimits { ... })` to change
 the defaults of 16 threads, 1,024 queued events per thread, and 65,536
@@ -520,6 +522,26 @@ LAMBDA_PROFILE=manual cargo run -p lambda-demos-audio --bin sine_wave \
   --features lambda-rs/profiling-audio
 ```
 
+Enable `profiling-resources` to sample process memory without installing
+an allocator wrapper. The recorder requests a sample at startup and waits
+one second after each result by default. Adjust the interval with
+`ProfilerBuilder::with_process_memory_interval`. The minimum is one
+millisecond. Shorter intervals increase system calls and trace volume.
+Selecting streams without `ProfileStream::Resources` skips the worker.
+
+`ProfileSnapshot::process_memory()` reports the platform metric, bytes,
+interval, and age at publication. A reading older than one interval is
+stale. A pending first query, an unavailable reading, or an unsupported
+platform has no byte value. A failed query leaves earlier counter samples
+in the trace. The worker handles one query at a time so a slow call
+cannot block frame processing or trigger a burst of overdue samples.
+
+macOS reports resident size, Linux reports the resident set from
+`VmRSS`, and Windows reports the process working set. Compare the same
+measure across runs. These values can include shared pages and memory
+outside the allocator. Adding them to heap totals would double count
+some memory.
+
 Enable `profiling-allocator` to wrap the application's global allocator.
 If the application already installs one, wrap that allocator in its existing
 declaration. For example, an application using Rust's system allocator
@@ -651,12 +673,13 @@ The `profile-gpu-draw-timestamps` feature enables `profile-gpu-timestamps`.
 With pass timing enabled, `GpuBuilder::with_draw_timestamps(true)`
 requests in-pass support. Inspect `Gpu::draw_timestamps()` separately.
 The `profile-probes` bundle enables `profile-gpu-timestamps`,
-`profile-gpu-draw-timestamps`, `profile-render-errors`, and
-`profile-stack-capture`. All five features
+`profile-gpu-draw-timestamps`, `profile-render-errors`,
+`profile-process-memory`, and `profile-stack-capture`. All six features
 default to **off in debug and release**. The `profile-render-errors`
 feature requires `wgpu`. Each requested check opens three error scopes
 and polls each result once without waiting for the device.
-The remaining platform probes join the bundle when implemented.
+The `profile-process-memory` probe reads process memory in bytes on a
+dedicated worker during recording.
 
 The builder checks required rendering features first. If the adapter lacks
 timestamp support, rendering continues and `Gpu::pass_timestamps()` returns
@@ -730,6 +753,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.39 (2026-12-20) — Document process memory sampling, platform measures,
+  query intervals, and stale or missing readings.
 - 0.1.38 (2026-12-20) — Document audio timings, callback budgets, queue failures,
   and the manual sine wave recording.
 - 0.1.37 (2026-12-20) — Document physics step and query probes, the automatic

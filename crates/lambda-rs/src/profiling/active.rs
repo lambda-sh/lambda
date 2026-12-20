@@ -102,6 +102,13 @@ pub(super) fn build(
   let runtime = builder.selected(ProfileStream::Runtime);
   #[cfg(feature = "profiling-gpu")]
   let gpu = builder.selected(ProfileStream::Gpu);
+  #[cfg(feature = "profiling-resources")]
+  let process_interval =
+    builder.selected(ProfileStream::Resources).then(|| {
+      return builder
+        .process_interval
+        .unwrap_or(std::time::Duration::from_secs(1));
+    });
   let mut config = ManualConfig {
     threads: builder.limits.threads,
     capacity: builder.limits.capacity,
@@ -171,7 +178,30 @@ pub(super) fn build(
   if audio {
     audio::register(&mut config, &names)?;
   }
+  #[cfg(feature = "profiling-resources")]
+  if let (Some(_), Some(key)) =
+    (process_interval, lambda_platform::process_memory::MEASURE)
+  {
+    if names.contains(key)
+      || names.contains("memory.process.unavailable")
+      || config.metrics.len() == 65_536
+    {
+      return Err(ProfilerError::Invalid(format!(
+        "reserve a free process memory definition for {key} and memory.process.unavailable"
+      )));
+    }
+    config.metrics.push(MetricDefinition {
+      id: MetricId(config.metrics.len() as u32 + 1),
+      key: key.into(),
+      unit: "bytes".into(),
+      stream: Stream::Resources,
+      kind: MetricKind::Counter,
+      aggregation: Aggregation::Last,
+    });
+  }
   return Ok(Profiler {
+    #[cfg(feature = "profiling-resources")]
+    process_interval,
     #[cfg(all(
       feature = "profiling-audio",
       any(

@@ -204,6 +204,17 @@ pub(super) fn write_trace(
     serde_json::to_writer(&mut *writer, &summary.gaps)?;
     writer.write_all(b",\"coverage\":")?;
     serde_json::to_writer(&mut *writer, &summary.coverage)?;
+    if let Some(memory) = &summary.process_memory {
+      // The latest reading may fall outside a saved window. Only the
+      // sampling policy applies to every range in the session.
+      writer.write_all(b",\"process_memory\":")?;
+      serde_json::to_writer(
+        &mut *writer,
+        &json!({
+          "measure": memory.measure, "interval_ns": memory.interval_ns,
+        }),
+      )?;
+    }
     if let Some(bounds) = window {
       writer.write_all(b",\"window\":")?;
       serde_json::to_writer(&mut *writer, bounds)?;
@@ -242,7 +253,13 @@ pub(super) fn coverage(
     {
       continue;
     }
-    let available = if pending && stream == Stream::Gpu {
+    let available = if stream == Stream::Resources
+      && summary.process_memory.is_some()
+    {
+      // This describes the collection policy. The latest query has its
+      // own status, which must not overwrite earlier successful readings.
+      CoverageStatus::Sampled
+    } else if pending && stream == Stream::Gpu {
       CoverageStatus::Pending
     } else if device && summary.gpu.values().any(|total| total.unsupported > 0)
     {

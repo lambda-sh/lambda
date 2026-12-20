@@ -5,6 +5,7 @@ mod buffer;
 mod dictionary;
 mod gpu;
 mod manual;
+mod process;
 mod rolling;
 mod shutdown;
 mod snapshot;
@@ -50,6 +51,7 @@ pub use manual::{
   SessionClock,
   SessionError,
 };
+pub use process::ProcessSampler;
 pub use rolling::{
   HistoryLimits,
   Hitch,

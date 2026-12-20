@@ -26,6 +26,7 @@ use std::{
 
 use super::{
   dictionary::Dictionary,
+  process,
   rolling::{
     History,
     HistoryLimits,
@@ -344,6 +345,7 @@ impl ManualSession {
       snapshots,
       rolling,
       None,
+      None,
     );
   }
 
@@ -356,6 +358,7 @@ impl ManualSession {
   /// - `snapshots` - Reader mailbox and selected streams.
   /// - `rolling` - Optional retention bounds.
   /// - `samples` - Additional measurements drained by this session's worker.
+  /// - `process` - Optional process query isolated from the recorder.
   ///
   /// # Returns
   /// A session that finalizes both ordinary and background measurements.
@@ -369,6 +372,7 @@ impl ManualSession {
     snapshots: Option<(&Snapshots, &[Stream])>,
     rolling: Option<HistoryLimits>,
     samples: Option<Box<dyn SampleSource>>,
+    process: Option<process::ProcessSampler>,
   ) -> Result<Self, SessionError> {
     ACTIVE
       .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -379,7 +383,7 @@ impl ManualSession {
       return Err(SessionError::Invalid("specify at most 65536 metrics"));
     }
     let session = next_session()?;
-    let summary = Summary {
+    let mut summary = Summary {
       version: SUMMARY_VERSION,
       session,
       elapsed_ns: 0,
@@ -388,6 +392,7 @@ impl ManualSession {
       gaps: Vec::new(),
       scopes: Vec::new(),
       counters: Vec::new(),
+      process_memory: None,
       gpu: BTreeMap::new(),
     };
     summary.validate().map_err(SessionError::Summary)?;
@@ -406,8 +411,18 @@ impl ManualSession {
     if let Some(input) = &samples {
       tracks.insert(ThreadId(0), input.name().to_owned());
     }
-    let names = Arc::new(Mutex::new(tracks));
     let clock = SessionClock::new(read_nanoseconds);
+    let process = if let Some(sampler) = process {
+      let (memory, worker) = sampler.start(clock)?;
+      summary.process_memory = Some(memory);
+      if worker.is_some() {
+        tracks.insert(process::TRACK, "Process memory".to_owned());
+      }
+      worker
+    } else {
+      None
+    };
+    let names = Arc::new(Mutex::new(tracks));
     let (history, saver) = rolling
       .map(|limits| History::prepare(limits, config.max_events, clock))
       .transpose()?
@@ -423,6 +438,7 @@ impl ManualSession {
       summary,
       events,
       samples,
+      process,
       limit: config.max_events,
       source,
       passes: Vec::new(),
@@ -580,6 +596,7 @@ struct Capture {
   summary: Summary,
   events: Vec<(ThreadId, Event)>,
   limit: usize,
+  process: Option<process::Worker>,
   samples: Option<Box<dyn SampleSource>>,
   source: Option<Box<dyn GpuSource>>,
   passes: Vec<GpuPass>,
@@ -637,6 +654,20 @@ impl Capture {
     }
     if !full {
       self.passes.push(pass);
+    }
+  }
+
+  /// Accept a completed process query without waiting on the operating system.
+  fn sample_process(&mut self) {
+    if let (Some(worker), Some(memory)) =
+      (&mut self.process, &mut self.summary.process_memory)
+    {
+      let stop = self.stopped.get();
+      let now =
+        stop.map_or_else(|| self.clock.elapsed_ns(), |stop| stop.elapsed);
+      if let Some(observation) = worker.poll(memory, now, stop.is_some()) {
+        self.observe(observation);
+      }
     }
   }
 
@@ -775,6 +806,7 @@ impl Sink for Capture {
   }
 
   fn poll(&mut self) {
+    self.sample_process();
     self.drain_samples();
     let pending = self.collect(false);
     if let Some(history) = &mut self.history {
@@ -816,6 +848,8 @@ impl Sink for Capture {
       std::thread::yield_now();
     }
     self.samples = None;
+    self.sample_process();
+    self.process = None;
     while self.collect(false) {
       if start.elapsed() >= Duration::from_millis(250) {
         self.collect(true);

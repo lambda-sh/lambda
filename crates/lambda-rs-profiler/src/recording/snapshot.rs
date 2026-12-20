@@ -247,6 +247,7 @@ mod tests {
       gaps: Vec::new(),
       scopes: Vec::new(),
       counters: Vec::new(),
+      process_memory: None,
       gpu: BTreeMap::new(),
     };
     let mut dictionary = Dictionary::new(&[]);

@@ -36,6 +36,8 @@ pub enum ProfileStream {
   Physics,
   /// Enabled decode, device and playback paths.
   Audio,
+  /// Periodic process memory measurements with `profiling-resources`.
+  Resources,
 }
 
 /// Fixed capacities reserved when a manual recording starts.
@@ -99,6 +101,23 @@ impl ProfilerBuilder {
   /// The updated builder.
   pub fn with_mode(mut self, mode: CaptureMode) -> Self {
     self.mode = Some(Ok(mode));
+    return self;
+  }
+
+  /// Configure the delay between process memory queries on a worker.
+  ///
+  /// # Arguments
+  /// - `interval` - At least one millisecond, representable as a `u64`
+  ///   nanosecond count. Defaults to one second.
+  ///
+  /// # Returns
+  /// The updated builder. Requires `profiling-resources` and the resources
+  /// stream. Slow queries skip missed periods without queuing more work.
+  pub fn with_process_memory_interval(
+    mut self,
+    interval: std::time::Duration,
+  ) -> Self {
+    self.process_interval = Some(interval);
     return self;
   }
 
@@ -235,6 +254,22 @@ impl ProfilerBuilder {
         "LAMBDA_PROFILE=automatic requires profiling-runtime and the runtime stream".into(),
       ));
     }
+    if let Some(interval) = self.process_interval {
+      if !cfg!(feature = "profiling-resources")
+        || !self.selected(ProfileStream::Resources)
+      {
+        return Err(ProfilerError::Invalid(
+          "enable profiling-resources and select the resources stream for process memory".into(),
+        ));
+      }
+      if interval < std::time::Duration::from_millis(1)
+        || u64::try_from(interval.as_nanos()).is_err()
+      {
+        return Err(ProfilerError::Invalid(
+          "process memory interval must fit in 1 millisecond to u64::MAX nanoseconds".into(),
+        ));
+      }
+    }
     if self.hitch_threshold.is_some_and(|duration| {
       duration.is_zero() || duration.as_nanos() > i64::MAX as u128
     }) {
@@ -321,6 +356,11 @@ impl ProfilerBuilder {
       }
       for stream in selected {
         let missing = match stream {
+          ProfileStream::Resources
+            if !cfg!(feature = "profiling-resources") =>
+          {
+            "profiling-resources"
+          }
           ProfileStream::Audio if !cfg!(feature = "profiling-audio") => {
             "profiling-audio"
           }

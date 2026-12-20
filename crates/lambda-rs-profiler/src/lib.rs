@@ -10,12 +10,17 @@
 #![allow(clippy::needless_return)]
 
 mod model;
+mod process;
 #[cfg(feature = "record")]
 pub mod recording;
 mod scopes;
 mod summary;
 
 pub use model::*;
+pub use process::{
+  ProcessMemory,
+  ProcessReading,
+};
 pub use scopes::{
   summarize_scopes,
   ScopeSpan,

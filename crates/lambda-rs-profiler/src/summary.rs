@@ -151,6 +151,9 @@ pub struct Summary {
   /// Observed counters in metric order.
   #[serde(default)]
   pub counters: Vec<CounterValue>,
+  /// Latest process sample and policy, absent when sampling was disabled.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub process_memory: Option<crate::ProcessMemory>,
   /// Device durations and unavailable results by pass name.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub gpu: BTreeMap<String, GpuTotals>,
@@ -191,6 +194,15 @@ impl Summary {
 
   /// Check dictionary uniqueness and all references before aggregation.
   pub(crate) fn validate(&self) -> Result<(), SummaryError> {
+    if self
+      .process_memory
+      .as_ref()
+      .is_some_and(|memory| !memory.valid(self.elapsed_ns))
+    {
+      return Err(SummaryError::Invalid(
+        "invalid process memory sample or interval".into(),
+      ));
+    }
     let mut definitions = HashMap::new();
     let mut names = HashSet::new();
     for metric in &self.metrics {

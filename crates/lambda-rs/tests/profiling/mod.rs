@@ -12,6 +12,8 @@ mod audio;
 mod launch;
 #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
 mod physics;
+#[cfg(feature = "profiling-resources")]
+mod process;
 
 use lambda::profiling::{
   ProfilerBuilder,
@@ -80,6 +82,7 @@ mod active {
       .join(format!("lambda-application-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let profiler = ProfilerBuilder::new()
+      .with_streams(&[ProfileStream::Application])
       .with_output_directory(&root)
       .with_counter("game.bytes", "bytes", CounterAggregation::Sum)
       .with_counter("game.peak", "items", CounterAggregation::Maximum)

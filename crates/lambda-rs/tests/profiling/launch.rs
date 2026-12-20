@@ -378,6 +378,10 @@ fn streams_require_individual_features() {
   for (stream, compiled) in [
     (ProfileStream::Application, true),
     (
+      ProfileStream::Resources,
+      cfg!(feature = "profiling-resources"),
+    ),
+    (
       ProfileStream::Audio,
       cfg!(all(
         feature = "profiling-audio",

@@ -63,6 +63,8 @@ pub use snapshot::{
   CounterStatistics,
   GpuDrawSupport,
   PassStatistics,
+  ProcessMemory,
+  ProcessMemoryStatus,
   ProfileSnapshot,
   ScopeStatistics,
   SnapshotWindow,
@@ -165,6 +167,7 @@ pub struct ProfilerBuilder {
   render_errors: bool,
   limits: RecordingLimits,
   history: Option<(std::time::Duration, usize)>,
+  process_interval: Option<std::time::Duration>,
   hitch_threshold: Option<std::time::Duration>,
   capture_tail: Option<std::time::Duration>,
   #[cfg(feature = "profiling-gpu")]
@@ -266,6 +269,8 @@ pub struct Profiler {
   mode: CaptureMode,
   #[cfg(feature = "profiling-core")]
   application: bool,
+  #[cfg(feature = "profiling-resources")]
+  process_interval: Option<std::time::Duration>,
   #[cfg(feature = "profiling-render")]
   render: bool,
   #[cfg(all(
@@ -362,6 +367,8 @@ impl Profiler {
       let source = None;
       let streams: Vec<_> = [
         (ProfileStream::Application, self.application),
+        #[cfg(feature = "profiling-resources")]
+        (ProfileStream::Resources, self.process_interval.is_some()),
         #[cfg(all(
           feature = "profiling-audio",
           any(
@@ -396,6 +403,16 @@ impl Profiler {
         feature = "audio-output-device"
       )))]
       let samples = None;
+      #[cfg(feature = "profiling-resources")]
+      let process = self.process_interval.map(|interval| {
+        return lambda_profiler::recording::ProcessSampler::new(
+          lambda_platform::process_memory::MEASURE,
+          interval,
+          lambda_platform::process_memory::sample,
+        );
+      });
+      #[cfg(not(feature = "profiling-resources"))]
+      let process = None;
       let session = ManualSession::start_with_samples(
         (*self.config).clone(),
         clock,
@@ -403,6 +420,7 @@ impl Profiler {
         Some((&self.snapshots, &streams)),
         self.history,
         samples,
+        process,
       )
       .map_err(translate)?;
       active::attach(
