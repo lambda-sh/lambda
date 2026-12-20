@@ -44,6 +44,9 @@ pub use history::{
   FramePeak,
   FramePercentile,
   FrameTrend,
+  PerformanceBaseline,
+  PerformanceChange,
+  PerformanceComparison,
   RecoveredSession,
   SessionReader,
 };

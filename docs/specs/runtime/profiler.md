@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-20T23:22:00Z"
-version: "0.1.10"
+last_updated: "2026-12-20T23:34:50Z"
+version: "0.1.11"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "b718cd6bd40e92b4232a14c36dbdecf24ecaa2bd"
+repo_commit: "4a390c25f29c26f77bb3de6cc115d9d50361d372"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -735,7 +735,11 @@ control. The following files serve distinct access patterns.
   check.
 - **Portable baseline.** Explicitly exported summary with comparison settings
   and coverage. Omit raw events, local paths, stack addresses, and recording
-  indexes.
+  indexes. Version 1 includes named aggregates, measurement policies,
+  coverage intervals, and streams with gaps. Reject path-like labels before
+  publishing. Keep application labels suitable for sharing. Load the file
+  through `PerformanceBaseline::open` in `lambda::profiling` and call
+  `compare` on a live or reopened snapshot outside the frame loop.
 
 #### Chrome Trace Event Export
 
@@ -841,6 +845,21 @@ event files.
   into a long recording, extract seconds 42 through 49. Read only the
   selected detail and the context needed to reconstruct boundary events.
   Open the result in a trace viewer to follow work across threads.
+
+For a full-session comparison, require a named workload. Match equal counts
+of complete frame intervals so a slowdown can change elapsed time. When both
+runs lack complete frames, require equal elapsed durations. A window or
+workload mismatch prevents a meaningful delta. Match each reference value
+by stable key, statistic, stream, unit, and aggregation. Require continuous
+coverage of each reference stream under a matching measurement policy.
+If one stream has a gap, report the gap and compare unaffected streams.
+
+A build or capture mode change produces a warning. Differences in hardware,
+platform, resolution, presentation, selected streams, detail, or sampling
+settings fail strict validation. Normal mode reports these differences with
+the available results. `compare --json` includes the observed value minus the
+reference, with a null percentage when the reference is zero. Output files
+must have a new destination to protect existing baselines and recordings.
 
 Return 0 on success, 1 on input, validation, or execution failure, and 2
 for invalid command syntax. Send diagnostics to standard error.
@@ -1099,7 +1118,9 @@ describe the order of work.
     checks balances before, during, and between recordings.
   - [ ] Manual, rolling, automatic, and continuous recording preserve
     selected intervals and report their actual coverage.
-  - [ ] Saved sessions support recovery, range export, and comparisons.
+  - [x] Saved sessions support [recovery](../../../crates/lambda-rs-profiler/tests/recovery.rs),
+    [range export](../../../crates/lambda-rs-profiler/tests/export.rs), and
+    [portable comparisons](../../../tools/lambda_profile/tests/comparison.rs).
   - [ ] Live and saved readers agree on finalized frames and missing data.
 - API Surface
   - [ ] Each public profiling feature automatically selects the core.
@@ -1275,6 +1296,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-20 (v0.1.11) — Specify portable baselines, comparable windows, and
+  strict validation across the offline tool and snapshot reader.
 - 2026-12-20 (v0.1.10) — Define finalized session selection and text and
   JSON output for offline session summaries.
 - 2026-12-20 (v0.1.9) — Define range export provenance and verify Chrome Trace

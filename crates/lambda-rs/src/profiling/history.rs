@@ -389,3 +389,106 @@ fn inspection(detail: lambda_profiler::FrameDetail) -> FrameInspection {
     passes,
   };
 }
+
+/// A portable performance reference loaded without a runtime or window.
+pub struct PerformanceBaseline(lambda_profiler::Baseline);
+
+/// A difference between equivalent measurements from two runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PerformanceChange {
+  /// Stable metric key.
+  pub key: String,
+  /// Aggregate within this metric.
+  pub statistic: String,
+  /// Unit shared by both measurements.
+  pub unit: String,
+  /// Reference measurement.
+  pub previous: f64,
+  /// Value in the current snapshot.
+  pub current: f64,
+  /// Current value minus the reference.
+  pub change: f64,
+  /// Relative change, absent for a zero reference.
+  pub percent: Option<f64>,
+  /// Whether either duration is a compacted estimate.
+  pub estimated: bool,
+}
+
+/// Measurements and diagnostics for a live or reopened snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PerformanceComparison {
+  /// Values matched by metric definition.
+  pub changes: Vec<PerformanceChange>,
+  /// Context differences such as a build change.
+  pub warnings: Vec<String>,
+  /// Missing or incompatible data that fails strict validation.
+  pub errors: Vec<String>,
+}
+
+impl PerformanceBaseline {
+  /// Load a portable JSON baseline independently of its original session.
+  ///
+  /// # Arguments
+  /// - `path` - File produced by `lambda-profile baseline`.
+  ///
+  /// # Returns
+  /// A reference suitable for comparing multiple snapshots.
+  ///
+  /// # Errors
+  /// Identifies unreadable, invalid or unsupported files.
+  pub fn open(path: impl AsRef<Path>) -> Result<Self, ProfilerError> {
+    let path = path.as_ref();
+    let error = |message: String| {
+      return ProfilerError::Recording(format!(
+        "{}: {message}",
+        path.display()
+      ));
+    };
+    let input =
+      std::fs::File::open(path).map_err(|cause| error(cause.to_string()))?;
+    return lambda_profiler::Baseline::read(input)
+      .map(Self)
+      .map_err(error);
+  }
+
+  /// Compare the whole snapshot with this reference outside hot paths.
+  ///
+  /// # Arguments
+  /// - `snapshot` - A live publication or reopened recording.
+  ///
+  /// # Returns
+  /// Compatible measurements and the same diagnostics as the offline tool.
+  ///
+  /// # Errors
+  /// Reports invalid measurements or nonportable labels.
+  pub fn compare(
+    &self,
+    snapshot: &ProfileSnapshot,
+  ) -> Result<PerformanceComparison, ProfilerError> {
+    let report = self
+      .0
+      .compare(&snapshot.0.summary)
+      .map_err(ProfilerError::Invalid)?;
+    let changes = report
+      .changes
+      .into_iter()
+      .map(|row| {
+        return PerformanceChange {
+          key: row.key,
+          statistic: row.statistic,
+          unit: row.unit,
+          previous: row.previous,
+          current: row.current,
+          change: row.change,
+          percent: row.percent,
+          estimated: row.estimated,
+        };
+      })
+      .collect();
+    return Ok(PerformanceComparison {
+      changes,
+      warnings: report.warnings,
+      errors: report.errors,
+    });
+  }
+}

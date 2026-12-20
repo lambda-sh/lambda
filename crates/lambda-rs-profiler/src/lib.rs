@@ -11,6 +11,7 @@
 #![allow(clippy::needless_return)]
 
 mod attribution;
+mod baseline;
 pub mod event;
 mod export;
 mod heap;
@@ -36,6 +37,11 @@ pub use attribution::{
   AllocationGroup,
   AllocationReport,
   ALLOCATION_SCOPE_LIMIT,
+};
+pub use baseline::{
+  Baseline,
+  Change,
+  Comparison,
 };
 pub use heap::{
   HeapReport,

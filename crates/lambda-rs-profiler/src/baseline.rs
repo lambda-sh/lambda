@@ -1,0 +1,573 @@
+//! Portable comparisons contain only named aggregates and their provenance.
+//! Never serialize a full Summary here. It may contain private stack data.
+
+use std::{
+  collections::{
+    HashMap,
+    HashSet,
+  },
+  io::{
+    Read,
+    Write,
+  },
+};
+
+use serde::{
+  Deserialize,
+  Serialize,
+};
+
+use crate::{
+  Aggregation,
+  Coverage,
+  CoverageStatus,
+  ProcessReading,
+  SessionMetadata,
+  StackPolicy,
+  Stream,
+  Summary,
+};
+
+const MAXIMUM_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The statistic disambiguates, for example, a user counter and a scope
+/// using the same name in different builds.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Statistic {
+  Counter,
+  Inclusive,
+  Exclusive,
+  Calls,
+  Median,
+  Tail,
+  Peak,
+  PassTime,
+  PassCount,
+  ProcessMemory,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Measurement {
+  key: String,
+  statistic: Statistic,
+  stream: Stream,
+  unit: String,
+  aggregation: Option<Aggregation>,
+  value: Option<f64>,
+  estimated: bool,
+}
+
+/// A standalone reference with no session identifiers or event locations.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Baseline {
+  version: u32,
+  settings: Option<SessionMetadata>,
+  elapsed_ns: u64,
+  frames: u64,
+  coverage: Vec<Coverage>,
+  gaps: Vec<Stream>,
+  process_interval_ns: Option<u64>,
+  stack_policy: Option<StackPolicy>,
+  measurements: Vec<Measurement>,
+}
+
+/// A comparable aggregate in the original measurement unit.
+#[derive(Debug, Serialize)]
+pub struct Change {
+  /// Stable key, independent of registration order.
+  pub key: String,
+  /// Aggregate within this key.
+  pub statistic: String,
+  /// Unit shared by both values.
+  pub unit: String,
+  /// Reference measurement.
+  pub previous: f64,
+  /// Observed measurement.
+  pub current: f64,
+  /// Observed minus reference.
+  pub change: f64,
+  /// Relative difference, absent for a zero reference.
+  pub percent: Option<f64>,
+  /// True if either duration came from compacted history.
+  pub estimated: bool,
+}
+
+/// Matched values and diagnostics. Strict mode rejects any errors.
+#[derive(Debug, Default, Serialize)]
+pub struct Comparison {
+  /// Deltas for compatible measurements.
+  pub changes: Vec<Change>,
+  /// Context differences that do not invalidate the measurement.
+  pub warnings: Vec<String>,
+  /// Missing or incompatible required data.
+  pub errors: Vec<String>,
+}
+
+/// Reject path-like application labels instead of changing a metric's
+/// identity or publishing a local filename.
+fn label(value: &str) -> Result<(), String> {
+  if value.trim().is_empty()
+    || value.contains(['/', '\\'])
+    || value.chars().any(char::is_control)
+  {
+    return Err("use portable labels without paths or control bytes".into());
+  }
+  return Ok(());
+}
+
+impl Baseline {
+  /// Build a reference from a validated session or snapshot.
+  ///
+  /// # Arguments
+  /// - `summary` - Measurements for one full observation window.
+  ///
+  /// # Returns
+  /// A portable reference including gaps and unavailable values.
+  ///
+  /// # Errors
+  /// Reports invalid summaries and nonportable identifiers.
+  pub fn from_summary(summary: &Summary) -> Result<Self, String> {
+    summary.validate().map_err(|error| error.to_string())?;
+    let definitions: HashMap<_, _> = summary
+      .metrics
+      .iter()
+      .map(|metric| (metric.id, metric))
+      .collect();
+    let mut measurements = Vec::new();
+    for counter in &summary.counters {
+      let definition = definitions[&counter.metric];
+      measurements.push(Measurement {
+        key: definition.key.clone(),
+        statistic: Statistic::Counter,
+        unit: definition.unit.clone(),
+        stream: definition.stream,
+        aggregation: Some(definition.aggregation),
+        value: Some(counter.value),
+        estimated: false,
+      });
+    }
+    for scope in &summary.scopes {
+      let definition = definitions[&scope.metric];
+      for (statistic, unit, value) in [
+        (Statistic::Inclusive, "ns", Some(scope.inclusive_ns)),
+        (Statistic::Exclusive, "ns", scope.self_ns),
+        (Statistic::Calls, "count", Some(scope.count)),
+      ] {
+        measurements.push(Measurement {
+          key: definition.key.clone(),
+          statistic,
+          unit: unit.into(),
+          stream: definition.stream,
+          aggregation: Some(definition.aggregation),
+          value: value.map(|time| time as f64),
+          estimated: false,
+        });
+      }
+    }
+    for (rank, statistic) in [
+      (50, Statistic::Median),
+      (99, Statistic::Tail),
+      (100, Statistic::Peak),
+    ] {
+      if let Some(duration) = summary.frames.percentile(rank) {
+        measurements.push(Measurement {
+          key: "frame".into(),
+          statistic,
+          stream: Stream::Runtime,
+          unit: "ns".into(),
+          aggregation: None,
+          value: Some(duration.duration_ns as f64),
+          estimated: duration.estimated,
+        });
+      }
+    }
+    for (key, pass) in &summary.gpu {
+      let valid = pass.measured > 0
+        && pass.disabled == 0
+        && pass.unsupported == 0
+        && pass.invalid == 0
+        && pass.exhausted == 0
+        && pass.lost == 0
+        && pass.timed_out == 0;
+      for (statistic, unit, value) in [
+        (Statistic::PassTime, "ns", pass.total_ns),
+        (Statistic::PassCount, "count", pass.measured),
+      ] {
+        measurements.push(Measurement {
+          key: key.clone(),
+          statistic,
+          stream: Stream::Gpu,
+          unit: unit.into(),
+          aggregation: Some(Aggregation::Sum),
+          value: valid.then_some(value as f64),
+          estimated: false,
+        });
+      }
+    }
+    if let Some(process) = &summary.process_memory {
+      measurements.push(Measurement {
+        key: process.measure.clone().unwrap_or_else(|| "process".into()),
+        statistic: Statistic::ProcessMemory,
+        stream: Stream::Resources,
+        unit: "bytes".into(),
+        aggregation: Some(Aggregation::Last),
+        value: match process.reading {
+          ProcessReading::Sampled { bytes, .. } => Some(bytes as f64),
+          _ => None,
+        },
+        estimated: false,
+      });
+    }
+    let baseline = Self {
+      version: 1,
+      settings: summary.metadata.clone(),
+      elapsed_ns: summary.elapsed_ns,
+      frames: summary.frames.count(),
+      coverage: summary.coverage.clone(),
+      gaps: summary.gaps.iter().map(|gap| gap.stream).collect(),
+      process_interval_ns: summary
+        .process_memory
+        .as_ref()
+        .map(|memory| memory.interval_ns),
+      stack_policy: summary
+        .allocation_stacks
+        .as_ref()
+        .map(|stacks| stacks.policy.clone()),
+      measurements,
+    };
+    baseline.validate()?;
+    return Ok(baseline);
+  }
+
+  /// Reject unrecognized schemas, duplicate rows and out-of-range coverage.
+  fn validate(&self) -> Result<(), String> {
+    if self.version != 1 {
+      return Err(format!("unsupported baseline version {}", self.version));
+    }
+    if self.coverage.iter().any(|span| {
+      span.start_ns > span.end_ns || span.end_ns.0 > self.elapsed_ns
+    }) {
+      return Err("invalid baseline coverage interval".into());
+    }
+    if let Some(context) = &self.settings {
+      if context.time_unit != "ns" {
+        return Err("expected baseline time in ns".into());
+      }
+      for value in [
+        &context.build,
+        &context.hardware,
+        &context.workload,
+        &context.presentation,
+      ]
+      .into_iter()
+      .flatten()
+      {
+        label(value)?;
+      }
+      label(&context.mode)?;
+      label(&context.platform)?;
+    }
+    if let Some(scope) =
+      self.stack_policy.as_ref().and_then(|p| p.scope.as_ref())
+    {
+      label(scope)?;
+    }
+    let mut identities = HashSet::new();
+    for measurement in &self.measurements {
+      label(&measurement.key)?;
+      label(&measurement.unit)?;
+      if !identities.insert((&measurement.key, measurement.statistic))
+        || measurement.value.is_some_and(|value| !value.is_finite())
+      {
+        return Err("invalid or duplicate baseline measurement".into());
+      }
+    }
+    return Ok(());
+  }
+
+  /// Load a bounded JSON reference without consulting its original project.
+  ///
+  /// # Arguments
+  /// - `source` - UTF-8 baseline document.
+  ///
+  /// # Returns
+  /// A validated portable baseline.
+  ///
+  /// # Errors
+  /// Reports oversized, unreadable, malformed or unsupported data.
+  pub fn read(source: impl Read) -> Result<Self, String> {
+    let mut bytes = Vec::new();
+    source
+      .take(MAXIMUM_BYTES + 1)
+      .read_to_end(&mut bytes)
+      .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAXIMUM_BYTES {
+      return Err("baseline exceeds 16 MiB".into());
+    }
+    let baseline: Self = serde_json::from_slice(&bytes)
+      .map_err(|error| format!("invalid baseline: {error}"))?;
+    baseline.validate()?;
+    return Ok(baseline);
+  }
+
+  /// Encode only the portable subset of the original measurements.
+  ///
+  /// # Arguments
+  /// - `destination` - Writable reference file.
+  ///
+  /// # Returns
+  /// Success after writing one bounded JSON document.
+  ///
+  /// # Errors
+  /// Reports encoding, size or output failures.
+  pub fn write(&self, mut destination: impl Write) -> Result<(), String> {
+    self.validate()?;
+    let mut data =
+      serde_json::to_vec(self).map_err(|error| error.to_string())?;
+    data.push(b'\n');
+    if data.len() as u64 > MAXIMUM_BYTES {
+      return Err("baseline exceeds 16 MiB".into());
+    }
+    return destination
+      .write_all(&data)
+      .map_err(|error| error.to_string());
+  }
+}
+
+/// Compare observation policies by membership, independent of registration.
+fn same_streams(left: &[Stream], right: &[Stream]) -> bool {
+  return left.iter().all(|stream| right.contains(stream))
+    && right.iter().all(|stream| left.contains(stream));
+}
+
+impl Baseline {
+  /// Check the union of the recorded ranges. Intentional sampling has
+  /// coverage under its policy. A missing interval must remain visible.
+  fn coverage_policy(&self, stream: Stream) -> Option<CoverageStatus> {
+    if self.gaps.contains(&stream) || self.elapsed_ns == 0 {
+      return None;
+    }
+    let mut ranges: Vec<_> = self
+      .coverage
+      .iter()
+      .filter(|span| span.stream == stream)
+      .collect();
+    ranges.sort_by_key(|span| span.start_ns);
+    let mut end = 0;
+    let mut policy = None;
+    for span in ranges {
+      if span.start_ns.0 > end
+        || policy.is_some_and(|value| value != span.status)
+        || !matches!(
+          span.status,
+          CoverageStatus::Complete | CoverageStatus::Sampled
+        )
+      {
+        return None;
+      }
+      policy = Some(span.status);
+      end = end.max(span.end_ns.0);
+    }
+    return policy.filter(|_| end == self.elapsed_ns);
+  }
+
+  /// Equal frame counts describe the same amount of frame-based work
+  /// even when one run takes longer. Timed runs need equal durations.
+  fn context(&self, observed: &Self, report: &mut Comparison) -> bool {
+    let mut comparable = true;
+    if self.frames != observed.frames
+      || (self.frames == 0 && self.elapsed_ns != observed.elapsed_ns)
+    {
+      report.errors.push("observation window differs".into());
+      comparable = false;
+    }
+    let (Some(reference), Some(current)) = (&self.settings, &observed.settings)
+    else {
+      report
+        .errors
+        .push("missing workload and recording settings".into());
+      return false;
+    };
+    if reference.workload.is_none() || reference.workload != current.workload {
+      report.errors.push("missing or different workload".into());
+      comparable = false;
+    }
+    if reference.build != current.build {
+      report.warnings.push(format!(
+        "build changed from {:?} to {:?}",
+        reference.build, current.build
+      ));
+    }
+    for (field, different) in [
+      ("hardware", reference.hardware != current.hardware),
+      ("platform", reference.platform != current.platform),
+      ("resolution", reference.resolution != current.resolution),
+      (
+        "presentation",
+        reference.presentation != current.presentation,
+      ),
+      (
+        "streams",
+        !same_streams(&reference.streams, &current.streams),
+      ),
+      (
+        "detail streams",
+        !same_streams(&reference.detail, &current.detail),
+      ),
+      (
+        "process sampling",
+        self.process_interval_ns != observed.process_interval_ns,
+      ),
+      ("stack sampling", self.stack_policy != observed.stack_policy),
+    ] {
+      if different {
+        report.errors.push(format!("{field} differs"));
+      }
+    }
+    if reference.mode != current.mode {
+      report.warnings.push("recording mode differs".into());
+    }
+    return comparable;
+  }
+
+  /// Compare by stable definition, independent of local identifiers.
+  ///
+  /// # Arguments
+  /// - `summary` - Current measurements for the same workload.
+  ///
+  /// # Returns
+  /// Comparable deltas and separate compatibility errors and warnings.
+  /// Callers requesting strict validation reject a nonempty error list.
+  ///
+  /// # Errors
+  /// Reports malformed input or nonportable labels.
+  pub fn compare(&self, summary: &Summary) -> Result<Comparison, String> {
+    self.validate()?;
+    let observed = Self::from_summary(summary)?;
+    let mut report = Comparison::default();
+    let comparable = self.context(&observed, &mut report);
+    if self.measurements.is_empty() {
+      report.errors.push("missing reference measurements".into());
+    }
+    let mut streams: HashSet<_> = self
+      .measurements
+      .iter()
+      .map(|metric| metric.stream)
+      .collect();
+    if let Some(settings) = &self.settings {
+      streams.extend(settings.streams.iter().copied());
+    }
+    let mut incomplete = HashSet::new();
+    for stream in streams {
+      let policy = self.coverage_policy(stream);
+      if policy.is_none() || policy != observed.coverage_policy(stream) {
+        report
+          .errors
+          .push(format!("incomplete {stream:?} coverage"));
+        incomplete.insert(stream);
+      }
+    }
+    report.errors.sort();
+    let current: HashMap<_, _> = observed
+      .measurements
+      .iter()
+      .map(|metric| ((&metric.key, metric.statistic), metric))
+      .collect();
+    for metric in &self.measurements {
+      let name = &metric.key;
+      let Some(other) = current.get(&(name, metric.statistic)) else {
+        report
+          .errors
+          .push(format!("missing {name} {:?}", metric.statistic));
+        continue;
+      };
+      if metric.unit != other.unit
+        || metric.stream != other.stream
+        || metric.aggregation != other.aggregation
+      {
+        report
+          .errors
+          .push(format!("incompatible definition for {name}"));
+        continue;
+      }
+      let (Some(previous), Some(current)) = (metric.value, other.value) else {
+        report.errors.push(format!("missing value for {name}"));
+        continue;
+      };
+      if !comparable || incomplete.contains(&metric.stream) {
+        continue;
+      }
+      let change = current - previous;
+      let percent = (previous != 0.0).then(|| change / previous * 100.0);
+      if !change.is_finite() || percent.is_some_and(|value| !value.is_finite())
+      {
+        report
+          .errors
+          .push(format!("difference out of range for {name}"));
+        continue;
+      }
+      report.changes.push(Change {
+        key: name.clone(),
+        statistic: format!("{:?}", metric.statistic).to_ascii_lowercase(),
+        unit: metric.unit.clone(),
+        previous,
+        current,
+        change,
+        percent,
+        estimated: metric.estimated || other.estimated,
+      });
+    }
+    return Ok(report);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::{
+    Gap,
+    ThreadId,
+    Timestamp,
+  };
+
+  /// Losing an event invalidates its own stream even if the coverage
+  /// span looks complete. Independent stream comparisons remain useful.
+  #[test]
+  fn gap_blocks_only_the_affected_measurements() {
+    let mut summary =
+      Summary::read(&include_bytes!("../tests/fixtures/summary.json")[..])
+        .unwrap();
+    summary.metadata = Some(SessionMetadata {
+      platform: "test".into(),
+      mode: "rolling".into(),
+      workload: Some("scene".into()),
+      time_unit: "ns".into(),
+      threads: 1,
+      capacity: 64,
+      max_events: 128,
+      ..Default::default()
+    });
+    let baseline = Baseline::from_summary(&summary).unwrap();
+    let mut data = Vec::new();
+    baseline.write(&mut data).unwrap();
+    let reopened = Baseline::read(data.as_slice()).unwrap();
+    assert!(reopened.compare(&summary).unwrap().errors.is_empty());
+    summary.gaps.push(Gap {
+      stream: Stream::Physics,
+      thread: ThreadId(1),
+      first: Timestamp(10),
+      last: Timestamp(20),
+      count: 1,
+    });
+    let report = reopened.compare(&summary).unwrap();
+    assert_eq!(report.errors, ["incomplete Physics coverage"]);
+    assert_eq!(report.changes.len(), 6);
+    assert!(report.changes.iter().all(|row| row.key != "physics.step"));
+    let mut invalid: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    invalid["version"] = serde_json::json!(9);
+    assert!(Baseline::read(invalid.to_string().as_bytes()).is_err());
+  }
+}

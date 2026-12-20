@@ -1092,6 +1092,17 @@ mod tests {
     assert_eq!(saved.sequence(), snapshot.sequence());
     assert_eq!(saved.frame_trends().len(), 1);
     assert_eq!(saved.frame_peak(), snapshot.frame_peak());
+    // An independent reference must yield the same comparison after the
+    // application reopens the recording, using only the public facade.
+    let path = root.join("reference.json");
+    let reference =
+      lambda_profiler::Baseline::from_summary(&snapshot.0.summary).unwrap();
+    reference.write(fs::File::create(&path).unwrap()).unwrap();
+    let baseline = profiling::PerformanceBaseline::open(&path).unwrap();
+    let report = baseline.compare(&snapshot).unwrap();
+    assert_eq!(report, baseline.compare(&saved).unwrap());
+    assert!(!report.changes.is_empty());
+    assert!(report.changes.iter().all(|row| row.change == 0.0));
     let peak = saved.frame_peak().unwrap();
     assert_eq!(peak.frame, 1);
     assert_eq!(

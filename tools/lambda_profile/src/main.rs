@@ -2,6 +2,7 @@
 
 #![allow(clippy::needless_return)]
 
+mod comparison;
 mod summary;
 
 use std::{
@@ -77,25 +78,53 @@ fn open_session(selector: &str) -> Result<SessionReader, Failure> {
   return Ok(reader);
 }
 
-/// Lambda's argument parser consumes positional values after the terminator.
-/// Accept bare paths and a terminator for dash-prefixed paths.
-fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
-  let summary = ArgumentParser::new("summary")
-    .with_description("Show a session directory or latest finalized run.")
+/// Each command reads the same session selector.
+fn command(name: &str, description: &str) -> ArgumentParser {
+  return ArgumentParser::new(name)
+    .with_description(description)
     .with_argument(
       Argument::new("session")
         .as_positional()
         .is_required(true)
         .with_description("Session directory or latest"),
+    );
+}
+
+fn machine_output() -> Argument {
+  return Argument::new("--json")
+    .with_type(ArgumentType::Boolean)
+    .with_description("Write machine-readable JSON to standard output");
+}
+
+/// Lambda's argument parser consumes positional values after the terminator.
+/// Keep option values together before forwarding bare session paths.
+fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
+  let summary = command("summary", "Show a session directory or latest run.")
+    .with_argument(machine_output());
+  let baseline = command("baseline", "Save a portable performance baseline.")
+    .with_argument(
+      Argument::new("--out")
+        .is_required(true)
+        .with_description("New baseline file"),
+    );
+  let compare = command("compare", "Compare a session to a saved baseline.")
+    .with_argument(
+      Argument::new("reference")
+        .as_positional()
+        .is_required(true)
+        .with_description("Portable baseline file"),
     )
     .with_argument(
-      Argument::new("--json")
+      Argument::new("--strict")
         .with_type(ArgumentType::Boolean)
-        .with_description("Write machine-readable JSON to standard output"),
-    );
+        .with_description("Reject missing or incompatible measurements"),
+    )
+    .with_argument(machine_output());
   let parser = ArgumentParser::new("lambda-profile")
     .with_description("Inspect saved Lambda profiling sessions.")
-    .with_subcommand(summary);
+    .with_subcommand(summary)
+    .with_subcommand(baseline)
+    .with_subcommand(compare);
   let mut tokens = arguments.into_iter();
   let mut options: Vec<_> = tokens.by_ref().take(2).collect();
   let mut positional = Vec::new();
@@ -103,6 +132,12 @@ fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
     if token == "--" {
       positional.extend(tokens);
       break;
+    } else if token == "--out" {
+      let value = tokens
+        .next()
+        .filter(|value| !value.starts_with('-'))
+        .ok_or_else(|| ArgsError::MissingValue(token.clone()))?;
+      options.push(format!("{token}={value}"));
     } else if token.starts_with('-') {
       options.push(token);
     } else {
@@ -137,16 +172,29 @@ fn run() -> Result<ExitCode, Failure> {
       return Ok(ExitCode::from(2));
     }
   };
-  let Some(("summary", options)) = parsed.subcommand() else {
-    return Err("expected summary command".into());
+  let Some((command, options)) = parsed.subcommand() else {
+    return Err("expected a profiling command".into());
   };
   let selector = options.get_string("session").ok_or("missing session")?;
   let reader = open_session(&selector)?;
-  summary::write_report(
-    reader.summary(),
-    options.get_bool("--json").unwrap_or(false),
-    &mut output,
-  )?;
+  let machine = options.get_bool("--json").unwrap_or(false);
+  match command {
+    "summary" => summary::write_report(reader.summary(), machine, &mut output)?,
+    "baseline" => {
+      let file = options.get_string("--out").ok_or("missing destination")?;
+      comparison::save(&reader, Path::new(&file))?;
+    }
+    "compare" => {
+      let path = options.get_string("reference").ok_or("missing reference")?;
+      let valid =
+        comparison::compare(&reader, Path::new(&path), machine, &mut output)?;
+      if !valid && options.get_bool("--strict").unwrap_or(false) {
+        output.flush()?;
+        return Ok(ExitCode::FAILURE);
+      }
+    }
+    _ => return Err("unknown command".into()),
+  }
   output.flush()?;
   return Ok(ExitCode::SUCCESS);
 }
