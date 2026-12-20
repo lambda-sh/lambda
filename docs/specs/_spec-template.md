@@ -141,9 +141,9 @@ path that demonstrates the implementation.
   expected outcomes. Explain what each scenario establishes and identify
   any limitations.
 
-| Requirement   | Verification scenario | Test layer | Expected result |
-| ------------- | --------------------- | ---------- | --------------- |
-| <requirement> | <scenario>            | <layer>    | <outcome>       |
+| Requirement | Verification scenario     | Test layer | Expected result                |
+| ----------- | ------------------------- | ---------- | ------------------------------ |
+| REQ-1       | Register a duplicate name | Unit       | Error, original entry retained |
 
 - Specify focused unit, public API integration, runtime, and reference-model
   tests where appropriate. Include commands with the relevant Cargo features.

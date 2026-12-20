@@ -172,20 +172,20 @@ Pull requests MUST:
 Use the repo-local Codex skills for detailed documentation and development
 workflows appropriate to the requested task.
 
-- Use `.codex/skills/specification-authoring/SKILL.md` for designing, drafting,
+- Use `.agents/skills/specification-authoring/SKILL.md` for designing, drafting,
   or revising technical specifications.
-- Use `.codex/skills/long-lived-docs-authoring/SKILL.md` for metadata, style,
+- Use `.agents/skills/long-lived-docs-authoring/SKILL.md` for metadata, style,
   and maintenance of specs, roadmaps, guides, and other durable Markdown
   documents.
-- Use `.codex/skills/tutorial-authoring/SKILL.md` for step-by-step tutorials
+- Use `.agents/skills/tutorial-authoring/SKILL.md` for step-by-step tutorials
   in `docs/tutorials/`.
-- Use `.codex/skills/implementation-planning/SKILL.md` when producing or
+- Use `.agents/skills/implementation-planning/SKILL.md` when producing or
   revising a feature's implementation plan.
-- Use `.codex/skills/feature-implementation/SKILL.md` when implementing a
+- Use `.agents/skills/feature-implementation/SKILL.md` when implementing a
   specification or feature plan.
-- Use `.codex/skills/feature-verification/SKILL.md` for designing or running
+- Use `.agents/skills/feature-verification/SKILL.md` for designing or running
   feature tests, measuring coverage, and verifying demos.
-- Use `.codex/skills/pull-request-preparation/SKILL.md` when preparing a pull
+- Use `.agents/skills/pull-request-preparation/SKILL.md` when preparing a pull
   request for review.
 - Keep repo-wide policy in this file and detailed workflows in the relevant
   skills.

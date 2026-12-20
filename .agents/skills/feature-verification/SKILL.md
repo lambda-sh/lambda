@@ -33,21 +33,28 @@ responsibilities.
 ## Select Cargo configurations
 
 Inspect the affected manifests and the actual feature graph. Cover default
-or feature-disabled behavior, directly affected granular features, and
-relevant umbrella compositions. Test release-only or debug-only behavior
-when the contract or feature gating depends on build mode. Use compatible
-feature combinations and applicable platforms.
+and supported feature-disabled behavior, directly affected granular
+features, and relevant umbrella compositions. If default features enable
+the behavior under test, add a separate supported feature-disabled run
+using `--no-default-features`. Re-enable only companion features needed by
+that configuration. Confirm that the target feature is absent from the
+resolved graph, including any transitive or umbrella activation. If the
+feature cannot be disabled in a supported build, record that constraint.
+Test release-only or debug-only behavior when the contract or feature
+gating depends on build mode.
 
 For a feature in `lambda-rs`, select the relevant command forms below.
 Replace the feature placeholders with manifest names before running them.
 
 ```sh
 cargo test -p lambda-rs
+cargo test -p lambda-rs --no-default-features --features <companion-features>
 cargo test -p lambda-rs --features <granular-feature>
 cargo test -p lambda-rs --features <umbrella-feature>
 cargo clippy -p lambda-rs --all-targets --features <granular-feature> -- -D warnings
 ```
 
+Omit the companion feature argument when no companion is required.
 Add targeted test filters or `--release` when needed. Use the owning crate
 and its actual entry points for platform shims and other crates.
 

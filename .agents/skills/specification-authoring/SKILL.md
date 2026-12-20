@@ -7,7 +7,7 @@ description: Design, draft, or revise a Lambda technical specification, includin
 
 Produce a durable technical contract that a maintainer can evaluate and an
 implementer can follow. Apply `AGENTS.md` and
-`.codex/skills/long-lived-docs-authoring/SKILL.md` for repository rules,
+`.agents/skills/long-lived-docs-authoring/SKILL.md` for repository rules,
 metadata, and document style.
 
 ## Investigate the current implementation
@@ -54,7 +54,7 @@ Make each functional requirement independently verifiable. Use the
 requirements checklist for implementation evidence and map its requirements
 to focused test scenarios, expected outcomes, and test layers in the
 verification section. Consult
-`.codex/skills/feature-verification/SKILL.md` to choose meaningful coverage
+`.agents/skills/feature-verification/SKILL.md` to choose meaningful coverage
 and relevant feature configurations.
 
 Cover important failure modes and existing caller behavior. Identify manual
@@ -63,7 +63,7 @@ tests.
 
 Keep detailed implementation sequencing in a separate plan when requested
 or when the specification needs a companion development plan. Use
-`.codex/skills/implementation-planning/SKILL.md` for that deliverable.
+`.agents/skills/implementation-planning/SKILL.md` for that deliverable.
 
 ## Review before delivery
 

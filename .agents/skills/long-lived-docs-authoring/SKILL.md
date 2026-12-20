@@ -25,8 +25,8 @@ details in the main task prompt.
 1. Identify the document type and location.
    Use `docs/specs/_spec-template.md` for new specifications instead of
    starting from another spec. Consult
-   `.codex/skills/specification-authoring/SKILL.md` for specification design
-   and `.codex/skills/implementation-planning/SKILL.md` when developing a
+   `.agents/skills/specification-authoring/SKILL.md` for specification design
+   and `.agents/skills/implementation-planning/SKILL.md` when developing a
    companion implementation plan.
 2. Add or preserve the metadata header.
    Long-lived docs require YAML front matter with these fields:
