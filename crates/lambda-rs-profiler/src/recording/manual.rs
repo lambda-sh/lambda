@@ -73,7 +73,10 @@ pub struct ManualConfig {
   pub threads: usize,
   /// Fixed entries in each producer buffer.
   pub capacity: usize,
-  /// Maximum detailed events retained until finalization.
+  /// Stream successive segments instead of retaining one manual capture.
+  /// Requires the `segments` feature and excludes rolling history.
+  pub continuous: bool,
+  /// Maximum detailed events in a manual capture or continuous batch.
   pub max_events: usize,
   /// Optional application identity and detail settings. Effective limits,
   /// units, platform and stream selections are filled in at startup.
@@ -89,6 +92,7 @@ impl Default for ManualConfig {
       threads: 16,
       capacity: 1024,
       max_events: 65_536,
+      continuous: false,
       metadata: crate::SessionMetadata::default(),
       metrics: Vec::new(),
     };
@@ -384,6 +388,21 @@ impl ManualSession {
     if config.metrics.len() > 65_536 {
       return Err(SessionError::Invalid("specify at most 65536 metrics"));
     }
+    if config.continuous && (!cfg!(feature = "segments") || rolling.is_some()) {
+      return Err(SessionError::Invalid(
+        "continuous output requires segments and excludes rolling history",
+      ));
+    }
+    if config.continuous
+      && config
+        .metrics
+        .iter()
+        .any(|metric| metric.key.len() > 256 || metric.unit.len() > 256)
+    {
+      return Err(SessionError::Invalid(
+        "continuous metric names and units must fit in 256 bytes each",
+      ));
+    }
     let session = next_session()?;
     let mut metadata = config.metadata;
     metadata.platform =
@@ -395,7 +414,9 @@ impl ManualSession {
     if source.is_some() && !metadata.streams.contains(&Stream::Gpu) {
       metadata.streams.push(Stream::Gpu);
     }
-    if metadata.mode.is_empty() {
+    if config.continuous {
+      metadata.mode = "continuous".into();
+    } else if metadata.mode.is_empty() {
       metadata.mode = if rolling.is_some() {
         "rolling"
       } else {
@@ -434,6 +455,7 @@ impl ManualSession {
       frames: crate::FrameHistory::default(),
       last_publication: None,
       capture_count: 0,
+      continuous: None,
       version: SUMMARY_VERSION,
       session,
       elapsed_ns: 0,
@@ -450,7 +472,7 @@ impl ManualSession {
     };
     summary.validate().map_err(SessionError::Summary)?;
     let mut events = Vec::new();
-    let reservation_size = if rolling.is_some() {
+    let reservation_size = if rolling.is_some() || config.continuous {
       0
     } else {
       config.max_events
@@ -491,12 +513,29 @@ impl ManualSession {
       })
       .transpose()?
       .unzip();
+    #[cfg(feature = "segments")]
+    let continuous = if config.continuous {
+      Some(super::continuous::Continuous::prepare(
+        &config.directory,
+        names.clone(),
+        &mut summary,
+        config.max_events,
+        prepare_heap,
+      )?)
+    } else {
+      None
+    };
     let sink = Capture {
+      #[cfg(feature = "segments")]
+      continuous,
       interval_metric,
       history,
       publisher: snapshots
         .map(|(reader, enabled)| reader.begin(session, enabled))
-        .or_else(|| rolling.map(|_| Snapshots::default().begin(session, &[]))),
+        .or_else(|| {
+          (rolling.is_some() || config.continuous)
+            .then(|| Snapshots::default().begin(session, &[]))
+        }),
       dictionary: Dictionary::new(&summary.metrics),
       directory: config.directory,
       names: names.clone(),
@@ -655,6 +694,8 @@ fn next_session() -> Result<SessionId, SessionError> {
 /// The background thread owns all uncompressed event detail. After reaching
 /// the limit it records only loss information bounded by thread and stream.
 struct Capture {
+  #[cfg(feature = "segments")]
+  continuous: Option<super::continuous::Continuous>,
   interval_metric: Option<crate::MetricId>,
   history: Option<History>,
   publisher: Option<Publisher>,
@@ -675,6 +716,43 @@ struct Capture {
 }
 
 impl Capture {
+  /// Account for each rejected record, including its original stream
+  /// and time, without delaying the next producer drain.
+  #[cfg(feature = "segments")]
+  fn stream(&mut self, record: crate::SegmentRecord) {
+    let Some(writer) = &mut self.continuous else {
+      return;
+    };
+    let Some(rejected) = writer.push(record, &mut self.summary) else {
+      return;
+    };
+    for lost in rejected {
+      let (thread, time) = lost.origin();
+      let stream = match lost {
+        crate::SegmentRecord::Host(_, event) => event.stream,
+        crate::SegmentRecord::Device(pass) => {
+          if !matches!(
+            pass.result,
+            PassResult::Measured { .. }
+              | PassResult::Disabled
+              | PassResult::Unsupported
+          ) {
+            // Missing results have already been counted when observed.
+            continue;
+          }
+          Stream::Gpu
+        }
+      };
+      self.loss(Gap {
+        thread,
+        stream,
+        first: time,
+        last: time,
+        count: 1,
+      });
+    }
+  }
+
   /// Keep device aggregations separate from host scopes and frame time.
   fn pass(&mut self, pass: GpuPass) {
     if pass.session != self.summary.session {
@@ -702,6 +780,14 @@ impl Capture {
         | PassResult::Disabled
         | PassResult::Unsupported
     );
+    #[cfg(feature = "segments")]
+    if self.continuous.is_some() {
+      if missing {
+        self.loss(gap);
+      }
+      self.stream(crate::SegmentRecord::Device(pass));
+      return;
+    }
     if let Some(history) = &mut self.history {
       history.pass(
         pass,
@@ -951,6 +1037,14 @@ impl Sink for Capture {
       }
     }
 
+    #[cfg(feature = "segments")]
+    if self.continuous.is_some() {
+      if let Some(publisher) = &mut self.publisher {
+        publisher.observe(event);
+      }
+      self.stream(crate::SegmentRecord::Host(thread, event));
+      return;
+    }
     if let Some(history) = &mut self.history {
       if let Some(publisher) = &mut self.publisher {
         publisher.observe(event);
@@ -1047,12 +1141,35 @@ impl Sink for Capture {
       .get()
       .map(|stop| stop.elapsed)
       .unwrap_or_else(|| self.clock.elapsed_ns());
+    #[cfg(feature = "segments")]
+    let continuous = self.continuous.take().map(|writer| {
+      let captures = writer.finish(&mut self.summary)?;
+      for entry in &captures {
+        self.summary.elapsed_ns = self.summary.elapsed_ns.max(entry.end_ns);
+      }
+      return Ok::<_, SessionError>(captures);
+    });
     let enabled = self
       .publisher
       .as_ref()
       .map_or(&[][..], |publisher| publisher.enabled.as_slice());
     let result = trace::finalize(&mut self.summary, &self.events, enabled)
       .and_then(|()| {
+        #[cfg(feature = "segments")]
+        if let Some(captures) = continuous {
+          let captures = captures?;
+          self.summary.capture_count = captures.len();
+          if let Some(publisher) = &mut self.publisher {
+            self.summary.scopes = publisher.scope_totals();
+            self.summary.validate().map_err(SessionError::Summary)?;
+            self.summary.last_publication = publisher.publish(
+              self.summary.clone(),
+              &mut self.dictionary,
+              true,
+            );
+          }
+          return trace::save_summary(&self.directory, &self.summary, captures);
+        }
         if let Some(history) = &mut self.history {
           history.poll(
             self.summary.elapsed_ns,
@@ -1108,4 +1225,99 @@ impl Sink for Capture {
     }
     let _ = self.result.set(result);
   }
+}
+
+/// Stall the real disk worker at name resolution. Both the producer and
+/// the consumer must progress before the writer can publish any files.
+#[cfg(all(test, feature = "segments"))]
+#[test]
+fn stalled_disk_preserves_producer_progress_and_bounds_memory() {
+  use crate::{
+    SessionReader,
+    Timestamp,
+  };
+  let root =
+    std::env::temp_dir().join(format!("lambda-stalled-{}", std::process::id()));
+  let snapshots = Snapshots::default();
+  let session = ManualSession::start_publishing(
+    ManualConfig {
+      directory: root.clone(),
+      continuous: true,
+      max_events: 8,
+      threads: 1,
+      capacity: 1024,
+      ..Default::default()
+    },
+    None,
+    None,
+    Some((&snapshots, &[Stream::Application])),
+    None,
+  )
+  .unwrap();
+  let mut producer = session.register("game").unwrap();
+  let lock = session.names.lock().unwrap();
+  let start = Instant::now();
+  for sample in 1..=512 {
+    assert!(producer.record_named(Event {
+      metric: "requests",
+      stream: Stream::Application,
+      frame: None,
+      time: Timestamp(sample),
+      payload: super::Payload::Counter(sample as f64)
+    }));
+  }
+  let elapsed = start.elapsed();
+  let wait = Instant::now();
+  let live = loop {
+    if let Some(view) = snapshots.latest() {
+      if view
+        .summary
+        .counters
+        .first()
+        .is_some_and(|counter| counter.samples == 512)
+      {
+        break view;
+      }
+    }
+    assert!(
+      wait.elapsed() < Duration::from_secs(5),
+      "consumer waited on writer"
+    );
+    std::thread::sleep(Duration::from_millis(1));
+  };
+  let limits = live.summary.continuous.unwrap();
+  let retained = 512 - limits.dropped;
+  assert_eq!((limits.capacity, limits.queue_capacity), (8, 4));
+  assert!((32..=40).contains(&retained));
+  assert_eq!(live.summary.gaps.len(), 1);
+  let gap = live.summary.gaps[0];
+  assert_eq!(
+    (gap.stream, gap.thread, gap.count),
+    (Stream::Application, producer.thread(), limits.dropped)
+  );
+  assert_eq!(gap.last, Timestamp(512));
+  drop(lock);
+  // A partial tail still reaches disk after the worker resumes.
+  assert!(producer.record_named(Event {
+    metric: "resumed",
+    stream: Stream::Application,
+    frame: None,
+    time: Timestamp(513),
+    payload: super::Payload::Marker
+  }));
+  drop(producer);
+  let directory = session.stop().wait().unwrap();
+  let reader = SessionReader::open(&directory).unwrap();
+  let saved = reader.summary().continuous.unwrap();
+  assert_eq!(saved.written + saved.dropped, 513);
+  assert_eq!(saved.dropped, limits.dropped);
+  assert_eq!(reader.summary().counters[0].samples, 512);
+  let tail = crate::Segment::open(
+    directory.join(&reader.index().captures.last().unwrap().path),
+  )
+  .unwrap();
+  assert_eq!(tail.header.first_record, 512);
+  assert_eq!(tail.header.metrics[0].key, "resumed");
+  println!("512 accepted in {elapsed:?} while blocked, {retained} retained, {} dropped, {} bytes saved with tail",limits.dropped,saved.bytes);
+  std::fs::remove_dir_all(root).unwrap();
 }

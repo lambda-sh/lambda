@@ -17,7 +17,7 @@ pub enum CaptureMode {
   /// Save history and a tail when a complete frame meets the threshold.
   /// Requires `profiling-runtime` and the runtime stream.
   Automatic,
-  /// Write detail to a sequence of bounded segments.
+  /// Write detail to a sequence of bounded segments. Requires `profiling-continuous`.
   Continuous,
 }
 
@@ -91,7 +91,8 @@ pub struct RecordingLimits {
   pub threads: usize,
   /// Positive number of queued events per thread.
   pub capacity: usize,
-  /// Positive number of retained events across all streams.
+  /// Positive number of retained events across all streams. In continuous
+  /// mode this limits each segment to at most 4,096 events.
   pub max_events: usize,
 }
 
@@ -415,10 +416,12 @@ impl ProfilerBuilder {
         "capture tail must fit in 0 to i64::MAX nanoseconds".into(),
       ));
     }
-    if mode == CaptureMode::Continuous {
-      return Err(ProfilerError::Invalid(format!(
-        "LAMBDA_PROFILE mode {mode:?} is unavailable, choose off, manual, rolling or automatic"
-      )));
+    if mode == CaptureMode::Continuous
+      && !cfg!(feature = "profiling-continuous")
+    {
+      return Err(ProfilerError::Invalid(
+        "LAMBDA_PROFILE=continuous requires profiling-continuous".into(),
+      ));
     }
     if self.render_errors
       && (!cfg!(feature = "profiling-render-errors")

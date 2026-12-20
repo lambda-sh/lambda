@@ -5,18 +5,27 @@
 //!
 //! The default build only reads and analyzes measurements. The optional
 //! `record` feature adds bounded thread buffers and a background consumer.
-//! The `record-all` bundle enables all recorder features.
+//! Enable `segments` for the bounded continuous writer. Reading segments
+//! requires no recording features. The `record-all` bundle includes both.
 
 #![allow(clippy::needless_return)]
 
 mod attribution;
+pub mod event;
 mod heap;
 mod model;
 mod process;
 #[cfg(feature = "record")]
 pub mod recording;
 mod scopes;
+mod segment;
 mod session;
+pub use segment::{
+  Segment,
+  SegmentHeader,
+  SegmentRecord,
+  SegmentStatistics,
+};
 mod stacks;
 mod summary;
 mod trends;

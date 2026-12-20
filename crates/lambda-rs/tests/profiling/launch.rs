@@ -165,6 +165,46 @@ fn exercise(case: &str) {
         return;
       }
     }
+    #[cfg(not(feature = "profiling-continuous"))]
+    "continuous" => invalid_settings(&root, "profiling-continuous"),
+    #[cfg(feature = "profiling-continuous")]
+    "continuous" => {
+      let profiler = ProfilerBuilder::from_env()
+        .with_streams(&[ProfileStream::Application])
+        .with_limits(RecordingLimits {
+          threads: 1,
+          capacity: 64,
+          max_events: 2,
+        })
+        .build()
+        .unwrap();
+      assert_eq!(profiler.mode(), CaptureMode::Continuous);
+      let recording = profiler.start().unwrap();
+      assert!(recording.save_recent().is_err());
+      for value in 1..=7 {
+        profiling::counter!("game.items", value);
+      }
+      let directory = recording.stop().unwrap().wait().unwrap();
+      assert!(!directory.join("trace.json").exists());
+      let reader = profiling::SessionReader::open(&directory).unwrap();
+      let output = reader.snapshot().continuous_output().unwrap();
+      assert_eq!(
+        profiler.snapshot().unwrap().continuous_output(),
+        Some(output)
+      );
+      assert_eq!((output.segments, output.records, output.dropped), (4, 7, 0));
+      assert!(output.bytes > 0);
+      assert_eq!(
+        reader
+          .snapshot()
+          .counter("game.items", profiling::SnapshotWindow::Cumulative)
+          .unwrap()
+          .samples,
+        7
+      );
+      fs::remove_dir_all(directory.parent().unwrap()).unwrap();
+      return;
+    }
     "rolling" => {
       let output =
         PathBuf::from(std::env::var_os("LAMBDA_PROFILE_DIR").unwrap());

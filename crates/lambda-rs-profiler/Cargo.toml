@@ -16,4 +16,5 @@ serde_json = "1"
 [features]
 default = []
 record = []
-record-all = ["record"]
+segments = ["record"]
+record-all = ["record", "segments"]

@@ -72,6 +72,7 @@ fn complete_history_outlives_its_trace() {
     threads: 1,
     capacity: 131_072,
     max_events: 70_000,
+    continuous: false,
     metadata: SessionMetadata {
       workload: Some("late-frame".into()),
       build: Some("revision".into()),

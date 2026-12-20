@@ -64,7 +64,15 @@ impl CaptureEntry {
           && number.bytes().all(|byte| byte.is_ascii_digit())
           && number.parse::<u64>().is_ok()
       });
-    return (nested || path == "trace.json")
+    let segment = path
+      .strip_prefix("segments/")
+      .and_then(|tail| tail.strip_suffix(".lps"))
+      .is_some_and(|number| {
+        !number.starts_with('0')
+          && number.bytes().all(|byte| byte.is_ascii_digit())
+          && number.parse::<u64>().is_ok()
+      });
+    return (nested || segment || path == "trace.json")
       && self.start_ns <= self.end_ns
       && self.end_ns <= elapsed_ns
       && self.first_frame.is_some() == self.last_frame.is_some()
@@ -118,7 +126,10 @@ impl fmt::Display for ReadError {
 impl std::error::Error for ReadError {}
 
 /// Read a bounded file. A removed capture is different from invalid data.
-fn bytes(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, ReadError> {
+pub(crate) fn bytes(
+  path: &Path,
+  limit: u64,
+) -> Result<Option<Vec<u8>>, ReadError> {
   let file = match File::open(path) {
     Ok(file) => file,
     Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -268,6 +279,21 @@ impl SessionReader {
   /// Decode only a capture from this reader's validated index.
   fn trace(&self, entry: &CaptureEntry) -> Result<Option<Value>, ReadError> {
     let path = self.root.join(&entry.path);
+    if entry.path.ends_with(".lps") {
+      let Some(data) = bytes(&path, crate::segment::MAX_BYTES)? else {
+        return Ok(None);
+      };
+      let segment = crate::Segment::decode(&path, &data)?;
+      if segment.header.session != self.summary.session
+        || segment.header.entry() != *entry
+      {
+        return Err(ReadError::new(
+          &path,
+          "segment and session index disagree",
+        ));
+      }
+      return Ok(Some(segment.trace()));
+    }
     let Some(data) = bytes(&path, TRACE_BYTES)? else {
       return Ok(None);
     };

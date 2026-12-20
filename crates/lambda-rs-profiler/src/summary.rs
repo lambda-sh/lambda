@@ -205,6 +205,9 @@ pub struct Summary {
   /// Distribution and peak data independent of detailed events.
   #[serde(default)]
   pub frames: crate::FrameHistory,
+  /// Writer limits and accounting for continuous mode.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub continuous: Option<crate::SegmentStatistics>,
   /// Number of completed detail files at publication.
   #[serde(default)]
   pub capture_count: usize,

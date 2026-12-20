@@ -243,6 +243,7 @@ mod tests {
       frames: crate::FrameHistory::default(),
       last_publication: None,
       capture_count: 0,
+      continuous: None,
       process_memory: None,
       gpu: BTreeMap::new(),
     };

@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T22:24:19Z"
-version: "0.1.46"
+last_updated: "2026-12-20T22:36:11Z"
+version: "0.1.47"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "3b211c502cf720d100affaadd3f4ddb41dda1ca0"
+repo_commit: "b956f3e6f456b31369c5e22c5dbacbf0b167ba0a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -158,7 +158,8 @@ Usage examples
 Enable `profiling-core` to start a manual recording and use timed scopes,
 counters, and markers. The `profiling` bundle includes `profiling-core`,
 `profiling-runtime`, `profiling-render`, `profiling-gpu`, `profiling-physics`,
-`profiling-audio`, and `profiling-resources`. The `profiling-all` bundle
+`profiling-audio`, `profiling-resources`, and `profiling-continuous`.
+The `profiling-all` bundle
 includes `profiling`,
 `profiling-runtime-detail`,
 `profiling-render-detail`, `profiling-gpu-detail`, `profiling-render-errors`,
@@ -182,7 +183,9 @@ keeps capture disabled and skips device queries. Choose `manual` to
 prepare the profiler and call `start()` when the workload begins.
 Choose `rolling` to start recent history when an attached application
 runtime launches. Choose `automatic` with `profiling-runtime` to save
-hitches during play. The builder rejects unavailable modes and empty paths.
+hitches during play. Choose `continuous` with `profiling-continuous`
+to retain detail throughout a run. The builder rejects unavailable modes
+and empty paths.
 An unset directory uses `.cache/lambda/profiles`.
 
 ```rust
@@ -239,11 +242,25 @@ available history without adding losses. Check `lambda.gaps` for missing
 observations. Stopping completes pending saves and writes `summary.json`.
 Unsaved rolling detail expires when the session ends.
 
+For a gradual slowdown, attach a profiler built with
+`ProfilerBuilder::from_env()` and launch with `LAMBDA_PROFILE=continuous`.
+An attached runtime starts and stops the session. A standalone application
+can select `CaptureMode::Continuous` and call `start()` and `stop()` itself.
+Compiling the feature leaves continuous recording inactive until requested.
+
+The consumer rotates after `min(max_events, 4096)` records and flushes a
+partial segment at stop. Four batches can wait behind the disk writer.
+When the queue fills, the consumer discards a batch and reports losses by
+thread and stream. Counters and frame trends continue to update. Inspect
+`ProfileSnapshot::dropped` during play and `continuous_output()` on the
+final snapshot for written bytes, records, segments, and queue losses.
+
 Use `ProfilerBuilder::with_session_context` to supply the application build,
 workload, hardware, resolution, and presentation mode for comparisons.
 The recorder adds platform, stream selections, sampling policy, and limits.
 Each finalized session contains `summary.json` and `index.json`. The index
-links frame ranges to completed traces. Open the session directory with
+links frame ranges to completed traces or binary segments. Open the
+session directory with
 `lambda::profiling::SessionReader::open` and call `snapshot()` to query the
 final publication without loading events. Use `frame(session, frame)` to
 inspect retained scopes, counters, markers, and GPU passes.
@@ -911,14 +928,19 @@ callbacks before opening
 | Feature      | Purpose                                            | Expected runtime cost                        |
 | ------------ | -------------------------------------------------- | -------------------------------------------- |
 | `record`     | Collect events from registered threads.            | Fixed buffers, atomics, and a worker thread. |
-| `record-all` | Enable all recorder features (currently `record`). | Same as `record`.                            |
+| `record-all` | Combine `record` and `segments`.                   | Selected constituent costs only.             |
 | `segments`   | Extend `record` with the binary writer.            | Encoding, queue memory, and disk writes.     |
 
-The [continuous recording specification](specs/runtime/profiler.md#cargo-features)
-defines `segments` for continuous output. It joins `record-all` when
-the binary writer is available.
+Continuous mode uses a second worker and at most six batches of record
+storage, including the batch under construction and the one being written.
+Each `segments/<number>.lps` file carries its own metric and thread
+dictionary, session identity, time and frame bounds, ordered measurements,
+and Adler-32 checksum. Open one with `Segment::open` or read the session
+through `SessionReader` without enabling any recorder features.
 
 ## Changelog
+- 0.1.47 (2026-12-20) — Describe continuous launch, segment rotation, bounded
+  writer queues, and offline inspection.
 - 0.1.46 (2026-12-20) — Document finalized session lookup, frame trends,
   bounded percentile estimates, and exact trace queries.
 - 0.1.45 (2026-12-20) — Explain how to check allocator availability before

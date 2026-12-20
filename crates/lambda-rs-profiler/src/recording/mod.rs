@@ -2,6 +2,8 @@
 //! each producer outside measured work. Only the consumer invokes the sink.
 
 mod buffer;
+#[cfg(feature = "segments")]
+mod continuous;
 mod dictionary;
 mod gpu;
 mod heap;
@@ -73,52 +75,18 @@ pub use snapshot::{
   Snapshots,
 };
 
-pub use crate::Gap;
+pub use crate::{
+  event::{
+    Event,
+    Payload,
+  },
+  Gap,
+};
 use crate::{
-  FrameId,
-  MetricId,
-  ScopeId,
   Stream,
   ThreadId,
   Timestamp,
 };
-
-/// Data carried by a probe without owning strings or allocating storage.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Payload {
-  /// An instantaneous occurrence.
-  Marker,
-  /// A numeric sample in the definition's unit.
-  Counter(f64),
-  /// A completed scope. The enclosing event carries its end timestamp.
-  Scope {
-    /// Entry order on this producer.
-    id: ScopeId,
-    /// Enclosing scope on the same thread.
-    parent: Option<ScopeId>,
-    /// Monotonic entry timestamp.
-    start: Timestamp,
-    /// Number of children entered, including any lost completions.
-    child_count: u32,
-    /// One-based component instance in the runtime stack, when applicable.
-    component: Option<usize>,
-  },
-}
-
-/// A fixed-size observation referencing a metric identifier or label.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Event<Metric = MetricId> {
-  /// Coverage domain, also retained when a full ring rejects the event.
-  pub stream: Stream,
-  /// Dictionary reference for this observation.
-  pub metric: Metric,
-  /// Initiating frame, if any.
-  pub frame: Option<FrameId>,
-  /// Timestamp of emission relative to the recording origin.
-  pub time: Timestamp,
-  /// Probe-specific value.
-  pub payload: Payload,
-}
 
 /// The consumer receives events in producer order. Loss reports travel
 /// independently and carry their original timestamps.

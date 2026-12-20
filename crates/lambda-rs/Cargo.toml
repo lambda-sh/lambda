@@ -99,7 +99,8 @@ profiling-physics-detail = ["profiling-physics"]
 profiling-audio = ["profiling-core"]
 profiling-audio-detail = ["profiling-audio"]
 profiling-resources = ["profiling-core", "lambda-rs-platform/profile-process-memory"]
-profiling = ["profiling-resources", "profiling-core", "profiling-runtime", "profiling-render", "profiling-gpu", "profiling-physics", "profiling-audio"]
+profiling-continuous = ["profiling-core", "lambda-rs-profiler/segments"]
+profiling = ["profiling-continuous", "profiling-resources", "profiling-core", "profiling-runtime", "profiling-render", "profiling-gpu", "profiling-physics", "profiling-audio"]
 profiling-all = ["profiling", "profiling-runtime-detail", "profiling-render-detail", "profiling-gpu-detail", "profiling-physics-detail", "profiling-audio-detail", "profiling-render-errors", "profiling-allocator", "profiling-allocations", "profiling-heap-baseline", "profiling-allocation-scopes", "profiling-allocation-stacks"]
 
 # ---------------------------------- AUDIO ------------------------------------

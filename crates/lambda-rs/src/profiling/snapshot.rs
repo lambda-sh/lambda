@@ -55,6 +55,20 @@ pub struct StreamInterval {
   pub status: StreamStatus,
 }
 
+/// Final accounting for a continuous recording, excluding the summary
+/// and session index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContinuousOutput {
+  /// Number of completed segment files.
+  pub segments: usize,
+  /// Number of published host events and device results.
+  pub records: u64,
+  /// Total segment bytes, including headers and integrity checks.
+  pub bytes: u64,
+  /// Observations rejected at the writer queue.
+  pub dropped: u64,
+}
+
 /// A counter aggregated according to its registered rule.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CounterStatistics {
@@ -513,6 +527,25 @@ impl ProfileSnapshot {
           CoverageStatus::Lost => StreamStatus::Lost,
         },
       });
+  }
+
+  /// Read the size and completeness of a finished continuous recording.
+  ///
+  /// # Returns
+  /// Final segment totals, or `None` during recording or in other modes.
+  /// Use [`Self::dropped`] for live losses by stream.
+  pub fn continuous_output(&self) -> Option<ContinuousOutput> {
+    if !self.is_final() {
+      return None;
+    }
+    let summary = &self.0.summary;
+    let totals = summary.continuous?;
+    return Some(ContinuousOutput {
+      segments: summary.capture_count,
+      records: totals.written,
+      bytes: totals.bytes,
+      dropped: totals.dropped,
+    });
   }
 
   /// Count rejected measurements across all threads.

@@ -2,66 +2,21 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
-
+pub use crate::event::{
+  GpuPass,
+  PassResult,
+};
 use crate::{
   DrawSupport,
-  FrameId,
   GpuTotals,
+};
+#[cfg(test)]
+use crate::{
+  FrameId,
   SessionId,
   ThreadId,
   Timestamp,
 };
-
-/// Outcome of a single submitted render pass.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum PassResult {
-  /// A verified difference on the device clock.
-  Measured {
-    /// Elapsed nanoseconds without an implied host start time.
-    duration_ns: u64,
-  },
-  /// The device was created without a timestamp request.
-  Disabled,
-  /// The adapter cannot write timestamps.
-  Unsupported,
-  /// The pool had no free query pair.
-  Exhausted,
-  /// The period or timestamp difference was invalid.
-  Invalid,
-  /// The device failed to return the pair.
-  Lost,
-  /// The session's bounded final drain expired.
-  TimedOut,
-}
-
-/// Original work identity and its terminal measurement.
-#[derive(Clone, Debug, Serialize)]
-pub struct GpuPass {
-  /// Recording that submitted the work.
-  pub session: SessionId,
-  /// Frame that initiated the submission.
-  pub frame: FrameId,
-  /// One-based submission within this recording.
-  pub submission: u64,
-  /// One-based pass index within the submission.
-  pub pass: usize,
-  /// Owned display name resolved on the worker.
-  pub label: String,
-  /// Original device capability when the session requested GPU detail.
-  #[serde(skip_serializing_if = "Option::is_none")]
-  pub draw_support: Option<DrawSupport>,
-  /// Terminal status and duration when available.
-  #[serde(flatten)]
-  pub result: PassResult,
-  /// Host thread for reporting losses.
-  #[serde(skip)]
-  pub thread: ThreadId,
-  /// Host submission time for loss accounting only.
-  #[serde(skip)]
-  pub submitted: Timestamp,
-}
 
 impl GpuPass {
   /// Apply identical measurement and failure rules to a live interval

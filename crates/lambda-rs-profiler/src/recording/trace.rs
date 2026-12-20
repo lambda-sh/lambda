@@ -30,6 +30,7 @@ use super::{
   STREAMS,
 };
 use crate::{
+  event::trace_event,
   summarize_scopes,
   Coverage,
   CoverageStatus,
@@ -380,55 +381,13 @@ pub(super) fn coverage(
   return result;
 }
 
-/// Keep Lambda fields outside counter arguments. Chrome interprets every
-/// numeric argument of a counter as an additional series.
-fn trace_event(thread: ThreadId, event: Event, name: &str) -> Value {
-  let mut entry = json!({
-    "pid": 1, "tid": thread, "name": name, "cat": event.stream,
-    "lambda": { "frame": event.frame, "metric": event.metric, "end_ns":event.time },
-    "ts": event.time.0 as f64 / 1000.0,
-  });
-  match event.payload {
-    Payload::Marker => {
-      entry["ph"] = json!("I");
-      entry["s"] = json!("t");
-    }
-    Payload::Counter(value) => {
-      entry["ph"] = json!("C");
-      entry["args"] = json!({ "value": value });
-    }
-    Payload::Scope {
-      start,
-      id,
-      parent,
-      component,
-      ..
-    } => {
-      entry["ph"] = json!("X");
-      entry["ts"] = json!(start.0 as f64 / 1000.0);
-      entry["dur"] = json!((event.time.0 - start.0) as f64 / 1000.0);
-      entry["lambda"]["start_ns"] = json!(start);
-      entry["lambda"]["scope"] = json!(id);
-      entry["lambda"]["parent"] = json!(parent);
-      if let Some(frame) = event.frame {
-        entry["args"] = json!({ "frame": frame });
-      }
-      if let Some(instance) = component {
-        entry["lambda"]["component"] = json!(instance);
-        entry["args"]["component"] = json!(instance);
-      }
-    }
-  }
-  return entry;
-}
-
 /// Flush a complete sibling file before making it visible under its final
 /// name. An interrupted write leaves only a temporary file.
-fn publish(
+pub(super) fn publish(
   path: &Path,
   write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
 ) -> Result<(), SessionError> {
-  let temporary = path.with_extension("json.partial");
+  let temporary = path.with_added_extension("partial");
   let failure = |cause| SessionError::Storage {
     path: path.to_owned(),
     cause,

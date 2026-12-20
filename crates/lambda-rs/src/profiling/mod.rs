@@ -87,6 +87,7 @@ pub use snapshot::{
   AllocationStacks,
   AllocationTotals,
   AllocationVolume,
+  ContinuousOutput,
   CounterStatistics,
   GpuDrawSupport,
   PassStatistics,
@@ -418,11 +419,13 @@ impl Profiler {
     return active::save_recent(self);
   }
 
-  /// Start an attached history session only when the host has not already
+  /// Start an attached launch session only when the host has not already
   /// started this handle. Explicit host recordings remain host-owned.
   #[cfg(feature = "profiling-core")]
   pub(crate) fn launch(&self) -> Result<Option<Recording>, ProfilerError> {
-    if self.history.is_none() || active::owns(self) {
+    if matches!(self.mode, CaptureMode::Off | CaptureMode::Manual)
+      || active::owns(self)
+    {
       return Ok(None);
     }
     return self.start().map(Some);
