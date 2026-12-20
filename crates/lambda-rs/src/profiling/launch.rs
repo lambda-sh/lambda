@@ -43,6 +43,45 @@ pub enum ProfileStream {
   Allocations,
   /// Exclusive requested bytes and counts by innermost active scope.
   AllocationScopes,
+  /// Native stacks of selected successful requests through the wrapper.
+  AllocationStacks,
+}
+
+/// Choose allocation sites to retain in a session.
+///
+/// Size and innermost scope filters run before sampling. The seed selects
+/// the zero-based position within each block of eligible requests. Order
+/// across threads depends on their arrival at the allocator hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllocationStackPolicy {
+  /// Select one in this many eligible requests. Set to one for all.
+  pub every: u64,
+  /// Select position `seed % every` in each block.
+  pub seed: u64,
+  /// Smallest eligible size in bytes, at least one.
+  pub minimum_bytes: u64,
+  /// Largest eligible size in bytes, inclusive.
+  pub maximum_bytes: u64,
+  /// Optional exact name of the innermost scope, up to 256 bytes.
+  pub scope: Option<&'static str>,
+  /// Maximum return addresses per walk, from one to 32.
+  pub depth: usize,
+  /// Maximum attempts in one recording, from one to 256.
+  pub capacity: usize,
+}
+
+impl Default for AllocationStackPolicy {
+  fn default() -> Self {
+    return Self {
+      every: 1024,
+      seed: 0,
+      minimum_bytes: 1,
+      maximum_bytes: u64::MAX,
+      scope: None,
+      depth: 32,
+      capacity: 256,
+    };
+  }
 }
 
 /// Fixed capacities reserved when a manual recording starts.
@@ -120,6 +159,24 @@ impl ProfilerBuilder {
   /// [`ProfileStream::Allocations`] when enabling this option.
   pub fn with_allocation_totals(mut self, enabled: bool) -> Self {
     self.allocation_totals = Some(enabled);
+    return self;
+  }
+
+  /// Request native call stacks independently of heap totals and timings.
+  ///
+  /// # Arguments
+  /// - `policy` - Validated by [`ProfilerBuilder::build`]. Requires
+  ///   `profiling-allocation-stacks` and an installed profiling allocator.
+  ///   Include [`ProfileStream::AllocationStacks`] in explicit stream lists.
+  ///
+  /// # Returns
+  /// The updated builder. Selecting the stream alone samples the first
+  /// request of every 1024 and retains up to 256 attempts at depth 32.
+  pub fn with_allocation_stacks(
+    mut self,
+    policy: AllocationStackPolicy,
+  ) -> Self {
+    self.allocation_stacks = Some(policy);
     return self;
   }
 
@@ -276,6 +333,39 @@ impl ProfilerBuilder {
         "LAMBDA_PROFILE=automatic requires profiling-runtime and the runtime stream".into(),
       ));
     }
+    if let Some(policy) = self.allocation_stacks {
+      if !cfg!(feature = "profiling-allocation-stacks")
+        || !self.selected(ProfileStream::AllocationStacks)
+      {
+        return Err(ProfilerError::Invalid(
+          "enable profiling-allocation-stacks and include the allocation stacks stream".into(),
+        ));
+      }
+      if policy.every == 0
+        || policy.minimum_bytes == 0
+        || policy.maximum_bytes < policy.minimum_bytes
+      {
+        return Err(ProfilerError::Invalid(
+          "allocation stacks require every >= 1 and 1 <= minimum_bytes <= maximum_bytes".into(),
+        ));
+      }
+      if !(1..=32).contains(&policy.depth)
+        || !(1..=256).contains(&policy.capacity)
+      {
+        return Err(ProfilerError::Invalid(
+          "allocation stacks require depth 1..=32 and capacity 1..=256".into(),
+        ));
+      }
+      if policy
+        .scope
+        .is_some_and(|label| label.trim().is_empty() || label.len() > 256)
+      {
+        return Err(ProfilerError::Invalid(
+          "allocation stack scope must be nonblank and at most 256 bytes"
+            .into(),
+        ));
+      }
+    }
     if self.allocation_totals == Some(true)
       && (!cfg!(feature = "profiling-allocations")
         || !self.selected(ProfileStream::Allocations))
@@ -396,6 +486,11 @@ impl ProfilerBuilder {
       }
       for stream in selected {
         let missing = match stream {
+          ProfileStream::AllocationStacks
+            if !cfg!(feature = "profiling-allocation-stacks") =>
+          {
+            "profiling-allocation-stacks"
+          }
           ProfileStream::AllocationScopes
             if !cfg!(feature = "profiling-allocation-scopes") =>
           {
@@ -452,7 +547,7 @@ impl ProfilerBuilder {
     return Ok(mode);
   }
 
-  /// No explicit selection means all compiled streams.
+  /// With no list, availability is implicit. Heap streams still need opt-in.
   pub(super) fn selected(&self, stream: ProfileStream) -> bool {
     return self
       .streams

@@ -88,6 +88,7 @@ impl Balance {
 
 #[cfg(any(
   feature = "profiling-allocations",
+  feature = "profiling-allocation-stacks",
   feature = "profiling-allocation-scopes"
 ))]
 impl StartupHeap {
@@ -148,6 +149,7 @@ mod tests {
   /// discarding the captured change or reporting a false zero.
   #[cfg(any(
     feature = "profiling-allocations",
+    feature = "profiling-allocation-stacks",
     feature = "profiling-allocation-scopes"
   ))]
   #[test]

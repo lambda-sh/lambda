@@ -359,6 +359,8 @@ pub(crate) fn write_output(
   info: AudioCallbackInfo,
   mut callback: impl FnMut(&mut dyn AudioOutputWriter, AudioCallbackInfo),
 ) {
+  #[cfg(feature = "profiling-allocation-stacks")]
+  let _exclude_stacks = crate::profiling::AudioGuard::enter();
   #[cfg(feature = "profiling-audio")]
   let measurement = crate::profiling::audio::callback::Callback::begin();
   callback(writer, info);
@@ -544,6 +546,20 @@ mod tests {
       let mut adapter = OutputWriterAdapter {
         writer: &mut writer,
       };
+      // The exclusion covers user callbacks even without audio profiling.
+      #[cfg(feature = "profiling-allocation-stacks")]
+      {
+        let info = AudioCallbackInfo {
+          sample_rate: 48000,
+          channels: 2,
+          sample_format: AudioSampleFormat::F32,
+        };
+        assert!(!crate::profiling::AudioGuard::active());
+        write_output(&mut adapter, info, |_, _| {
+          assert!(crate::profiling::AudioGuard::active());
+        });
+        assert!(!crate::profiling::AudioGuard::active());
+      }
       assert_eq!(adapter.channels(), 2);
       assert_eq!(adapter.frames(), 3);
       adapter.clear();

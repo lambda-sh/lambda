@@ -249,6 +249,7 @@ mod tests {
       counters: Vec::new(),
       heap: None,
       allocation_scopes: None,
+      allocation_stacks: None,
       process_memory: None,
       gpu: BTreeMap::new(),
     };

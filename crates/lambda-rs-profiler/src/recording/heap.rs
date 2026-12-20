@@ -43,6 +43,17 @@ pub trait HeapSource: Send {
   /// # Returns
   /// The latest report, or `None` if an overlapping update requires a retry.
   fn read(&self) -> Option<HeapSample>;
+
+  /// Resolve newly retained stack samples on the recorder worker.
+  ///
+  /// # Arguments
+  /// - `_output` - Previous publication, extended only with complete samples.
+  ///
+  /// # Returns
+  /// False when a concurrent allocator transaction requires another poll.
+  fn read_stacks(&self, _output: &mut Option<crate::StackReport>) -> bool {
+    return true;
+  }
 }
 
 /// Reserved separately from application, audio, and process tracks.

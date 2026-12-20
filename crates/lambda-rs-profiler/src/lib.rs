@@ -16,6 +16,7 @@ mod process;
 #[cfg(feature = "record")]
 pub mod recording;
 mod scopes;
+mod stacks;
 mod summary;
 
 pub use attribution::{
@@ -36,6 +37,14 @@ pub use scopes::{
   summarize_scopes,
   ScopeSpan,
   ScopeTotals,
+};
+pub use stacks::{
+  StackFrame,
+  StackPolicy,
+  StackReport,
+  StackSample,
+  StackStatus,
+  STACK_CAPACITY,
 };
 pub use summary::{
   CounterValue,

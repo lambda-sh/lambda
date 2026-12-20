@@ -426,6 +426,8 @@ fn missing_allocator_preserves_application_work() {
       ProfileStream::Allocations,
       #[cfg(feature = "profiling-allocation-scopes")]
       ProfileStream::AllocationScopes,
+      #[cfg(feature = "profiling-allocation-stacks")]
+      ProfileStream::AllocationStacks,
     ])
     .build()
     .unwrap();
@@ -469,6 +471,22 @@ fn missing_allocator_preserves_application_work() {
       profiling::StreamStatus::Unsupported
     );
   }
+  #[cfg(feature = "profiling-allocation-stacks")]
+  {
+    assert_eq!(
+      view.allocation_stacks().unwrap().status,
+      profiling::AllocationStackStatus::MissingAllocator
+    );
+    assert_eq!(saved["allocation_stacks"]["status"], "missing_allocator");
+    assert_eq!(
+      view
+        .coverage(ProfileStream::AllocationStacks)
+        .next()
+        .unwrap()
+        .status,
+      profiling::StreamStatus::Unsupported
+    );
+  }
   assert_eq!(saved["heap"]["status"], "missing_allocator");
   assert!(saved["heap"].get("allocations").is_none());
   let disabled = ProfilerBuilder::new()
@@ -487,6 +505,58 @@ fn missing_allocator_preserves_application_work() {
   println!("verified missing allocator");
 }
 
+/// Reject policy errors before installing any recording state.
+#[test]
+fn stack_capture_requires_valid_policy_and_selection() {
+  use profiling::AllocationStackPolicy;
+  let valid = AllocationStackPolicy::default();
+  assert_eq!(
+    ProfilerBuilder::new()
+      .with_allocation_stacks(valid)
+      .build()
+      .is_ok(),
+    cfg!(feature = "profiling-allocation-stacks")
+  );
+  assert!(ProfilerBuilder::new()
+    .with_allocation_stacks(valid)
+    .with_streams(&[ProfileStream::Application])
+    .build()
+    .is_err());
+  for policy in [
+    AllocationStackPolicy { every: 0, ..valid },
+    AllocationStackPolicy { depth: 0, ..valid },
+    AllocationStackPolicy { depth: 33, ..valid },
+    AllocationStackPolicy {
+      capacity: 0,
+      ..valid
+    },
+    AllocationStackPolicy {
+      capacity: 257,
+      ..valid
+    },
+    AllocationStackPolicy {
+      minimum_bytes: 0,
+      ..valid
+    },
+    AllocationStackPolicy {
+      minimum_bytes: 8,
+      maximum_bytes: 4,
+      ..valid
+    },
+    AllocationStackPolicy {
+      scope: Some(" "),
+      ..valid
+    },
+  ] {
+    assert!(matches!(
+      ProfilerBuilder::new()
+        .with_allocation_stacks(policy)
+        .build(),
+      Err(ProfilerError::Invalid(_))
+    ));
+  }
+}
+
 /// Never pretend a compiled-out stream was enabled.
 #[test]
 fn streams_require_individual_features() {
@@ -496,6 +566,10 @@ fn streams_require_individual_features() {
   ));
   for (stream, compiled) in [
     (ProfileStream::Application, true),
+    (
+      ProfileStream::AllocationStacks,
+      cfg!(feature = "profiling-allocation-stacks"),
+    ),
     (
       ProfileStream::AllocationScopes,
       cfg!(feature = "profiling-allocation-scopes"),

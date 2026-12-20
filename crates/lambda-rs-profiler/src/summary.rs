@@ -157,6 +157,9 @@ pub struct Summary {
   /// Exclusive allocation volume by subsystem and static scope name.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub allocation_scopes: Option<crate::AllocationReport>,
+  /// Bounded local stack observations and coverage of selected requests.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub allocation_stacks: Option<crate::StackReport>,
   /// Latest process sample and policy, absent when sampling was disabled.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub process_memory: Option<crate::ProcessMemory>,
@@ -216,6 +219,15 @@ impl Summary {
     {
       return Err(SummaryError::Invalid(
         "invalid allocation scope groups".into(),
+      ));
+    }
+    if self
+      .allocation_stacks
+      .as_ref()
+      .is_some_and(|report| !report.valid())
+    {
+      return Err(SummaryError::Invalid(
+        "invalid allocation stack coverage".into(),
       ));
     }
     if let Some(crate::HeapReport::Measured(totals)) = self.heap {

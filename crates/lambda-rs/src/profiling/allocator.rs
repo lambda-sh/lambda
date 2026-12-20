@@ -14,23 +14,28 @@ use std::{
 
 #[cfg(not(any(
   feature = "profiling-allocations",
+  feature = "profiling-allocation-stacks",
   feature = "profiling-allocation-scopes",
   feature = "profiling-heap-baseline"
 )))]
 use super::ManualSession;
 #[cfg(feature = "profiling-allocation-scopes")]
 pub(super) mod scopes;
+#[cfg(feature = "profiling-allocation-stacks")]
+pub(super) mod stacks;
 #[cfg(feature = "profiling-heap-baseline")]
 pub(super) mod startup;
 #[cfg(feature = "profiling-heap-baseline")]
 pub use startup::StartupHeap;
 #[cfg(any(
   feature = "profiling-allocations",
+  feature = "profiling-allocation-stacks",
   feature = "profiling-allocation-scopes"
 ))]
 pub(super) mod totals;
 #[cfg(any(
   feature = "profiling-allocations",
+  feature = "profiling-allocation-stacks",
   feature = "profiling-allocation-scopes",
   feature = "profiling-heap-baseline"
 ))]
@@ -126,6 +131,7 @@ impl<Allocator> ProfilingAllocator<Allocator> {
     operation: impl FnOnce(&Allocator) -> ResultValue,
     #[cfg(any(
       feature = "profiling-allocations",
+      feature = "profiling-allocation-stacks",
       feature = "profiling-allocation-scopes",
       feature = "profiling-heap-baseline"
     ))]
@@ -133,22 +139,26 @@ impl<Allocator> ProfilingAllocator<Allocator> {
   ) -> ResultValue {
     #[cfg(any(
       feature = "profiling-allocations",
+      feature = "profiling-allocation-stacks",
       feature = "profiling-allocation-scopes",
       feature = "profiling-heap-baseline"
     ))]
     {
       #[cfg(any(
         feature = "profiling-allocations",
+        feature = "profiling-allocation-stacks",
         feature = "profiling-allocation-scopes"
       ))]
       let ticket = totals::begin();
       #[cfg(any(
         feature = "profiling-allocations",
+        feature = "profiling-allocation-stacks",
         feature = "profiling-allocation-scopes"
       ))]
       let recording = ticket != 0;
       #[cfg(not(any(
         feature = "profiling-allocations",
+        feature = "profiling-allocation-stacks",
         feature = "profiling-allocation-scopes"
       )))]
       let recording = false;
@@ -173,6 +183,7 @@ impl<Allocator> ProfilingAllocator<Allocator> {
           }
           #[cfg(any(
             feature = "profiling-allocations",
+            feature = "profiling-allocation-stacks",
             feature = "profiling-allocation-scopes"
           ))]
           if recording {
@@ -184,6 +195,7 @@ impl<Allocator> ProfilingAllocator<Allocator> {
     }
     #[cfg(not(any(
       feature = "profiling-allocations",
+      feature = "profiling-allocation-stacks",
       feature = "profiling-allocation-scopes",
       feature = "profiling-heap-baseline"
     )))]
@@ -230,6 +242,7 @@ unsafe impl<Allocator: GlobalAlloc> GlobalAlloc
       |inner| unsafe { inner.alloc(layout) },
       #[cfg(any(
         feature = "profiling-allocations",
+        feature = "profiling-allocation-stacks",
         feature = "profiling-allocation-scopes",
         feature = "profiling-heap-baseline"
       ))]
@@ -243,6 +256,7 @@ unsafe impl<Allocator: GlobalAlloc> GlobalAlloc
       |inner| unsafe { inner.alloc_zeroed(layout) },
       #[cfg(any(
         feature = "profiling-allocations",
+        feature = "profiling-allocation-stacks",
         feature = "profiling-allocation-scopes",
         feature = "profiling-heap-baseline"
       ))]
@@ -262,6 +276,7 @@ unsafe impl<Allocator: GlobalAlloc> GlobalAlloc
       |inner| unsafe { inner.realloc(pointer, layout, size) },
       #[cfg(any(
         feature = "profiling-allocations",
+        feature = "profiling-allocation-stacks",
         feature = "profiling-allocation-scopes",
         feature = "profiling-heap-baseline"
       ))]
@@ -277,6 +292,7 @@ unsafe impl<Allocator: GlobalAlloc> GlobalAlloc
       |inner| unsafe { inner.dealloc(pointer, layout) },
       #[cfg(any(
         feature = "profiling-allocations",
+        feature = "profiling-allocation-stacks",
         feature = "profiling-allocation-scopes",
         feature = "profiling-heap-baseline"
       ))]

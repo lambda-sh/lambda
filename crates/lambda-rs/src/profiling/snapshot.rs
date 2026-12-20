@@ -195,7 +195,114 @@ impl Profiler {
   }
 }
 
+/// Availability of the requested native stack stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllocationStackStatus {
+  /// The verified walker is available.
+  Available,
+  /// Install a profiling allocator in the application to observe requests.
+  MissingAllocator,
+  /// The target does not have a verified allocator-safe walker.
+  Unsupported,
+}
+
+/// A borrowed sample with raw addresses and optional symbols.
+#[derive(Clone, Copy, Debug)]
+pub struct AllocationStackSample<'a> {
+  /// Zero-based ordinal among eligible requests.
+  pub ordinal: u64,
+  /// Requested bytes.
+  pub bytes: u64,
+  /// More frames were available than the configured depth.
+  pub truncated: bool,
+  frames: &'a [lambda_profiler::StackFrame],
+}
+
+impl AllocationStackSample<'_> {
+  /// Access native frames from innermost to outermost.
+  ///
+  /// # Returns
+  /// An iterator of process-local addresses and optional descriptions.
+  pub fn frames(&self) -> impl ExactSizeIterator<Item = (u64, Option<&str>)> {
+    return self
+      .frames
+      .iter()
+      .map(|frame| (frame.address, frame.symbol.as_deref()));
+  }
+}
+
+/// Cumulative stack selection counts and immutable samples.
+#[derive(Clone, Copy, Debug)]
+pub struct AllocationStacks<'a> {
+  /// Availability of the walker and installed allocator.
+  pub status: AllocationStackStatus,
+  /// Requests matching the size and scope filters outside audio callbacks.
+  pub eligible: u64,
+  /// Requests selected by the sampling rule.
+  pub selected: u64,
+  /// Requests excluded during real-time audio callbacks.
+  pub excluded_audio: u64,
+  /// Selected requests on unsupported targets.
+  pub unsupported: u64,
+  /// Attempts that produced no usable frames.
+  pub failed: u64,
+  /// Selected requests beyond the retention limit.
+  pub dropped: u64,
+  /// Operations skipped due to reentry.
+  pub skipped: u64,
+  /// Samples that exceeded the depth limit.
+  pub truncated: u64,
+  /// Frames with no symbol description.
+  pub missing_symbols: u64,
+  samples: &'a [Arc<lambda_profiler::StackSample>],
+}
+
+impl AllocationStacks<'_> {
+  /// Inspect successful walks without copying symbols.
+  ///
+  /// # Returns
+  /// Samples in slot reservation order.
+  pub fn samples(
+    &self,
+  ) -> impl ExactSizeIterator<Item = AllocationStackSample<'_>> {
+    return self.samples.iter().map(|sample| AllocationStackSample {
+      ordinal: sample.ordinal,
+      bytes: sample.bytes,
+      truncated: sample.truncated,
+      frames: &sample.frames,
+    });
+  }
+}
+
 impl ProfileSnapshot {
+  /// Read allocation stack observations for the session.
+  ///
+  /// # Returns
+  /// The cumulative report or `None` if the stream has no publication.
+  pub fn allocation_stacks(&self) -> Option<AllocationStacks<'_>> {
+    use lambda_profiler::StackStatus;
+    let report = self.0.summary.allocation_stacks.as_ref()?;
+    return Some(AllocationStacks {
+      status: match report.status {
+        StackStatus::Available => AllocationStackStatus::Available,
+        StackStatus::MissingAllocator => {
+          AllocationStackStatus::MissingAllocator
+        }
+        StackStatus::Unsupported => AllocationStackStatus::Unsupported,
+      },
+      eligible: report.eligible,
+      selected: report.selected,
+      excluded_audio: report.excluded_audio,
+      unsupported: report.unsupported,
+      failed: report.failed,
+      dropped: report.dropped,
+      skipped: report.skipped,
+      truncated: report.truncated,
+      missing_symbols: report.missing_symbols,
+      samples: &report.samples,
+    });
+  }
+
   /// Inspect cumulative allocations by exclusive scope and subsystem.
   ///
   /// # Returns
@@ -538,5 +645,6 @@ pub(super) fn source(stream: ProfileStream) -> Stream {
     ProfileStream::Resources => Stream::Resources,
     ProfileStream::Allocations => Stream::Allocations,
     ProfileStream::AllocationScopes => Stream::AllocationScopes,
+    ProfileStream::AllocationStacks => Stream::AllocationStacks,
   };
 }

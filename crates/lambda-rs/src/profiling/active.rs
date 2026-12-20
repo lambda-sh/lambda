@@ -87,6 +87,12 @@ pub(super) fn build(
       .map_err(translate)?;
   }
   let application = builder.selected(ProfileStream::Application);
+  #[cfg(feature = "profiling-allocation-stacks")]
+  let allocation_stacks = builder.allocation_stacks.or_else(|| {
+    return (builder.streams.is_some()
+      && builder.selected(ProfileStream::AllocationStacks))
+    .then(super::AllocationStackPolicy::default);
+  });
   #[cfg(feature = "profiling-allocation-scopes")]
   let allocation_scopes = builder.streams.is_some()
     && builder.selected(ProfileStream::AllocationScopes);
@@ -236,6 +242,8 @@ pub(super) fn build(
     allocation_totals,
     #[cfg(feature = "profiling-allocation-scopes")]
     allocation_scopes,
+    #[cfg(feature = "profiling-allocation-stacks")]
+    allocation_stacks,
     #[cfg(feature = "profiling-resources")]
     process_interval,
     #[cfg(all(
@@ -407,11 +415,14 @@ pub(super) fn attach(
 pub(super) fn detach() {
   #[cfg(any(
     feature = "profiling-allocations",
+    feature = "profiling-allocation-stacks",
     feature = "profiling-allocation-scopes"
   ))]
   super::allocator::totals::deactivate();
   #[cfg(feature = "profiling-allocation-scopes")]
   super::allocator::scopes::select(0);
+  #[cfg(feature = "profiling-allocation-stacks")]
+  super::allocator::stacks::select(false);
   if let Some(mut state) = CURRENT.take() {
     #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
     if state.owner.audio {
@@ -536,18 +547,41 @@ pub(super) fn enter(label: &'static str) -> Option<Token> {
 }
 
 impl State {
-  /// Only an explicitly selected attribution stream needs untimed labels.
+  /// Attribution and a scope filter can both need untimed labels.
   fn attributing(&self) -> bool {
+    #[cfg(feature = "profiling-allocation-stacks")]
+    if self
+      .owner
+      .allocation_stacks
+      .and_then(|policy| policy.scope)
+      .is_some()
+    {
+      return true;
+    }
     #[cfg(feature = "profiling-allocation-scopes")]
     return self.registry.is_some();
     #[cfg(not(feature = "profiling-allocation-scopes"))]
     return false;
   }
 
+  /// Compare names at scope boundaries, outside the allocator hook.
+  #[cfg(feature = "profiling-allocation-stacks")]
+  fn update_filter(&self) {
+    if let Some(label) =
+      self.owner.allocation_stacks.and_then(|policy| policy.scope)
+    {
+      super::allocator::stacks::select(
+        self.stack.last().is_some_and(|scope| scope.label == label),
+      );
+    }
+  }
+
   /// Restore the previous exclusive origin without consulting the allocator.
   fn restore_origin(&self) {
+    #[cfg(feature = "profiling-allocation-stacks")]
+    self.update_filter();
     #[cfg(feature = "profiling-allocation-scopes")]
-    if self.attributing() {
+    if self.registry.is_some() {
       super::allocator::scopes::select(
         self.stack.last().map_or(0, |scope| scope.allocation_slot),
       );
@@ -581,10 +615,21 @@ impl State {
         self.producer.report_loss(stream, start);
       }
       #[cfg(feature = "profiling-allocation-scopes")]
-      if self.attributing() {
+      if self.registry.is_some() {
         super::allocator::scopes::select(usize::MAX);
         let time = self.now();
         self.producer.report_loss(Stream::AllocationScopes, time);
+      }
+      #[cfg(feature = "profiling-allocation-stacks")]
+      if self
+        .owner
+        .allocation_stacks
+        .and_then(|policy| policy.scope)
+        .is_some()
+      {
+        super::allocator::stacks::select(false);
+        let time = self.now();
+        self.producer.report_loss(Stream::AllocationStacks, time);
       }
       return None;
     };
@@ -607,6 +652,8 @@ impl State {
       component,
       children: 0,
     });
+    #[cfg(feature = "profiling-allocation-stacks")]
+    self.update_filter();
     return Some(Token {
       session: self.session,
       scope: identity,

@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T21:41:02Z"
-version: "0.1.43"
+last_updated: "2026-12-20T22:01:21Z"
+version: "0.1.44"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "d8faa9b334a9e4ab88a521e296788b86ea1050cd"
+repo_commit: "45a38c6fd59eb7968da892b14bd5b8a3cccf2b2d"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -163,8 +163,8 @@ includes `profiling`,
 `profiling-runtime-detail`,
 `profiling-render-detail`, `profiling-gpu-detail`, `profiling-render-errors`,
 `profiling-physics-detail`, `profiling-audio-detail`, `profiling-allocator`,
-`profiling-allocations`, `profiling-allocation-scopes`, and
-`profiling-heap-baseline`.
+`profiling-allocations`, `profiling-allocation-scopes`,
+`profiling-allocation-stacks`, and `profiling-heap-baseline`.
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -635,6 +635,44 @@ Inspect `dropped(ProfileStream::AllocationScopes)` for missing observations.
 The session summary and full manual trace preserve `allocation_scopes`.
 A shorter rolling window omits these session-wide aggregates.
 
+To identify individual allocation sites, enable
+`profiling-allocation-stacks`, install the wrapper, and select
+`ProfileStream::AllocationStacks`. By default, this samples the first
+request in each block of 1,024 eligible requests. For a focused capture,
+use a policy to walk every request of at least 64 KiB inside a texture
+loader. Include the stack stream in any explicit stream list.
+
+```rust
+use lambda::profiling::{AllocationStackPolicy, ProfilerBuilder};
+
+let profiler = ProfilerBuilder::new()
+  .with_allocation_stacks(AllocationStackPolicy {
+    every: 1,
+    minimum_bytes: 64 * 1024,
+    scope: Some("game.texture"),
+    ..Default::default()
+  })
+  .build()?;
+```
+
+The allocator excludes audio callbacks and filters successful requests by
+size and innermost scope before sampling. The zero-based sample position
+is `seed % every` in each block. Concurrent requests can arrive in different
+orders. Scope filtering works with timing and attribution disabled.
+Enabling stacks leaves heap totals independent.
+
+Each recording allows up to 256 attempts and 32 frames per walk. Lower
+`capacity` or `depth` to reduce work. Further selections increment
+`dropped` without walking. A worker resolves symbols and preserves raw
+addresses when names are unavailable. Only macOS on Apple Silicon has a
+verified walker. Other targets report unsupported selections.
+
+Inspect `ProfileSnapshot::allocation_stacks()` for eligibility, selected
+requests, truncated samples, failures, and excluded callbacks. The summary
+and full manual trace store the policy and samples in `allocation_stacks`.
+Keep these files local because addresses and symbol names can identify
+application code. Rolling windows omit session-wide stack samples.
+
 To track live requested bytes between recordings, enable
 `profiling-heap-baseline` and opt in when installing the global allocator.
 This feature works independently of `profiling-allocations`.
@@ -858,6 +896,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.44 (2026-12-20) — Document opt-in allocation stack sampling, size
+  and scope filters, bounded storage, and platform support.
 - 0.1.43 (2026-12-20) — Document exclusive allocation counts and bytes by scope,
   independent stream selection, and attribution limits.
 - 0.1.42 (2026-12-20) — Document opt-in startup heap accounting, session

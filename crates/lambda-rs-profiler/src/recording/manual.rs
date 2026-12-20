@@ -392,6 +392,7 @@ impl ManualSession {
       counters: Vec::new(),
       heap: None,
       allocation_scopes: None,
+      allocation_stacks: None,
       process_memory: None,
       gpu: BTreeMap::new(),
     };
@@ -671,13 +672,46 @@ impl Capture {
     }
   }
 
+  /// Aggregate missed observations independently of the producer queues.
+  fn heap_gap(&mut self, stream: crate::Stream, count: u64) {
+    let time = crate::Timestamp(self.stopped.get().map_or_else(
+      || self.clock.elapsed_ns(),
+      |stop| stop.elapsed.saturating_sub(1),
+    ));
+    self.loss(crate::Gap {
+      stream,
+      thread: heap::TRACK,
+      first: time,
+      last: time,
+      count,
+    });
+  }
+
   /// A live view can skip a concurrent update. Only the background worker
   /// retries on shutdown after new allocator observations have been disabled.
   fn sample_heap(&mut self) -> bool {
     let Some(source) = &self.heap else {
       return true;
     };
-    let Some(sample) = source.read() else {
+    let previous = self
+      .summary
+      .allocation_stacks
+      .as_ref()
+      .map_or(0, crate::StackReport::lost);
+    if !source.read_stacks(&mut self.summary.allocation_stacks) {
+      return false;
+    }
+    let lost = self
+      .summary
+      .allocation_stacks
+      .as_ref()
+      .map_or(0, crate::StackReport::lost)
+      .saturating_sub(previous);
+    let sample = source.read();
+    if lost != 0 {
+      self.heap_gap(crate::Stream::AllocationStacks, lost);
+    }
+    let Some(sample) = sample else {
       return false;
     };
     if let Some(scopes) = sample.scopes {
@@ -689,17 +723,7 @@ impl Capture {
       let missed = scopes.skipped().saturating_sub(previous);
       self.summary.allocation_scopes = Some(scopes);
       if missed > 0 {
-        let time = crate::Timestamp(self.stopped.get().map_or_else(
-          || self.clock.elapsed_ns(),
-          |stop| stop.elapsed.saturating_sub(1),
-        ));
-        self.loss(crate::Gap {
-          stream: crate::Stream::AllocationScopes,
-          thread: heap::TRACK,
-          first: time,
-          last: time,
-          count: missed,
-        });
+        self.heap_gap(crate::Stream::AllocationScopes, missed);
       }
     }
     let Some(report) = sample.totals else {

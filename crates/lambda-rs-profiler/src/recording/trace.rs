@@ -205,6 +205,12 @@ pub(super) fn write_trace(
     writer.write_all(b",\"coverage\":")?;
     serde_json::to_writer(&mut *writer, &summary.coverage)?;
     // Session-wide groups cannot describe a shorter rolling window.
+    if let Some(stacks) = &summary.allocation_stacks {
+      if window.is_none() {
+        writer.write_all(b",\"allocation_stacks\":")?;
+        serde_json::to_writer(&mut *writer, stacks)?;
+      }
+    }
     if let Some(scopes) = &summary.allocation_scopes {
       if window.is_none() {
         writer.write_all(b",\"allocation_scopes\":")?;
@@ -266,7 +272,15 @@ pub(super) fn coverage(
     {
       continue;
     }
-    let available = if stream == Stream::AllocationScopes {
+    let available = if stream == Stream::AllocationStacks {
+      match &summary.allocation_stacks {
+        Some(report) if report.status != crate::StackStatus::Available => {
+          CoverageStatus::Unsupported
+        }
+        Some(report) if report.policy.every > 1 => CoverageStatus::Sampled,
+        _ => CoverageStatus::Complete,
+      }
+    } else if stream == Stream::AllocationScopes {
       match &summary.allocation_scopes {
         Some(crate::AllocationReport::MissingAllocator) => {
           CoverageStatus::Unsupported

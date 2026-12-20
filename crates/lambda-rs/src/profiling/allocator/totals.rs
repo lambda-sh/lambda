@@ -39,7 +39,12 @@ static GENERATION: AtomicU64 = AtomicU64::new(1);
 struct Bank {
   #[cfg(feature = "profiling-allocation-scopes")]
   scopes: scopes::Slots,
-  #[cfg(feature = "profiling-allocation-scopes")]
+  #[cfg(feature = "profiling-allocation-stacks")]
+  stacks: super::stacks::Store,
+  #[cfg(any(
+    feature = "profiling-allocation-scopes",
+    feature = "profiling-allocation-stacks"
+  ))]
   totals_enabled: AtomicBool,
   leased: AtomicBool,
   writers: AtomicU64,
@@ -59,7 +64,12 @@ impl Bank {
     return Self {
       #[cfg(feature = "profiling-allocation-scopes")]
       scopes: scopes::Slots::new(),
-      #[cfg(feature = "profiling-allocation-scopes")]
+      #[cfg(feature = "profiling-allocation-stacks")]
+      stacks: super::stacks::Store::new(),
+      #[cfg(any(
+        feature = "profiling-allocation-scopes",
+        feature = "profiling-allocation-stacks"
+      ))]
       totals_enabled: AtomicBool::new(true),
       leased: AtomicBool::new(false),
       writers: AtomicU64::new(0),
@@ -103,11 +113,15 @@ impl Bank {
   /// A successful replacement contributes both layouts as one transaction.
   fn apply(&self, change: Change) {
     #[cfg(feature = "profiling-allocation-scopes")]
-    {
-      self.scopes.apply(change);
-      if !self.totals_enabled.load(Relaxed) {
-        return;
-      }
+    self.scopes.apply(change);
+    #[cfg(feature = "profiling-allocation-stacks")]
+    self.stacks.apply(change);
+    #[cfg(any(
+      feature = "profiling-allocation-scopes",
+      feature = "profiling-allocation-stacks"
+    ))]
+    if !self.totals_enabled.load(Relaxed) {
+      return;
     }
     match change {
       Change::Allocate(size) | Change::Zeroed(size) => {
@@ -205,6 +219,9 @@ pub(in crate::profiling) fn prepare(
   totals: bool,
   #[cfg(feature = "profiling-heap-baseline")] opening: StartupHeap,
   #[cfg(feature = "profiling-allocation-scopes")] names: Option<scopes::Names>,
+  #[cfg(feature = "profiling-allocation-stacks")] policy: Option<
+    crate::profiling::AllocationStackPolicy,
+  >,
 ) -> Result<(u64, Box<dyn HeapSource>), ProfilerError> {
   let source = |bank| Source {
     bank,
@@ -213,6 +230,8 @@ pub(in crate::profiling) fn prepare(
     opening,
     #[cfg(feature = "profiling-allocation-scopes")]
     names: names.clone(),
+    #[cfg(feature = "profiling-allocation-stacks")]
+    policy,
     #[cfg(feature = "profiling-allocation-scopes")]
     published: std::cell::Cell::new(None),
   };
@@ -235,10 +254,14 @@ pub(in crate::profiling) fn prepare(
       bank.reset();
       let ticket = generation * BANK_COUNT as u64 + index as u64;
       #[cfg(feature = "profiling-allocation-scopes")]
-      {
-        bank.scopes.reset(names.is_some());
-        bank.totals_enabled.store(totals, Relaxed);
-      }
+      bank.scopes.reset(names.is_some());
+      #[cfg(feature = "profiling-allocation-stacks")]
+      bank.stacks.reset(policy);
+      #[cfg(any(
+        feature = "profiling-allocation-scopes",
+        feature = "profiling-allocation-stacks"
+      ))]
+      bank.totals_enabled.store(totals, Relaxed);
       let source = source(Some(bank));
       return Ok((ticket, Box::new(source)));
     }
@@ -261,6 +284,8 @@ pub(in crate::profiling) fn deactivate() {
 /// The worker releases this lease after reading the final counts.
 struct Source {
   bank: Option<&'static Bank>,
+  #[cfg(feature = "profiling-allocation-stacks")]
+  policy: Option<crate::profiling::AllocationStackPolicy>,
   totals: bool,
   #[cfg(feature = "profiling-heap-baseline")]
   opening: StartupHeap,
@@ -284,6 +309,40 @@ impl Source {
 }
 
 impl HeapSource for Source {
+  #[cfg(feature = "profiling-allocation-stacks")]
+  fn read_stacks(
+    &self,
+    output: &mut Option<lambda_profiler::StackReport>,
+  ) -> bool {
+    let Some(policy) = self.policy else {
+      return true;
+    };
+    let counts = if let Some(bank) = self.bank {
+      let revision = bank.revision.load(SeqCst);
+      if bank.writers.load(SeqCst) != 0 {
+        return false;
+      }
+      let counts = bank.stacks.counts();
+      std::sync::atomic::fence(SeqCst);
+      if bank.writers.load(SeqCst) != 0
+        || bank.revision.load(SeqCst) != revision
+      {
+        return false;
+      }
+      counts
+    } else {
+      super::stacks::Counts::default()
+    };
+    super::stacks::publish(
+      output,
+      policy,
+      self.bank.map(|bank| &bank.stacks),
+      counts,
+      lambda_platform::stack::SUPPORTED,
+    );
+    return true;
+  }
+
   fn read(&self) -> Option<HeapSample> {
     let Some(bank) = self.bank else {
       return Some(HeapSample {
@@ -353,6 +412,8 @@ mod tests {
       StartupHeap::Disabled,
       #[cfg(feature = "profiling-allocation-scopes")]
       None,
+      #[cfg(feature = "profiling-allocation-stacks")]
+      None,
     )
     .unwrap();
     activate(first);
@@ -364,6 +425,8 @@ mod tests {
       #[cfg(feature = "profiling-heap-baseline")]
       StartupHeap::Disabled,
       #[cfg(feature = "profiling-allocation-scopes")]
+      None,
+      #[cfg(feature = "profiling-allocation-stacks")]
       None,
     )
     .unwrap();

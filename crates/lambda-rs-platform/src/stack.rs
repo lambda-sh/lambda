@@ -4,6 +4,18 @@
 //! capability check available when the native code is compiled out so a
 //! caller can distinguish missing build support from an unsupported target.
 
+#[cfg(feature = "profile-stack-capture")]
+mod slot;
+#[cfg(feature = "profile-stack-capture")]
+pub use slot::StackSlot;
+
+/// Whether this target has a verified allocator-safe native walker.
+pub const SUPPORTED: bool = cfg!(all(
+  feature = "profile-stack-capture",
+  target_os = "macos",
+  target_arch = "aarch64"
+));
+
 /// Maximum number of addresses retained in one observation.
 pub const MAX_DEPTH: usize = 32;
 

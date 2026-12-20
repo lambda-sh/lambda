@@ -25,12 +25,18 @@
 mod active;
 #[cfg(feature = "profiling-allocator")]
 mod allocator;
+#[cfg(all(
+  feature = "audio-output-device",
+  feature = "profiling-allocation-stacks"
+))]
+pub(crate) use allocator::stacks::AudioGuard;
 #[cfg(feature = "profiling-allocator")]
 pub use allocator::ProfilingAllocator;
 #[cfg(feature = "profiling-heap-baseline")]
 pub use allocator::StartupHeap;
 mod launch;
 pub use launch::{
+  AllocationStackPolicy,
   CaptureMode,
   ProfileStream,
   RecordingLimits,
@@ -64,6 +70,9 @@ pub(crate) use active::resources;
 pub(crate) use active::RuntimeFrame;
 #[cfg(feature = "profiling-core")]
 pub use snapshot::{
+  AllocationStackSample,
+  AllocationStackStatus,
+  AllocationStacks,
   AllocationTotals,
   AllocationVolume,
   CounterStatistics,
@@ -171,6 +180,7 @@ pub struct ProfilerBuilder {
   streams: Option<Vec<ProfileStream>>,
   detail: Vec<ProfileStream>,
   allocation_totals: Option<bool>,
+  allocation_stacks: Option<AllocationStackPolicy>,
   render_errors: bool,
   limits: RecordingLimits,
   history: Option<(std::time::Duration, usize)>,
@@ -280,6 +290,8 @@ pub struct Profiler {
   allocation_totals: bool,
   #[cfg(feature = "profiling-allocation-scopes")]
   allocation_scopes: bool,
+  #[cfg(feature = "profiling-allocation-stacks")]
+  allocation_stacks: Option<AllocationStackPolicy>,
   #[cfg(feature = "profiling-resources")]
   process_interval: Option<std::time::Duration>,
   #[cfg(feature = "profiling-render")]
@@ -352,6 +364,7 @@ impl Profiler {
 
   #[cfg(any(
     feature = "profiling-allocations",
+    feature = "profiling-allocation-stacks",
     feature = "profiling-allocation-scopes"
   ))]
   fn track_totals(&self) -> bool {
@@ -363,11 +376,16 @@ impl Profiler {
 
   #[cfg(any(
     feature = "profiling-allocations",
+    feature = "profiling-allocation-stacks",
     feature = "profiling-allocation-scopes"
   ))]
   fn track_heap(&self) -> bool {
     #[cfg(feature = "profiling-allocation-scopes")]
     if self.allocation_scopes {
+      return true;
+    }
+    #[cfg(feature = "profiling-allocation-stacks")]
+    if self.allocation_stacks.is_some() {
       return true;
     }
     return self.track_totals();
@@ -399,6 +417,7 @@ impl Profiler {
         feature = "profiling-heap-baseline",
         any(
           feature = "profiling-allocations",
+          feature = "profiling-allocation-stacks",
           feature = "profiling-allocation-scopes"
         )
       ))]
@@ -407,6 +426,7 @@ impl Profiler {
       let names = self.allocation_scopes.then(allocator::scopes::names);
       #[cfg(any(
         feature = "profiling-allocations",
+        feature = "profiling-allocation-stacks",
         feature = "profiling-allocation-scopes"
       ))]
       let (heap_ticket, heap) = if self.track_heap() {
@@ -416,6 +436,8 @@ impl Profiler {
           opening,
           #[cfg(feature = "profiling-allocation-scopes")]
           names.clone(),
+          #[cfg(feature = "profiling-allocation-stacks")]
+          self.allocation_stacks,
         )?;
         (ticket, Some(source))
       } else {
@@ -423,6 +445,7 @@ impl Profiler {
       };
       #[cfg(not(any(
         feature = "profiling-allocations",
+        feature = "profiling-allocation-stacks",
         feature = "profiling-allocation-scopes"
       )))]
       let heap = None;
@@ -441,6 +464,11 @@ impl Profiler {
         (ProfileStream::Allocations, self.allocation_totals),
         #[cfg(feature = "profiling-allocation-scopes")]
         (ProfileStream::AllocationScopes, self.allocation_scopes),
+        #[cfg(feature = "profiling-allocation-stacks")]
+        (
+          ProfileStream::AllocationStacks,
+          self.allocation_stacks.is_some(),
+        ),
         #[cfg(feature = "profiling-resources")]
         (ProfileStream::Resources, self.process_interval.is_some()),
         #[cfg(all(
@@ -516,6 +544,7 @@ impl Profiler {
       drop(streams);
       #[cfg(any(
         feature = "profiling-allocations",
+        feature = "profiling-allocation-stacks",
         feature = "profiling-allocation-scopes"
       ))]
       allocator::totals::activate(heap_ticket);
