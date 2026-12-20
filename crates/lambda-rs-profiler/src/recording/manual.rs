@@ -29,6 +29,7 @@ use super::{
   rolling::{
     History,
     HistoryLimits,
+    Output,
     SaveHandle,
   },
   shutdown::Stop,
@@ -556,7 +557,15 @@ impl Capture {
         | PassResult::Unsupported
     );
     if let Some(history) = &mut self.history {
-      history.pass(pass);
+      history.pass(
+        pass,
+        Output {
+          root: &self.directory,
+          summary: &self.summary,
+          names: &self.names,
+          gpu_enabled: true,
+        },
+      );
       if missing {
         self.loss(gap);
       }
@@ -598,6 +607,20 @@ impl Capture {
 impl Sink for Capture {
   fn observe(&mut self, observation: Observation) {
     let (thread, event) = match observation {
+      Observation::Hitch(hitch) => {
+        if let Some(history) = &mut self.history {
+          history.trigger(
+            hitch,
+            Output {
+              root: &self.directory,
+              summary: &self.summary,
+              names: &self.names,
+              gpu_enabled: self.source.is_some(),
+            },
+          );
+        }
+        return;
+      }
       Observation::Gap(gap) => return self.loss(gap),
       Observation::Event(thread, event) => (thread, event),
       Observation::Named(thread, event) => {
@@ -620,7 +643,16 @@ impl Sink for Capture {
       if let Some(publisher) = &mut self.publisher {
         publisher.observe(event);
       }
-      history.event(thread, event);
+      history.event(
+        thread,
+        event,
+        Output {
+          root: &self.directory,
+          summary: &self.summary,
+          names: &self.names,
+          gpu_enabled: self.source.is_some(),
+        },
+      );
     } else if self.events.len() + self.passes.len() < self.limit {
       if let Some(publisher) = &mut self.publisher {
         publisher.observe(event);
@@ -641,12 +673,18 @@ impl Sink for Capture {
     let pending = self.collect(false);
     if let Some(history) = &mut self.history {
       history.poll(
-        self.clock.elapsed_ns(),
+        self
+          .stopped
+          .get()
+          .map_or_else(|| self.clock.elapsed_ns(), |stop| stop.elapsed),
         pending,
         false,
-        &self.directory,
-        &self.summary,
-        &self.names,
+        Output {
+          root: &self.directory,
+          summary: &self.summary,
+          names: &self.names,
+          gpu_enabled: self.source.is_some(),
+        },
       );
     }
     if self.stopped.get().is_some() {
@@ -693,17 +731,22 @@ impl Sink for Capture {
             self.summary.elapsed_ns,
             false,
             true,
-            &self.directory,
-            &self.summary,
-            &self.names,
+            Output {
+              root: &self.directory,
+              summary: &self.summary,
+              names: &self.names,
+              gpu_enabled: self.source.is_some(),
+            },
           );
-          history.finish()?;
+          let publication = history.finish();
           if let Some(publisher) = &mut self.publisher {
             self.summary.scopes = publisher.scope_totals();
             self.summary.validate().map_err(SessionError::Summary)?;
             publisher.publish(self.summary.clone(), &mut self.dictionary, true);
           }
-          return trace::save_summary(&self.directory, &self.summary);
+          let directory = trace::save_summary(&self.directory, &self.summary)?;
+          publication?;
+          return Ok(directory);
         }
         if let Some(publisher) = &mut self.publisher {
           publisher.publish(self.summary.clone(), &mut self.dictionary, true);

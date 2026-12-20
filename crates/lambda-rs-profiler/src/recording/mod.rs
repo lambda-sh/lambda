@@ -51,6 +51,8 @@ pub use manual::{
 };
 pub use rolling::{
   HistoryLimits,
+  Hitch,
+  HitchBasis,
   SaveHandle,
   SavedCapture,
 };
@@ -116,6 +118,8 @@ pub enum Observation {
   Event(ThreadId, Event),
   /// Static label resolved by the consumer outside measured callbacks.
   Named(ThreadId, Event<&'static str>),
+  /// A frame crossed the configured threshold on the runtime thread.
+  Hitch(Hitch),
   /// Affected interval and count, even if no further event fits.
   Gap(Gap),
 }
@@ -259,6 +263,22 @@ impl Producer {
       Some(Observation::Named(self.thread, event)),
       event.stream,
       event.time,
+    );
+  }
+
+  /// Arm or extend a capture in producer order without copying history.
+  ///
+  /// # Arguments
+  /// - `hitch` - Completed frame and its measured trigger condition.
+  ///
+  /// # Returns
+  /// True on admission. A full ring reports runtime loss independently.
+  #[must_use]
+  pub fn trigger(&mut self, hitch: Hitch) -> bool {
+    return self.submit(
+      Some(Observation::Hitch(hitch)),
+      Stream::Runtime,
+      Timestamp(hitch.at_ns),
     );
   }
 

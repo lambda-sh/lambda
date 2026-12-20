@@ -527,8 +527,10 @@ impl ApplicationRuntime {
               feature = "profiling-runtime",
               feature = "profiling-gpu"
             ))]
-            let frame =
-              crate::profiling::RuntimeFrame::begin(profiler.as_ref());
+            let frame = crate::profiling::RuntimeFrame::begin(
+              profiler.as_ref(),
+              event_loop_policy,
+            );
             #[cfg(all(
               feature = "profiling-gpu",
               not(feature = "profiling-runtime")
@@ -637,8 +639,16 @@ impl ApplicationRuntime {
             },
             _ => None,
           },
-          WinitEvent::Suspended => None,
-          WinitEvent::Resumed => None,
+          WinitEvent::Suspended => {
+            #[cfg(feature = "profiling-runtime")]
+            crate::profiling::RuntimeFrame::suspend(profiler.as_ref(), true);
+            None
+          }
+          WinitEvent::Resumed => {
+            #[cfg(feature = "profiling-runtime")]
+            crate::profiling::RuntimeFrame::suspend(profiler.as_ref(), false);
+            None
+          }
           WinitEvent::MemoryWarning => None,
           // No RedrawEventsCleared in winit 0.29
           WinitEvent::LoopExiting => {

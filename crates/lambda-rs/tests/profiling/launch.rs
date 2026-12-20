@@ -136,6 +136,35 @@ fn exercise(case: &str) {
       assert!(!root.exists());
       return;
     }
+    "automatic" => {
+      use std::time::Duration;
+      for builder in [
+        ProfilerBuilder::new().with_hitch_threshold(Duration::ZERO),
+        ProfilerBuilder::new().with_hitch_threshold(Duration::MAX),
+        ProfilerBuilder::new().with_capture_tail(Duration::MAX),
+        ProfilerBuilder::from_env().with_streams(&[ProfileStream::Application]),
+      ] {
+        assert!(matches!(builder.build(), Err(ProfilerError::Invalid(_))));
+      }
+      #[cfg(not(feature = "profiling-runtime"))]
+      invalid_settings(&root, "profiling-runtime");
+      #[cfg(feature = "profiling-runtime")]
+      {
+        let profiler = ProfilerBuilder::from_env()
+          .with_hitch_threshold(Duration::from_millis(15))
+          .with_capture_tail(Duration::ZERO)
+          .build()
+          .unwrap();
+        assert_eq!(profiler.mode(), CaptureMode::Automatic);
+        let recording = profiler.start().unwrap();
+        profiling::marker!("no_complete_frame");
+        let directory = recording.stop().unwrap().wait().unwrap();
+        assert!(directory.join("summary.json").is_file());
+        assert!(!directory.join("captures").exists());
+        fs::remove_dir_all(directory.parent().unwrap()).unwrap();
+        return;
+      }
+    }
     "rolling" => {
       let output =
         PathBuf::from(std::env::var_os("LAMBDA_PROFILE_DIR").unwrap());

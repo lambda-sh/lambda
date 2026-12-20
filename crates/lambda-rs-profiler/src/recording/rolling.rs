@@ -2,6 +2,8 @@
 //! consumer owns eviction and freezing, and a separate writer owns the
 //! immutable copy until publication completes.
 
+mod automatic;
+
 use std::{
   collections::{
     BTreeMap,
@@ -32,6 +34,12 @@ use std::{
     Duration,
     Instant,
   },
+};
+
+use automatic::Automatic;
+pub use automatic::{
+  Hitch,
+  HitchBasis,
 };
 
 use super::{
@@ -234,6 +242,7 @@ impl Frozen {
 
 /// All mutable history is private to the recording worker.
 pub(super) struct History {
+  automatic: Automatic,
   entries: VecDeque<Entry>,
   limit: usize,
   duration_ns: u64,
@@ -266,6 +275,7 @@ impl History {
     };
     return Ok((
       Self {
+        automatic: Automatic::default(),
         entries,
         limit,
         duration_ns: config.duration.as_nanos() as u64,
@@ -328,7 +338,10 @@ impl History {
   }
 
   /// Preserve queued observations for the in-flight save before eviction.
-  fn push(&mut self, entry: Entry) {
+  fn push(&mut self, entry: Entry, output: Output<'_>) {
+    self
+      .automatic
+      .observe(&entry, self.limit, output, &mut self.number);
     self.accept();
     if let Some(frozen) = &mut self.frozen {
       frozen.include(&entry, self.limit);
@@ -348,14 +361,19 @@ impl History {
     }
   }
 
-  pub(super) fn event(&mut self, thread: ThreadId, event: Event) {
-    self.push(Entry::Host(thread, event));
+  pub(super) fn event(
+    &mut self,
+    thread: ThreadId,
+    event: Event,
+    output: Output<'_>,
+  ) {
+    self.push(Entry::Host(thread, event), output);
   }
 
-  pub(super) fn pass(&mut self, mut pass: GpuPass) {
+  pub(super) fn pass(&mut self, mut pass: GpuPass, output: Output<'_>) {
     // Bound owned label storage even if the source reused a large string.
     pass.label = pass.label.into_boxed_str().into_string();
-    self.push(Entry::Device(pass));
+    self.push(Entry::Device(pass), output);
   }
 
   /// Wait for one complete producer sweep after accepting the request.
@@ -365,12 +383,27 @@ impl History {
     now: u64,
     pending: bool,
     finished: bool,
-    root: &Path,
-    summary: &Summary,
-    names: &super::manual::Names,
+    output: Output<'_>,
   ) {
     self.accept();
-    self.expire(now);
+    // A trigger may have arrived just after the consumer swept its ring.
+    // Only expire history through a watermark preceding a complete sweep.
+    let watermark = if finished {
+      now
+    } else {
+      self.automatic.watermark
+    };
+    self.automatic.watermark = now;
+    self
+      .automatic
+      .poll(watermark, pending, finished, output, &mut self.number);
+    self.expire(watermark);
+    let Output {
+      root,
+      summary,
+      names,
+      ..
+    } = output;
     let Some(frozen) = &mut self.frozen else {
       return;
     };
@@ -414,6 +447,7 @@ impl History {
             actual_start_ns: frozen.start,
             actual_end_ns: end,
             gpu_pending: pending,
+            automatic: None,
           },
         );
         frozen.request.complete(result);
@@ -428,8 +462,17 @@ impl History {
         .join()
         .map_err(|_| SessionError::Recorder(RecorderError::ConsumerFailed))?;
     }
-    return Ok(());
+    return self.automatic.finish();
   }
+}
+
+/// Immutable publication inputs borrowed only by the consumer.
+#[derive(Clone, Copy)]
+pub(super) struct Output<'a> {
+  pub root: &'a Path,
+  pub summary: &'a Summary,
+  pub names: &'a super::manual::Names,
+  pub gpu_enabled: bool,
 }
 
 /// Half-open session offsets. Negative requests identify time before launch.
@@ -440,6 +483,8 @@ pub(super) struct Window {
   actual_start_ns: u64,
   actual_end_ns: u64,
   gpu_pending: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  automatic: Option<automatic::Link>,
 }
 
 /// Serialize an isolated copy, keeping its original session and frame links.

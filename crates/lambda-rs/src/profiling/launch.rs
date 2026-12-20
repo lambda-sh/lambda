@@ -14,7 +14,8 @@ pub enum CaptureMode {
   Manual,
   /// Retain recent detail for an explicit save.
   Rolling,
-  /// Save recent detail on a configured trigger.
+  /// Save history and a tail when a complete frame meets the threshold.
+  /// Requires `profiling-runtime` and the runtime stream.
   Automatic,
   /// Write detail to a sequence of bounded segments.
   Continuous,
@@ -95,12 +96,41 @@ impl ProfilerBuilder {
     return self;
   }
 
-  /// Set the retained time and storage budget for rolling capture.
+  /// Set the inclusive frame threshold for automatic captures.
+  ///
+  /// # Arguments
+  /// - `threshold` - Positive duration, defaulting to 50 milliseconds.
+  ///   Intentional waits are excluded from the trigger.
+  ///
+  /// # Returns
+  /// The updated builder. This setting alone does not enable recording.
+  pub fn with_hitch_threshold(
+    mut self,
+    threshold: std::time::Duration,
+  ) -> Self {
+    self.hitch_threshold = Some(threshold);
+    return self;
+  }
+
+  /// Set how long to keep recording after each automatic trigger.
+  ///
+  /// # Arguments
+  /// - `tail` - Additional recording time, defaulting to two seconds.
+  ///   Zero closes the window at the trigger.
+  ///
+  /// # Returns
+  /// The updated builder. Overlapping windows share a capture identity.
+  pub fn with_capture_tail(mut self, tail: std::time::Duration) -> Self {
+    self.capture_tail = Some(tail);
+    return self;
+  }
+
+  /// Set the retained time and storage budget for rolling or automatic capture.
   ///
   /// # Arguments
   /// - `duration` - Desired history before each request. Defaults to five seconds.
   /// - `bytes` - Per-window detail budget. Defaults to 16 MiB. The event
-  ///   limit also applies. One additional window may be frozen at a time.
+  ///   limit also applies. Each frozen part has the same bound.
   ///
   /// # Returns
   /// The updated builder. This setting alone does not select rolling mode.
@@ -149,16 +179,36 @@ impl ProfilerBuilder {
       Some(Ok(mode)) => *mode,
       Some(Err(reason)) => {
         return Err(ProfilerError::Invalid(format!(
-          "{reason}, choose off, manual or rolling"
+          "{reason}, choose off, manual, rolling or automatic"
         )));
       }
     };
-    if !matches!(
-      mode,
-      CaptureMode::Off | CaptureMode::Manual | CaptureMode::Rolling
-    ) {
+    if mode == CaptureMode::Automatic
+      && (!cfg!(feature = "profiling-runtime")
+        || !self.selected(ProfileStream::Runtime))
+    {
+      return Err(ProfilerError::Invalid(
+        "LAMBDA_PROFILE=automatic requires profiling-runtime and the runtime stream".into(),
+      ));
+    }
+    if self.hitch_threshold.is_some_and(|duration| {
+      duration.is_zero() || duration.as_nanos() > i64::MAX as u128
+    }) {
+      return Err(ProfilerError::Invalid(
+        "hitch threshold must fit in 1 to i64::MAX nanoseconds".into(),
+      ));
+    }
+    if self
+      .capture_tail
+      .is_some_and(|duration| duration.as_nanos() > i64::MAX as u128)
+    {
+      return Err(ProfilerError::Invalid(
+        "capture tail must fit in 0 to i64::MAX nanoseconds".into(),
+      ));
+    }
+    if mode == CaptureMode::Continuous {
       return Err(ProfilerError::Invalid(format!(
-        "LAMBDA_PROFILE mode {mode:?} is unavailable, choose off, manual or rolling"
+        "LAMBDA_PROFILE mode {mode:?} is unavailable, choose off, manual, rolling or automatic"
       )));
     }
     if let Some(selected) = &self.streams {

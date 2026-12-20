@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T01:17:51Z"
-version: "0.1.31"
+last_updated: "2026-12-20T01:34:52Z"
+version: "0.1.32"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "be8f9b5ce08663bbed1dcaffa3cef99bec787288"
+repo_commit: "7fbdb92d3dbaeea26295a5ecce4b44bec3ef6469"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -175,7 +175,8 @@ settings before validation. The environment defaults to `off`, which
 keeps capture disabled and skips device queries. Choose `manual` to
 prepare the profiler and call `start()` when the workload begins.
 Choose `rolling` to start recent history when an attached application
-runtime launches. The builder rejects unavailable modes and empty paths.
+runtime launches. Choose `automatic` with `profiling-runtime` to save
+hitches during play. The builder rejects unavailable modes and empty paths.
 An unset directory uses `.cache/lambda/profiles`.
 
 ```rust
@@ -228,6 +229,37 @@ session began inside the requested interval. Normal eviction shortens
 available history without adding losses. Check `lambda.gaps` for missing
 observations. Stopping completes pending saves and writes `summary.json`.
 Unsaved rolling detail expires when the session ends.
+
+Automatic capture uses the same history limits. By default a complete
+frame of at least 50 ms saves five seconds of history and two seconds
+after the hitch. Keep the runtime stream enabled. For a lower threshold
+or a longer tail, configure the attached handle before launching.
+
+```rust
+use std::time::Duration;
+
+use lambda::profiling::{CaptureMode, ProfilerBuilder};
+
+let profiler = ProfilerBuilder::new()
+  .with_mode(CaptureMode::Automatic)
+  .with_hitch_threshold(Duration::from_millis(35))
+  .with_capture_tail(Duration::from_secs(3))
+  .build()?;
+```
+
+`Poll` measures consecutive update starts. `Wait` and `WaitUntil` use
+active frame work so intentional sleep cannot trigger a save. The runtime
+reuses frame timestamps and queues one fixed-size reason per hitch.
+The worker copies history and retains an active part and at most one
+automatic part being written. Each part bounds observations and reasons
+by the history entry limit. Repeated hitches can increase disk use.
+
+Inspect `lambda.window.automatic` in each trace. Group parts by session
+and `capture`, then follow `previous_part` back through the numbered
+directories. A true `continues` means the current tail needed another
+part. A later overlapping hitch can still extend a completed capture.
+Each part contributes distinct events and `reasons` even when timestamps
+overlap. Check the final actual end for a tail cut short by shutdown.
 
 With `profiling-core`, call `Profiler::snapshot()` on any clone to read
 a `ProfileSnapshot` without waiting. The worker publishes aggregate
@@ -500,6 +532,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.32 (2026-12-20) — Document automatic hitch capture, timing controls,
+  runtime costs, and linked trace parts.
 - 0.1.31 (2026-12-20) — Describe rolling launch, bounded history, asynchronous
   capture saves, and retained coverage.
 - 0.1.30 (2026-12-20) — Describe live snapshots, publication cadence, reader

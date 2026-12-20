@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-19T21:16:46Z"
-version: "0.1.2"
+last_updated: "2026-12-20T01:34:52Z"
+version: "0.1.3"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "8c41b143560d7e749222bf7b1908a97957c21d5b"
+repo_commit: "7fbdb92d3dbaeea26295a5ecce4b44bec3ef6469"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -301,9 +301,11 @@ NOT enable code absent from a build.
   a game. If a camera pan stutters, press a bound shortcut to save the
   preceding seconds. Recording continues as the oldest unsaved events expire.
 - **Automatic.** Arm rolling history for an intermittent hitch during a long
-  playtest. When a frame crosses the configured threshold, retain that frame,
-  the preceding history, and a configurable tail. Merge overlapping windows
-  and retain the trigger reasons.
+  playtest. With `profiling-runtime` and the runtime stream enabled, a
+  complete frame lasting at least 50 ms triggers a save by default. Use
+  `with_hitch_threshold` for a positive threshold and `with_capture_tail`
+  for the time after each hitch. The default tail is two seconds. Zero
+  ends the window at the trigger. Retain the frame, history, and tail.
 - **Continuous.** Stream the entire session to recoverable segments to
   investigate gradual memory growth or a slowdown with no clear trigger.
   Maintain a separate summary. Budget disk space for sustained writes.
@@ -312,6 +314,21 @@ NOT enable code absent from a build.
 For a trigger at 47 seconds with five seconds of history and a two-second
 tail, the requested range is `[42 s, 49 s)`. Report actual bounds if
 history expired, recording started late, or the application stopped early.
+A second hitch at 48 seconds extends the tail to 50 seconds. Preserve
+both reasons, including the frame, trigger time, raw interval, measurement
+basis, measured duration, threshold, and tail. Use start-to-start time
+under `Poll` and active work under `Wait` and `WaitUntil` when idle time
+is unknown. A suspension breaks the interval.
+
+Overlapping requests MUST form one logical capture. Split full buffers
+into bounded parts and link each continuation to its predecessor. If a
+hitch at 52 seconds requests `[47 s, 54 s)` after publication through
+50 seconds, append only `[50 s, 54 s)` with the same capture identifier.
+Keep published files immutable. Each observation and reason belongs to
+one part even if a split falls between events at the same timestamp.
+Adjacent windows without overlap start separate captures. Preserve the
+session summary when recording stops before the requested end.
+
 A save or trigger MUST NOT copy an unbounded window on the caller's thread.
 A windowless application can use elapsed time and manual requests.
 
@@ -1110,6 +1127,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-20 (v0.1.3) — Set the default hitch threshold to 50 ms and specify
+  bounded, linked parts for overlapping captures.
 - 2026-12-19 (v0.1.2) — Default application counters to the latest sample
   and specify the optional unit and aggregation rules.
 - 2026-12-19 (v0.1.1) — Clarify setup, frame attribution, measurement

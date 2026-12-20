@@ -4,6 +4,8 @@
 #[cfg(feature = "profiling-gpu")]
 pub(crate) mod gpu;
 
+#[cfg(feature = "profiling-runtime")]
+mod pacing;
 use std::{
   cell::RefCell,
   collections::HashSet,
@@ -11,6 +13,8 @@ use std::{
   thread,
 };
 
+#[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+use lambda_platform::winit::EventLoopPolicy;
 use lambda_profiler::{
   recording::{
     Event,
@@ -30,6 +34,8 @@ use lambda_profiler::{
   Stream,
   Timestamp,
 };
+#[cfg(feature = "profiling-runtime")]
+pub(super) use pacing::HitchPolicy;
 
 use super::{
   translate,
@@ -49,7 +55,11 @@ pub(super) fn build(
     .history
     .unwrap_or((std::time::Duration::from_secs(5), 16 * 1024 * 1024));
   let limits = lambda_profiler::recording::HistoryLimits { duration, bytes };
-  if builder.history.is_some() || mode == super::CaptureMode::Rolling {
+  let history = matches!(
+    mode,
+    super::CaptureMode::Rolling | super::CaptureMode::Automatic
+  );
+  if builder.history.is_some() || history {
     limits
       .capacity(builder.limits.max_events)
       .map_err(translate)?;
@@ -115,7 +125,18 @@ pub(super) fn build(
   return Ok(Profiler {
     config: config.into(),
     snapshots: lambda_profiler::recording::Snapshots::default(),
-    history: (mode == super::CaptureMode::Rolling).then_some(limits),
+    history: history.then_some(limits),
+    #[cfg(feature = "profiling-runtime")]
+    automatic: (mode == super::CaptureMode::Automatic).then(|| HitchPolicy {
+      threshold_ns: builder
+        .hitch_threshold
+        .unwrap_or(std::time::Duration::from_millis(50))
+        .as_nanos() as u64,
+      tail_ns: builder
+        .capture_tail
+        .unwrap_or(std::time::Duration::from_secs(2))
+        .as_nanos() as u64,
+    }),
     mode,
     application,
     #[cfg(feature = "profiling-runtime")]
@@ -151,6 +172,8 @@ struct State {
   saver: Option<lambda_profiler::recording::SaveHandle>,
   #[cfg(feature = "profiling-runtime")]
   frame_scope: Option<Token>,
+  #[cfg(feature = "profiling-runtime")]
+  pacing: pacing::Pacing,
   #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
   next_frame: u64,
   #[cfg(feature = "profiling-gpu")]
@@ -182,6 +205,8 @@ pub(super) fn attach(
     saver: session.saver().cloned(),
     #[cfg(feature = "profiling-runtime")]
     frame_scope: None,
+    #[cfg(feature = "profiling-runtime")]
+    pacing: pacing::Pacing::default(),
     #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
     next_frame: 1,
     #[cfg(feature = "profiling-gpu")]
@@ -345,7 +370,11 @@ impl State {
   /// Finish the top scope or account for an out-of-order drop.
   #[inline]
   fn close(&mut self, token: Token) {
-    let time = self.now();
+    self.close_at(token, self.now());
+  }
+
+  /// Reuse the frame completion timestamp for the work-only trigger.
+  fn close_at(&mut self, token: Token, time: Timestamp) {
     if self.stack.last().map(|scope| scope.identity) != Some(token.scope) {
       if let Some(index) = self
         .stack
@@ -396,7 +425,12 @@ pub(crate) struct RuntimeFrame {
 impl RuntimeFrame {
   /// Set the frame identity before entering any component. A separately
   /// configured runtime must never contribute to another handle's capture.
-  pub(crate) fn begin(profiler: Option<&Profiler>) -> Self {
+  pub(crate) fn begin(
+    profiler: Option<&Profiler>,
+    policy: EventLoopPolicy,
+  ) -> Self {
+    #[cfg(not(feature = "profiling-runtime"))]
+    let _ = policy;
     let session = profiler.and_then(|profiler| {
       if !ManualSession::is_reserved() {
         return None;
@@ -411,6 +445,21 @@ impl RuntimeFrame {
         if state.owner.runtime {
           state.frame_scope =
             state.open("runtime.frame_work", Stream::Runtime, None);
+          if let Some(settings) = state.owner.automatic {
+            let start = state
+              .frame_scope
+              .as_ref()
+              .and_then(|_| state.stack.last())
+              .map(|scope| scope.start.0);
+            if let Some(hitch) = state.pacing.begin(
+              FrameId(state.next_frame),
+              start,
+              policy,
+              settings,
+            ) {
+              let _ = state.producer.trigger(hitch);
+            }
+          }
         }
         state.frame = Some(FrameId(state.next_frame));
         state.next_frame += 1;
@@ -419,6 +468,18 @@ impl RuntimeFrame {
       .flatten();
     });
     return Self { session };
+  }
+
+  /// Discard intervals across suspension and restart at a fresh boundary.
+  #[cfg(feature = "profiling-runtime")]
+  pub(crate) fn suspend(profiler: Option<&Profiler>, suspended: bool) {
+    if let Some(profiler) = profiler {
+      with_state(|state| {
+        if std::sync::Arc::ptr_eq(&profiler.config, &state.owner.config) {
+          state.pacing.suspend(suspended);
+        }
+      });
+    }
   }
 
   /// Measure one callback with a stable one-based component instance.
@@ -451,7 +512,11 @@ impl Drop for RuntimeFrame {
         if state.session == session {
           #[cfg(feature = "profiling-runtime")]
           if let Some(token) = state.frame_scope.take() {
-            state.close(token);
+            let end = state.now();
+            if state.owner.automatic.is_some() {
+              state.pacing.complete(end.0);
+            }
+            state.close_at(token, end);
           }
           state.frame = None;
         }
@@ -497,25 +562,25 @@ mod tests {
       .unwrap();
     let other = ProfilerBuilder::new().build().unwrap();
     let attached = profiler.clone();
-    let inactive = RuntimeFrame::begin(Some(&attached));
+    let inactive = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
     assert!(inactive.session.is_none());
     let previous = profiler.start().unwrap();
-    let stale = RuntimeFrame::begin(Some(&attached));
+    let stale = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
     let completion = previous.stop().unwrap();
     let recording = profiler.start().unwrap();
     {
-      let unrelated = RuntimeFrame::begin(Some(&other));
+      let unrelated = RuntimeFrame::begin(Some(&other), EventLoopPolicy::Poll);
       let _ignored = unrelated.phase(0, "unrelated");
     }
     {
-      let frame = RuntimeFrame::begin(Some(&attached));
+      let frame = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
       // A delayed drop must leave the new session's first frame intact.
       drop(stale);
       drop(inactive);
       assert!(failed_update(&frame).is_err());
     }
     {
-      let frame = RuntimeFrame::begin(Some(&attached));
+      let frame = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
       let _render = frame.phase(1, "runtime.component.render");
       profiling::marker!("test.ready");
     }
@@ -553,7 +618,7 @@ mod tests {
       let recording = selected.start().unwrap();
       let evaluated = std::cell::Cell::new(false);
       {
-        let frame = RuntimeFrame::begin(Some(&selected));
+        let frame = RuntimeFrame::begin(Some(&selected), EventLoopPolicy::Poll);
         let _phase = frame.phase(0, "runtime.component.update");
         let _application = profiling::scope!("app.only");
         profiling::counter!("app.value", {

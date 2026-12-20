@@ -1,0 +1,292 @@
+//! Verify the producer, background worker and saved JSON against one clock.
+
+#![cfg(feature = "record")]
+#![allow(clippy::needless_return)]
+
+use std::{
+  fs,
+  path::{
+    Path,
+    PathBuf,
+  },
+  sync::{
+    atomic::{
+      AtomicU64,
+      Ordering,
+    },
+    mpsc,
+  },
+  time::{
+    Duration,
+    Instant,
+  },
+};
+
+use lambda_profiler::{
+  recording::{
+    Event,
+    HistoryLimits,
+    Hitch,
+    HitchBasis,
+    ManualConfig,
+    ManualSession,
+    Observation,
+    Payload,
+    Producer,
+    Recorder,
+  },
+  FrameId,
+  Stream,
+  Timestamp,
+};
+use serde_json::{
+  json,
+  Value,
+};
+
+const SECOND: u64 = 1_000_000_000;
+static NOW: AtomicU64 = AtomicU64::new(0);
+
+/// Control time without sleeping to create a synthetic hitch.
+fn start(root: &Path, max_events: usize) -> (ManualSession, Producer, PathBuf) {
+  NOW.store(0, Ordering::Release);
+  let session = ManualSession::start_publishing(
+    ManualConfig {
+      threads: 1,
+      capacity: 128,
+      max_events,
+      directory: root.into(),
+      ..ManualConfig::default()
+    },
+    Some(|| NOW.load(Ordering::Acquire)),
+    None,
+    None,
+    Some(HistoryLimits {
+      duration: Duration::from_secs(5),
+      bytes: 16384,
+    }),
+  )
+  .unwrap();
+  let producer = session.register("runtime").unwrap();
+  let directory = root.join(session.id().0.to_string());
+  return (session, producer, directory);
+}
+
+/// Emit a frame interval closing at the supplied session offset.
+fn hitch(frame: u64, second: u64) -> Hitch {
+  return Hitch {
+    frame: FrameId(frame),
+    at_ns: second * SECOND,
+    interval_ns: 80_000_000,
+    measured_ns: 80_000_000,
+    threshold_ns: 50_000_000,
+    tail_ns: 2 * SECOND,
+    basis: HitchBasis::Interval,
+  };
+}
+
+fn trigger(producer: &mut Producer, frame: u64, second: u64) {
+  NOW.store(second * SECOND, Ordering::Release);
+  assert!(producer.trigger(hitch(frame, second)));
+}
+
+fn marker(producer: &mut Producer, second: u64, label: &'static str) {
+  NOW.store(second * SECOND, Ordering::Release);
+  assert!(producer.record_named(Event {
+    time: Timestamp(second * SECOND),
+    metric: label,
+    frame: None,
+    payload: Payload::Marker,
+    stream: Stream::Application,
+  }));
+}
+
+fn read(directory: &Path, part: u64) -> Value {
+  let path = directory.join(format!("captures/{part}/trace.json"));
+  return serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+}
+
+fn labels(trace: &Value) -> Vec<&str> {
+  return trace["traceEvents"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter(|event| event["ph"] == "I")
+    .map(|event| event["name"].as_str().unwrap())
+    .collect();
+}
+
+/// Stop before the second tail finishes, retaining every reason in one part.
+fn merged_tail(root: &Path) {
+  let (session, mut producer, directory) = start(root, 32);
+  marker(&mut producer, 41, "expired");
+  marker(&mut producer, 42, "first");
+  trigger(&mut producer, 41, 47);
+  trigger(&mut producer, 45, 48);
+  marker(&mut producer, 49, "extended");
+  NOW.store(49 * SECOND + 500_000_000, Ordering::Release);
+  drop(producer);
+  assert_eq!(session.stop().wait().unwrap(), directory);
+  assert_eq!(fs::read_dir(directory.join("captures")).unwrap().count(), 1);
+  let trace = read(&directory, 1);
+  assert_eq!(labels(&trace), ["first", "extended"]);
+  let window = &trace["lambda"]["window"];
+  assert_eq!(window["requested_start_ns"], 42 * SECOND);
+  assert_eq!(window["actual_start_ns"], 42 * SECOND);
+  assert_eq!(window["requested_end_ns"], 50 * SECOND);
+  assert_eq!(window["actual_end_ns"], 49 * SECOND + 500_000_000);
+  assert_eq!(
+    window["automatic"]["reasons"],
+    json!([hitch(41, 47), hitch(45, 48)])
+  );
+  let summary: Value =
+    serde_json::from_slice(&fs::read(directory.join("summary.json")).unwrap())
+      .unwrap();
+  assert_eq!(summary["elapsed_ns"], window["actual_end_ns"]);
+  assert_eq!(summary["gaps"], json!([]));
+}
+
+/// A later overlapping request cannot rewrite a published trace. Exact
+/// adjacency at the following boundary starts a different capture.
+fn published_overlap(root: &Path) {
+  let (session, mut producer, directory) = start(root, 32);
+  marker(&mut producer, 42, "first");
+  trigger(&mut producer, 41, 47);
+  marker(&mut producer, 48, "once");
+  marker(&mut producer, 49, "right_edge");
+  let deadline = Instant::now() + Duration::from_secs(5);
+  while !directory.join("captures/1/trace.json").is_file() {
+    assert!(
+      Instant::now() < deadline,
+      "worker did not seal a complete tail"
+    );
+    std::thread::sleep(Duration::from_millis(1));
+  }
+  let first = read(&directory, 1);
+  assert_eq!(labels(&first), ["first", "once"]);
+  let window = &first["lambda"]["window"];
+  assert_eq!(window["requested_start_ns"], 42 * SECOND);
+  assert_eq!(window["actual_start_ns"], 42 * SECOND);
+  assert_eq!(window["requested_end_ns"], 49 * SECOND);
+  assert_eq!(window["actual_end_ns"], 49 * SECOND);
+  assert_eq!(window["automatic"]["reasons"], json!([hitch(41, 47)]));
+  trigger(&mut producer, 53, 52);
+  marker(&mut producer, 53, "second");
+  trigger(&mut producer, 60, 59);
+  NOW.store(61 * SECOND, Ordering::Release);
+  drop(producer);
+  session.stop().wait().unwrap();
+  assert_eq!(read(&directory, 1), first);
+  let second = read(&directory, 2);
+  assert_eq!(labels(&second), ["right_edge", "second"]);
+  let extension = &second["lambda"]["window"];
+  assert_eq!(extension["requested_start_ns"], 47 * SECOND);
+  assert_eq!(extension["actual_start_ns"], 49 * SECOND);
+  assert_eq!(extension["actual_end_ns"], 54 * SECOND);
+  assert_eq!(extension["automatic"]["previous_part"], 1);
+  assert_eq!(
+    extension["automatic"]["capture"],
+    window["automatic"]["capture"]
+  );
+  assert_eq!(extension["automatic"]["reasons"], json!([hitch(53, 52)]));
+  let third = read(&directory, 3);
+  let separate = &third["lambda"]["window"]["automatic"];
+  assert_ne!(separate["capture"], window["automatic"]["capture"]);
+  assert!(separate["previous_part"].is_null());
+}
+
+/// A sustained burst can fill either the reason list or the event budget.
+/// Equal timestamps must not cause dropped or duplicated events at a split.
+fn bounded_parts(root: &Path) {
+  let (session, mut producer, directory) = start(root, 2);
+  marker(&mut producer, 1, "before");
+  for frame in 1..=7 {
+    trigger(&mut producer, frame, frame);
+  }
+  for _ in 0..6 {
+    marker(&mut producer, 8, "tail");
+  }
+  NOW.store(9 * SECOND, Ordering::Release);
+  drop(producer);
+  session.stop().wait().unwrap();
+  let count = fs::read_dir(directory.join("captures")).unwrap().count() as u64;
+  assert!(count > 3);
+  let mut frames = Vec::new();
+  let mut markers = Vec::new();
+  for part in 1..=count {
+    let trace = read(&directory, part);
+    assert_eq!(trace["lambda"]["gaps"], json!([]));
+    let window = &trace["lambda"]["window"];
+    let link = &window["automatic"];
+    assert_eq!(link["capture"], 1);
+    assert_eq!(link["continues"], part < count);
+    if part == 1 {
+      assert_eq!(window["requested_start_ns"], -4_000_000_000_i64);
+      assert_eq!(window["actual_start_ns"], 0);
+    } else {
+      assert_eq!(link["previous_part"], part - 1);
+    }
+    let reasons = link["reasons"].as_array().unwrap();
+    let names = labels(&trace);
+    assert!(reasons.len() <= 2 && names.len() <= 2);
+    markers.extend(names.into_iter().map(str::to_owned));
+    frames.extend(
+      reasons
+        .iter()
+        .map(|reason| reason["frame"].as_u64().unwrap()),
+    );
+  }
+  assert_eq!(frames, [1, 2, 3, 4, 5, 6, 7]);
+  assert_eq!(
+    markers,
+    ["before", "tail", "tail", "tail", "tail", "tail", "tail"]
+  );
+}
+
+/// An unwritable detail destination still permits summary publication.
+fn failed_part(root: &Path) {
+  let (session, mut producer, directory) = start(root, 2);
+  fs::create_dir_all(&directory).unwrap();
+  fs::write(directory.join("captures"), b"occupied").unwrap();
+  trigger(&mut producer, 1, 1);
+  drop(producer);
+  assert!(session.stop().wait().is_err());
+  assert!(directory.join("summary.json").is_file());
+}
+
+/// Serialize scenarios because the recorder reservation belongs to the process.
+#[test]
+fn automatic_history_preserves_reasons_and_session_summary() {
+  let root = std::env::temp_dir()
+    .join(format!("lambda-automatic-{}", std::process::id()));
+  merged_tail(&root);
+  published_overlap(&root);
+  bounded_parts(&root);
+  failed_part(&root);
+  fs::remove_dir_all(root).unwrap();
+}
+
+/// Freeze the consumer at the first trigger. The runtime must still enqueue
+/// a second trigger and report a full queue without waiting on the sink.
+#[test]
+fn trigger_does_not_wait_for_a_busy_consumer() {
+  let (entered, ready) = mpsc::channel();
+  let (release, resume) = mpsc::channel();
+  let mut first = true;
+  let recorder = Recorder::new(1, 1, move |observation| {
+    if first && matches!(observation, Observation::Hitch(_)) {
+      first = false;
+      entered.send(()).unwrap();
+      resume.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+  })
+  .unwrap();
+  let mut producer = recorder.register().unwrap();
+  assert!(producer.trigger(hitch(1, 47)));
+  ready.recv_timeout(Duration::from_secs(5)).unwrap();
+  assert!(producer.trigger(hitch(2, 48)));
+  assert!(!producer.trigger(hitch(3, 49)));
+  release.send(()).unwrap();
+  drop(producer);
+  recorder.finish().unwrap();
+}

@@ -138,6 +138,8 @@ pub struct ProfilerBuilder {
   streams: Option<Vec<ProfileStream>>,
   limits: RecordingLimits,
   history: Option<(std::time::Duration, usize)>,
+  hitch_threshold: Option<std::time::Duration>,
+  capture_tail: Option<std::time::Duration>,
   #[cfg(feature = "profiling-gpu")]
   disable_timestamps: bool,
   counters: Vec<(String, String, CounterAggregation)>,
@@ -239,6 +241,8 @@ pub struct Profiler {
   application: bool,
   #[cfg(feature = "profiling-runtime")]
   runtime: bool,
+  #[cfg(feature = "profiling-runtime")]
+  automatic: Option<active::HitchPolicy>,
   #[cfg(feature = "profiling-gpu")]
   gpu: bool,
   #[cfg(feature = "profiling-gpu")]
@@ -268,11 +272,11 @@ impl Profiler {
     return active::save_recent(self);
   }
 
-  /// Start an attached rolling session only when the host has not already
+  /// Start an attached history session only when the host has not already
   /// started this handle. Explicit host recordings remain host-owned.
   #[cfg(feature = "profiling-core")]
   pub(crate) fn launch(&self) -> Result<Option<Recording>, ProfilerError> {
-    if self.mode != CaptureMode::Rolling || active::owns(self) {
+    if self.history.is_none() || active::owns(self) {
       return Ok(None);
     }
     return self.start().map(Some);
@@ -352,7 +356,7 @@ impl Recording {
   /// A completion for this specific save.
   ///
   /// # Errors
-  /// Reports an unavailable recorder, nonrolling mode or a pending save.
+  /// Reports an unavailable recorder, missing history or a pending save.
   pub fn save_recent(&self) -> Result<CaptureCompletion, ProfilerError> {
     #[cfg(not(feature = "profiling-core"))]
     return Err(ProfilerError::Unavailable);
@@ -422,7 +426,7 @@ impl CaptureCompletion {
   ) -> Result<Self, ProfilerError> {
     let saver = handle.ok_or_else(|| {
       ProfilerError::Invalid(
-        "start a rolling recording on this thread before saving history".into(),
+        "start rolling or automatic recording on this thread before saving history".into(),
       )
     })?;
     return Ok(Self {
