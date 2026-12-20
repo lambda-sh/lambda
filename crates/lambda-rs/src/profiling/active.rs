@@ -16,6 +16,8 @@ pub(crate) mod gpu;
 pub(crate) mod physics;
 #[cfg(feature = "profiling-render")]
 pub(crate) mod render;
+#[cfg(feature = "profiling-resources")]
+pub(crate) mod resources;
 
 #[cfg(feature = "profiling-runtime")]
 mod pacing;
@@ -179,6 +181,10 @@ pub(super) fn build(
     audio::register(&mut config, &names)?;
   }
   #[cfg(feature = "profiling-resources")]
+  if process_interval.is_some() {
+    resources::register(&mut config, &names)?;
+  }
+  #[cfg(feature = "profiling-resources")]
   if let (Some(_), Some(key)) =
     (process_interval, lambda_platform::process_memory::MEASURE)
   {
@@ -277,6 +283,8 @@ struct OpenScope {
 }
 
 struct State {
+  #[cfg(feature = "profiling-resources")]
+  resources: resources::Totals,
   #[cfg(feature = "profiling-render-detail")]
   render_component: Option<usize>,
   owner: Profiler,
@@ -319,6 +327,8 @@ pub(super) fn attach(
     .register(name.name().unwrap_or("application"))
     .map_err(translate)?;
   CURRENT.replace(Some(State {
+    #[cfg(feature = "profiling-resources")]
+    resources: resources::Totals::default(),
     owner: profiler.clone(),
     #[cfg(feature = "profiling-render-detail")]
     render_component: None,
@@ -345,6 +355,10 @@ pub(super) fn attach(
     stack: Vec::with_capacity(128),
     next: 1,
   }));
+  #[cfg(feature = "profiling-resources")]
+  if profiler.process_interval.is_some() {
+    resources::begin();
+  }
   return Ok(());
 }
 

@@ -36,7 +36,8 @@ pub enum ProfileStream {
   Physics,
   /// Enabled decode, device and playback paths.
   Audio,
-  /// Periodic process memory measurements with `profiling-resources`.
+  /// Process memory and logical buffers and textures with `profiling-resources`.
+  /// Logical counts cover new resources on the recording thread only.
   Resources,
 }
 

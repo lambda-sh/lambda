@@ -14,6 +14,8 @@ mod launch;
 mod physics;
 #[cfg(feature = "profiling-resources")]
 mod process;
+#[cfg(feature = "profiling-resources")]
+mod resources;
 
 use lambda::profiling::{
   ProfilerBuilder,

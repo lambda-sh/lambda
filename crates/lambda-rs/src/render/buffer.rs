@@ -124,11 +124,19 @@ impl Default for Properties {
 ///   handle this as an error rather than panicking.
 #[derive(Debug)]
 pub struct Buffer {
+  #[cfg(feature = "profiling-resources")]
+  pub(super) buffer: Rc<Storage>,
+  #[cfg(not(feature = "profiling-resources"))]
   buffer: Rc<platform_buffer::Buffer>,
   stride: u64,
   buffer_type: BufferType,
   cpu_visible: bool,
 }
+
+/// Bound uniforms and the original handle share one logical allocation.
+#[cfg(feature = "profiling-resources")]
+pub(super) type Storage =
+  crate::profiling::resources::Backing<platform_buffer::Buffer>;
 
 impl Buffer {
   /// Destroy the buffer and all its resources with the render context that
@@ -461,6 +469,19 @@ impl BufferBuilder {
     let _upload = crate::profiling::render::operation("render.upload.buffer");
     let buffer = builder.build_init(gpu.platform(), bytes);
 
+    #[cfg(feature = "profiling-resources")]
+    let buffer = {
+      use crate::profiling::resources::{
+        Charge,
+        Kind,
+      };
+      // The native initializer uses the contents slice. Exclude alignment
+      // padding and the optional length hint from logical payload bytes.
+      Storage {
+        value: buffer,
+        charge: Charge::new(Kind::Buffer, || u64::try_from(byte_len).ok()),
+      }
+    };
     return Ok(Buffer {
       buffer: Rc::new(buffer),
       stride: element_size as u64,

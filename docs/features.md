@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T20:38:40Z"
-version: "0.1.39"
+last_updated: "2026-12-20T20:46:34Z"
+version: "0.1.40"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "22d43796d4a6ed3838ea42cfb7717946fcb137c1"
+repo_commit: "cc764b406faad0dfa191824033fbae1c3c773967"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -542,6 +542,26 @@ measure across runs. These values can include shared pages and memory
 outside the allocator. Adding them to heap totals would double count
 some memory.
 
+The same stream counts logical storage created on the recording thread
+during the session. Read `memory.logical.tracked_bytes` through
+`ProfileSnapshot::counter` with `SnapshotWindow::Cumulative`. The
+`memory.logical.partial` flag is 1 because preexisting allocations and
+other threads are outside this count. Start recording before building the
+renderer to include startup resources. Check for resource gaps before
+using a total.
+
+The gauges under `memory.logical` distinguish `buffer_bytes` (initialized
+payload), `texture_bytes` (sampled textures), `resolve_bytes` (single-sample
+color targets), `color_bytes` (color attachments), and `depth_bytes`.
+The profiler estimates four bytes per depth sample, including stencil
+when present. These sizes exclude driver padding and physical residency.
+
+Creation and final release update the affected gauge and total. Views and
+cloned handles share one charge. A bind group retains its tracked backing
+handles until its last clone drops. Recording adds metadata to the
+resource handles and retains the relevant binding lists. It never scans
+resources during a frame. A restart excludes releases from older sessions.
+
 Enable `profiling-allocator` to wrap the application's global allocator.
 If the application already installs one, wrap that allocator in its existing
 declaration. For example, an application using Rust's system allocator
@@ -753,6 +773,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.40 (2026-12-20) — Explain logical resource gauges, shared storage,
+  and partial coverage on late activation.
 - 0.1.39 (2026-12-20) — Document process memory sampling, platform measures,
   query intervals, and stale or missing readings.
 - 0.1.38 (2026-12-20) — Document audio timings, callback budgets, queue failures,

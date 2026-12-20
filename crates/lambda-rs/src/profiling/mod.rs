@@ -51,6 +51,8 @@ pub(crate) use active::gpu;
 pub(crate) use active::physics;
 #[cfg(feature = "profiling-render")]
 pub(crate) use active::render;
+#[cfg(feature = "profiling-resources")]
+pub(crate) use active::resources;
 #[cfg(any(
   feature = "profiling-runtime",
   feature = "profiling-render",

@@ -8,6 +8,18 @@ use std::rc::Rc;
 use lambda_platform::wgpu::texture as platform;
 
 use super::gpu::Gpu;
+#[cfg(feature = "profiling-resources")]
+use crate::profiling::resources::{
+  texture_bytes,
+  Backing,
+  Charge,
+  Kind,
+};
+
+#[cfg(feature = "profiling-resources")]
+pub(super) type Storage = Backing<platform::Texture>;
+#[cfg(not(feature = "profiling-resources"))]
+pub(super) type Storage = platform::Texture;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Engine-level depth texture formats.
@@ -203,16 +215,11 @@ impl std::ops::BitOrAssign for TextureUsages {
 #[derive(Debug)]
 pub struct ColorAttachmentTexture {
   inner: platform::ColorAttachmentTexture,
+  #[cfg(feature = "profiling-resources")]
+  _charge: Option<Charge>,
 }
 
 impl ColorAttachmentTexture {
-  /// Create a high-level color attachment texture from a platform texture.
-  pub(crate) fn from_platform(
-    texture: platform::ColorAttachmentTexture,
-  ) -> Self {
-    return ColorAttachmentTexture { inner: texture };
-  }
-
   /// Borrow a texture view reference for use in render pass attachments.
   pub(crate) fn view_ref(
     &self,
@@ -274,8 +281,19 @@ impl ColorAttachmentTextureBuilder {
       builder = builder.with_label(label);
     }
 
-    let texture = builder.build(gpu.platform());
-    return ColorAttachmentTexture::from_platform(texture);
+    return ColorAttachmentTexture {
+      inner: builder.build(gpu.platform()),
+      #[cfg(feature = "profiling-resources")]
+      _charge: Charge::new(Kind::Color, || {
+        return texture_bytes(
+          [self.width.max(1), self.height.max(1), 1],
+          1,
+          1,
+          self.sample_count,
+          self.format.bytes_per_pixel(),
+        );
+      }),
+    };
   }
 }
 
@@ -290,14 +308,11 @@ impl ColorAttachmentTextureBuilder {
 #[derive(Debug)]
 pub struct DepthTexture {
   inner: platform::DepthTexture,
+  #[cfg(feature = "profiling-resources")]
+  _charge: Option<Charge>,
 }
 
 impl DepthTexture {
-  /// Create a high-level depth texture from a platform texture.
-  pub(crate) fn from_platform(texture: platform::DepthTexture) -> Self {
-    return DepthTexture { inner: texture };
-  }
-
   /// The depth format used by this attachment.
   pub fn format(&self) -> DepthFormat {
     return match self.inner.format() {
@@ -327,11 +342,11 @@ impl DepthTexture {
 #[derive(Debug, Clone)]
 /// High‑level texture wrapper that owns a platform texture.
 pub struct Texture {
-  inner: Rc<platform::Texture>,
+  inner: Rc<Storage>,
 }
 
 impl Texture {
-  pub(crate) fn platform_texture(&self) -> Rc<platform::Texture> {
+  pub(super) fn platform_texture(&self) -> Rc<Storage> {
     return self.inner.clone();
   }
 
@@ -473,7 +488,28 @@ impl TextureBuilder {
 
     return match builder.build(gpu.platform()) {
       Ok(texture) => Ok(Texture {
+        #[cfg(not(feature = "profiling-resources"))]
         inner: Rc::new(texture),
+        #[cfg(feature = "profiling-resources")]
+        inner: Rc::new(Backing {
+          value: texture,
+          charge: Charge::new(
+            if self.is_render_target {
+              Kind::Resolve
+            } else {
+              Kind::Texture
+            },
+            || {
+              return texture_bytes(
+                [self.width, self.height, self.depth.max(1)],
+                1,
+                1,
+                1,
+                self.format.bytes_per_pixel(),
+              );
+            },
+          ),
+        }),
       }),
       Err(platform::TextureBuildError::InvalidDimensions { .. }) => {
         Err("Invalid texture dimensions")
@@ -554,8 +590,21 @@ impl DepthTextureBuilder {
       builder = builder.with_label(label);
     }
 
-    let texture = builder.build(gpu.platform());
-    return DepthTexture::from_platform(texture);
+    return DepthTexture {
+      inner: builder.build(gpu.platform()),
+      #[cfg(feature = "profiling-resources")]
+      _charge: Charge::new(Kind::Depth, || {
+        // Depth24Plus permits implementation-defined storage. Use a logical
+        // four-byte slot, including stencil when present.
+        return texture_bytes(
+          [self.width.max(1), self.height.max(1), 1],
+          1,
+          1,
+          self.sample_count,
+          4,
+        );
+      }),
+    };
   }
 }
 
