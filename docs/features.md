@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T20:09:06Z"
-version: "0.1.37"
+last_updated: "2026-12-20T20:20:52Z"
+version: "0.1.38"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "8df2e133571281c8e479310a9323a99699ae104f"
+repo_commit: "29092dc8d3e89fe027d0bcaa68fc5228a8261900"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -157,11 +157,11 @@ Usage examples
 
 Enable `profiling-core` to start a manual recording and use timed scopes,
 counters, and markers. The `profiling` bundle includes `profiling-core`,
-`profiling-runtime`, `profiling-render`, `profiling-gpu`, and
-`profiling-physics`. The
-`profiling-all` bundle includes `profiling`, `profiling-runtime-detail`,
+`profiling-runtime`, `profiling-render`, `profiling-gpu`, `profiling-physics`,
+and `profiling-audio`. The `profiling-all` bundle includes `profiling`,
+`profiling-runtime-detail`,
 `profiling-render-detail`, `profiling-gpu-detail`, `profiling-render-errors`,
-`profiling-physics-detail`, and `profiling-allocator`.
+`profiling-physics-detail`, `profiling-audio-detail`, and `profiling-allocator`.
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -198,8 +198,8 @@ if profiler.mode() == CaptureMode::Manual {
 `with_streams` selects a nonempty set of compiled sources. The default
 includes application probes, runtime timings with `profiling-runtime`,
 CPU rendering with `profiling-render`, pass results with `profiling-gpu`,
-and physics measurements with `profiling-physics` and `physics-2d`.
-Omitted application probes skip
+physics measurements with `profiling-physics` and `physics-2d`, and enabled
+audio paths with `profiling-audio`. Omitted application probes skip
 argument evaluation. Omitting the GPU stream skips its query request
 and readback queue. Use `with_limits(RecordingLimits { ... })` to change
 the defaults of 16 threads, 1,024 queued events per thread, and 65,536
@@ -485,6 +485,41 @@ After 256 warmup steps, each interval covers one step with four substeps,
 a raycast, and event delivery. Check the final state checksum, collision
 count, and recording gaps before comparing the intervals.
 
+Enable `profiling-audio` with the audio paths your application uses.
+Neither audio profiling feature enables a decoder or opens a device.
+
+- With `audio-sound-buffer-wav` or `audio-sound-buffer-vorbis`, inspect
+  `audio.decode_wav` and `audio.decode_ogg`. Timings include failed decode
+  attempts. Reads from disk precede decoding.
+- With `audio-output-device`, inspect `audio.enumerate_devices` and
+  `audio.device_init`. The **Audio callbacks** track records each completed
+  buffer's duration and budget. The summary reports the maximum
+  `audio.callback_ns`, latest `audio.budget_ns`, total `audio.callbacks`,
+  and total `audio.overrun_risks`. A 480-frame stereo buffer at 48,000
+  frames per second allows 10 ms. Exceeding that budget signals risk.
+  Confirm an underrun separately with the output backend.
+- With `audio-playback`, `audio.plays` counts accepted play and resume
+  commands. `audio.queue_failures` counts rejected commands, including
+  best-effort controls. Enable `profiling-audio-detail` and select
+  `.with_detail(&[ProfileStream::Audio])` to time individual playback
+  calls, including volume, pitch, looping, and transport controls.
+
+The callback checks one flag while inactive. While recording, it reads
+the clock twice and publishes a fixed-size record. The worker computes
+the budget and updates the counters. Each session can hold 128 pending
+buffer records shared across devices. Full storage drops a measurement
+and reports an audio gap. Four separate buffers allow a new session to
+begin while older sessions drain. If all four are busy, wait for a
+previous recording to finish before starting another.
+
+Run a windowless manual recording to hear a two-second 440 Hz tone. The
+demo closes the device and prints the session directory after publication.
+
+```sh
+LAMBDA_PROFILE=manual cargo run -p lambda-demos-audio --bin sine_wave \
+  --features lambda-rs/profiling-audio
+```
+
 Enable `profiling-allocator` to wrap the application's global allocator.
 If the application already installs one, wrap that allocator in its existing
 declaration. For example, an application using Rust's system allocator
@@ -695,6 +730,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.38 (2026-12-20) — Document audio timings, callback budgets, queue failures,
+  and the manual sine wave recording.
 - 0.1.37 (2026-12-20) — Document physics step and query probes, the automatic
   collision capture, and the fixed physics benchmark.
 - 0.1.36 (2026-12-20) — Explain optional GPU draw negotiation and the

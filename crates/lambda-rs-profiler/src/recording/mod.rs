@@ -46,6 +46,7 @@ pub use manual::{
   Completion,
   ManualConfig,
   ManualSession,
+  SampleSource,
   SessionClock,
   SessionError,
 };

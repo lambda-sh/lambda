@@ -255,6 +255,18 @@ fn detail_selection_checks_the_enabled_streams() {
     .with_streams(&[ProfileStream::Application])
     .build()
     .is_err());
+  let audio = || ProfilerBuilder::new().with_detail(&[ProfileStream::Audio]);
+  assert_eq!(
+    audio().build().is_ok(),
+    cfg!(all(
+      feature = "profiling-audio-detail",
+      feature = "audio-playback"
+    ))
+  );
+  assert!(audio()
+    .with_streams(&[ProfileStream::Application])
+    .build()
+    .is_err());
   let draws = || ProfilerBuilder::new().with_detail(&[ProfileStream::Gpu]);
   assert_eq!(
     draws().build().is_ok(),
@@ -365,6 +377,17 @@ fn streams_require_individual_features() {
   ));
   for (stream, compiled) in [
     (ProfileStream::Application, true),
+    (
+      ProfileStream::Audio,
+      cfg!(all(
+        feature = "profiling-audio",
+        any(
+          feature = "audio-output-device",
+          feature = "audio-sound-buffer-wav",
+          feature = "audio-sound-buffer-vorbis"
+        )
+      )),
+    ),
     (
       ProfileStream::Physics,
       cfg!(all(feature = "physics-2d", feature = "profiling-physics")),

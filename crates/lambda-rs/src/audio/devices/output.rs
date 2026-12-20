@@ -270,6 +270,8 @@ impl AudioOutputDeviceBuilder {
   /// Returns an error if the platform layer cannot initialize a default output
   /// device or cannot satisfy the requested configuration.
   pub fn build(self) -> Result<AudioOutputDevice, AudioError> {
+    #[cfg(feature = "profiling-audio")]
+    let _measurement = crate::profiling::audio::phase("audio.device_init");
     let mut platform_builder = platform_audio::AudioDeviceBuilder::new();
 
     if let Some(sample_rate) = self.sample_rate {
@@ -295,7 +297,9 @@ impl AudioOutputDeviceBuilder {
   /// Initialize the default audio output device and play audio via a callback.
   ///
   /// The callback is invoked from the platform audio thread. The callback MUST
-  /// avoid blocking and MUST NOT allocate.
+  /// avoid blocking and MUST NOT allocate. With `profiling-audio`,
+  /// Lambda times this callback and hands a fixed-size record to the
+  /// profiler worker. A missed buffer deadline indicates overrun risk.
   ///
   /// # Arguments
   /// - `callback`: A real-time callback invoked for each output buffer tick.
@@ -315,6 +319,8 @@ impl AudioOutputDeviceBuilder {
     Callback:
       'static + Send + FnMut(&mut dyn AudioOutputWriter, AudioCallbackInfo),
   {
+    #[cfg(feature = "profiling-audio")]
+    let _measurement = crate::profiling::audio::phase("audio.device_init");
     let mut platform_builder = platform_audio::AudioDeviceBuilder::new();
 
     if let Some(sample_rate) = self.sample_rate {
@@ -333,10 +339,8 @@ impl AudioOutputDeviceBuilder {
     let platform_device = platform_builder
       .build_with_output_callback(move |writer, callback_info| {
         let mut adapter = OutputWriterAdapter { writer };
-        callback(
-          &mut adapter,
-          AudioCallbackInfo::from_platform(callback_info),
-        );
+        let info = AudioCallbackInfo::from_platform(callback_info);
+        write_output(&mut adapter, info, &mut callback);
         return;
       })
       .map_err(map_platform_error)?;
@@ -344,6 +348,23 @@ impl AudioOutputDeviceBuilder {
     return Ok(AudioOutputDevice {
       _platform: platform_device,
     });
+  }
+}
+
+/// Keep the output closure and the deterministic sample test on the same
+/// path. Only the caller's work belongs in the measured interval.
+#[inline]
+pub(crate) fn write_output(
+  writer: &mut dyn AudioOutputWriter,
+  info: AudioCallbackInfo,
+  mut callback: impl FnMut(&mut dyn AudioOutputWriter, AudioCallbackInfo),
+) {
+  #[cfg(feature = "profiling-audio")]
+  let measurement = crate::profiling::audio::callback::Callback::begin();
+  callback(writer, info);
+  #[cfg(feature = "profiling-audio")]
+  if let Some(measurement) = measurement {
+    measurement.finish(writer.frames(), info.sample_rate);
   }
 }
 
@@ -362,6 +383,8 @@ impl Default for AudioOutputDeviceBuilder {
 /// Returns an error if the platform layer cannot enumerate devices.
 pub fn enumerate_output_devices(
 ) -> Result<Vec<AudioOutputDeviceInfo>, AudioError> {
+  #[cfg(feature = "profiling-audio")]
+  let _measurement = crate::profiling::audio::phase("audio.enumerate_devices");
   let devices =
     platform_audio::enumerate_devices().map_err(map_platform_error)?;
 

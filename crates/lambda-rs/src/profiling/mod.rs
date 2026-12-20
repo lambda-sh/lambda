@@ -36,6 +36,15 @@ pub use launch::{
 mod probes;
 #[cfg(feature = "profiling-core")]
 mod snapshot;
+#[cfg(all(
+  feature = "profiling-audio",
+  any(
+    feature = "audio-output-device",
+    feature = "audio-sound-buffer-wav",
+    feature = "audio-sound-buffer-vorbis"
+  )
+))]
+pub(crate) use active::audio;
 #[cfg(feature = "profiling-gpu")]
 pub(crate) use active::gpu;
 #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
@@ -259,6 +268,17 @@ pub struct Profiler {
   application: bool,
   #[cfg(feature = "profiling-render")]
   render: bool,
+  #[cfg(all(
+    feature = "profiling-audio",
+    any(
+      feature = "audio-output-device",
+      feature = "audio-sound-buffer-wav",
+      feature = "audio-sound-buffer-vorbis"
+    )
+  ))]
+  audio: bool,
+  #[cfg(all(feature = "profiling-audio-detail", feature = "audio-playback"))]
+  audio_detail: bool,
   #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
   physics: bool,
   #[cfg(all(feature = "physics-2d", feature = "profiling-physics-detail"))]
@@ -342,6 +362,15 @@ impl Profiler {
       let source = None;
       let streams: Vec<_> = [
         (ProfileStream::Application, self.application),
+        #[cfg(all(
+          feature = "profiling-audio",
+          any(
+            feature = "audio-output-device",
+            feature = "audio-sound-buffer-wav",
+            feature = "audio-sound-buffer-vorbis"
+          )
+        ))]
+        (ProfileStream::Audio, self.audio),
         #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
         (ProfileStream::Physics, self.physics),
         #[cfg(feature = "profiling-render")]
@@ -355,12 +384,25 @@ impl Profiler {
       .filter(|(_, enabled)| *enabled)
       .map(|(stream, _)| snapshot::source(stream))
       .collect();
-      let session = ManualSession::start_publishing(
+      #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
+      let (registration, samples) = if self.audio {
+        let (registration, source) = audio::callback::prepare()?;
+        (Some(registration), Some(source))
+      } else {
+        (None, None)
+      };
+      #[cfg(not(all(
+        feature = "profiling-audio",
+        feature = "audio-output-device"
+      )))]
+      let samples = None;
+      let session = ManualSession::start_with_samples(
         (*self.config).clone(),
         clock,
         source,
         Some((&self.snapshots, &streams)),
         self.history,
+        samples,
       )
       .map_err(translate)?;
       active::attach(
@@ -369,6 +411,10 @@ impl Profiler {
         #[cfg(feature = "profiling-gpu")]
         sender,
       )?;
+      #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
+      if let Some(registration) = registration {
+        registration.activate(session.clock());
+      }
       return Ok(Recording {
         session: Some(session),
         local: PhantomData,

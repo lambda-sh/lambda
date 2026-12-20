@@ -1,5 +1,13 @@
 //! Inspect the public Rust API and the artifacts it publishes.
 
+#[cfg(all(
+  feature = "profiling-audio",
+  any(
+    feature = "audio-sound-buffer-wav",
+    feature = "audio-sound-buffer-vorbis"
+  )
+))]
+mod audio;
 #[cfg(feature = "profiling-core")]
 mod launch;
 #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]

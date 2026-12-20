@@ -34,6 +34,8 @@ pub enum ProfileStream {
   Gpu,
   /// World steps, body counts and collision events with `physics-2d`.
   Physics,
+  /// Enabled decode, device and playback paths.
+  Audio,
 }
 
 /// Fixed capacities reserved when a manual recording starts.
@@ -169,7 +171,8 @@ impl ProfilerBuilder {
   /// with `profiling-gpu-detail` and reports device support separately
   /// from measured passes. Physics detail times substeps and spatial
   /// queries with `physics-2d` and `profiling-physics-detail`. Each
-  /// selection requires its standard stream.
+  /// selection requires its standard stream. Audio detail measures
+  /// playback controls with `audio-playback` and `profiling-audio-detail`.
   ///
   /// # Arguments
   /// - `streams` - Enabled streams with compiled detail support.
@@ -267,6 +270,16 @@ impl ProfilerBuilder {
         )));
       }
       match stream {
+        ProfileStream::Audio
+          if cfg!(all(
+            feature = "profiling-audio-detail",
+            feature = "audio-playback"
+          )) => {}
+        ProfileStream::Audio => {
+          return Err(ProfilerError::Invalid(
+            "enable audio-playback and profiling-audio-detail for playback operations".into(),
+          ));
+        }
         ProfileStream::Physics if super::PHYSICS_DETAIL_COMPILED => {}
         ProfileStream::Physics => {
           return Err(ProfilerError::Invalid(
@@ -308,6 +321,22 @@ impl ProfilerBuilder {
       }
       for stream in selected {
         let missing = match stream {
+          ProfileStream::Audio if !cfg!(feature = "profiling-audio") => {
+            "profiling-audio"
+          }
+          ProfileStream::Audio
+            if !cfg!(any(
+              feature = "audio-output-device",
+              feature = "audio-sound-buffer-wav",
+              feature = "audio-sound-buffer-vorbis",
+            )) =>
+          {
+            return Err(ProfilerError::Invalid(
+              "select an audio path with audio-output-device, \
+               audio-sound-buffer-wav or audio-sound-buffer-vorbis"
+                .into(),
+            ));
+          }
           ProfileStream::Physics if !cfg!(feature = "physics-2d") => {
             "physics-2d"
           }

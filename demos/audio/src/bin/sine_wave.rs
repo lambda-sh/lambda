@@ -8,19 +8,42 @@ use std::{
   time::Duration,
 };
 
-use lambda::audio::{
-  enumerate_output_devices,
-  AudioOutputDeviceBuilder,
+use lambda::{
+  audio::{
+    enumerate_output_devices,
+    AudioError,
+    AudioOutputDeviceBuilder,
+  },
+  profiling::{
+    ProfileStream,
+    ProfilerBuilder,
+  },
 };
 
-fn main() {
-  let devices = match enumerate_output_devices() {
-    Ok(devices) => devices,
-    Err(error) => {
-      eprintln!("Failed to enumerate audio output devices: {error:?}");
-      return;
-    }
+/// Close the device before stopping capture so the worker can drain
+/// complete buffers even if a device operation returns an error.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let recording = if std::env::var("LAMBDA_PROFILE").as_deref() == Ok("manual")
+  {
+    let profiler = ProfilerBuilder::from_env()
+      .with_streams(&[ProfileStream::Audio])
+      .build()?;
+    Some(profiler.start()?)
+  } else {
+    None
   };
+  let result = play();
+  if let Some(recording) = recording {
+    let directory = recording.stop()?.wait()?;
+    println!("Saved session {}", directory.display());
+  }
+  result?;
+  return Ok(());
+}
+
+/// Play the same two seconds of interleaved samples in either mode.
+fn play() -> Result<(), AudioError> {
+  let devices = enumerate_output_devices()?;
 
   println!("Available output devices:");
   for device in devices {
@@ -32,7 +55,7 @@ fn main() {
   let amplitude = 0.10f32;
   let mut phase_radians = 0.0f32;
 
-  let device = AudioOutputDeviceBuilder::new()
+  let _device = AudioOutputDeviceBuilder::new()
     .with_label("sine-wave")
     .build_with_output_callback(move |writer, callback_info| {
       let phase_delta = std::f32::consts::TAU * frequency_hz
@@ -51,18 +74,10 @@ fn main() {
       }
 
       return;
-    });
-
-  let _device = match device {
-    Ok(device) => device,
-    Err(error) => {
-      eprintln!("Failed to initialize audio output device: {error:?}");
-      return;
-    }
-  };
+    })?;
 
   println!("Playing 440 Hz sine wave for 2 seconds...");
   thread::sleep(Duration::from_secs(2));
   println!("Done.");
-  return;
+  return Ok(());
 }

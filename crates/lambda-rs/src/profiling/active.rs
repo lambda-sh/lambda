@@ -1,6 +1,15 @@
 //! All probe state belongs to the registered thread. No global lock, name
 //! lookup or allocation is needed when entering or leaving an operation.
 
+#[cfg(all(
+  feature = "profiling-audio",
+  any(
+    feature = "audio-output-device",
+    feature = "audio-sound-buffer-wav",
+    feature = "audio-sound-buffer-vorbis"
+  )
+))]
+pub(crate) mod audio;
 #[cfg(feature = "profiling-gpu")]
 pub(crate) mod gpu;
 #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
@@ -76,6 +85,15 @@ pub(super) fn build(
       .map_err(translate)?;
   }
   let application = builder.selected(ProfileStream::Application);
+  #[cfg(all(
+    feature = "profiling-audio",
+    any(
+      feature = "audio-output-device",
+      feature = "audio-sound-buffer-wav",
+      feature = "audio-sound-buffer-vorbis"
+    )
+  ))]
+  let audio = builder.selected(ProfileStream::Audio);
   #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
   let physics = builder.selected(ProfileStream::Physics);
   #[cfg(feature = "profiling-render")]
@@ -149,7 +167,25 @@ pub(super) fn build(
   if physics {
     physics::register(&mut config, &names)?;
   }
+  #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
+  if audio {
+    audio::register(&mut config, &names)?;
+  }
   return Ok(Profiler {
+    #[cfg(all(
+      feature = "profiling-audio",
+      any(
+        feature = "audio-output-device",
+        feature = "audio-sound-buffer-wav",
+        feature = "audio-sound-buffer-vorbis"
+      )
+    ))]
+    audio,
+    #[cfg(all(
+      feature = "profiling-audio-detail",
+      feature = "audio-playback"
+    ))]
+    audio_detail: builder.detail.contains(&ProfileStream::Audio),
     #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
     physics,
     #[cfg(all(feature = "physics-2d", feature = "profiling-physics-detail"))]
@@ -286,6 +322,10 @@ pub(super) fn attach(
 /// the recorder closes admission, then retire the producer.
 pub(super) fn detach() {
   if let Some(mut state) = CURRENT.take() {
+    #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
+    if state.owner.audio {
+      audio::callback::deactivate();
+    }
     let time = state.now();
     #[cfg(feature = "profiling-runtime")]
     state.flush_dispatch(time);

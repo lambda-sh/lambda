@@ -209,6 +209,27 @@ impl SessionClock {
   }
 }
 
+/// Preallocated observations collected outside registered application threads.
+///
+/// The consumer owns this source. Its logical track uses identifier zero,
+/// separate from application producers which are numbered from one.
+pub trait SampleSource: Send {
+  /// Name the aggregate track in traces.
+  ///
+  /// # Returns
+  /// A static display label identifying the source.
+  fn name(&self) -> &'static str;
+
+  /// Drain a bounded batch of completed measurements on the worker.
+  ///
+  /// # Arguments
+  /// - `submit` - Accept a named event or loss report on track zero.
+  ///
+  /// # Returns
+  /// True when a publication is still in flight at shutdown.
+  fn drain(&mut self, submit: &mut dyn FnMut(Observation)) -> bool;
+}
+
 /// Exclusive active recording. Each start creates entirely new buffers.
 pub struct ManualSession {
   saver: Option<SaveHandle>,
@@ -316,6 +337,39 @@ impl ManualSession {
     snapshots: Option<(&Snapshots, &[Stream])>,
     rolling: Option<HistoryLimits>,
   ) -> Result<Self, SessionError> {
+    return Self::start_with_samples(
+      config,
+      read_nanoseconds,
+      source,
+      snapshots,
+      rolling,
+      None,
+    );
+  }
+
+  /// Start a session with an optional background measurement source.
+  ///
+  /// # Arguments
+  /// - `config` - Limits, directory and initial metric definitions.
+  /// - `read_nanoseconds` - Optional session clock source.
+  /// - `source` - Optional asynchronous device results.
+  /// - `snapshots` - Reader mailbox and selected streams.
+  /// - `rolling` - Optional retention bounds.
+  /// - `samples` - Additional measurements drained by this session's worker.
+  ///
+  /// # Returns
+  /// A session that finalizes both ordinary and background measurements.
+  ///
+  /// # Errors
+  /// Reports competing starts, invalid limits and recorder setup failures.
+  pub fn start_with_samples(
+    config: ManualConfig,
+    read_nanoseconds: Option<fn() -> u64>,
+    source: Option<Box<dyn GpuSource>>,
+    snapshots: Option<(&Snapshots, &[Stream])>,
+    rolling: Option<HistoryLimits>,
+    samples: Option<Box<dyn SampleSource>>,
+  ) -> Result<Self, SessionError> {
     ACTIVE
       .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
       .map_err(|_| SessionError::Busy)?;
@@ -348,7 +402,11 @@ impl ManualSession {
     })?;
     let result = Arc::new(OnceLock::new());
     let stopped = Arc::new(OnceLock::new());
-    let names = Names::default();
+    let mut tracks = BTreeMap::new();
+    if let Some(input) = &samples {
+      tracks.insert(ThreadId(0), input.name().to_owned());
+    }
+    let names = Arc::new(Mutex::new(tracks));
     let clock = SessionClock::new(read_nanoseconds);
     let (history, saver) = rolling
       .map(|limits| History::prepare(limits, config.max_events, clock))
@@ -364,6 +422,7 @@ impl ManualSession {
       names: names.clone(),
       summary,
       events,
+      samples,
       limit: config.max_events,
       source,
       passes: Vec::new(),
@@ -521,6 +580,7 @@ struct Capture {
   summary: Summary,
   events: Vec<(ThreadId, Event)>,
   limit: usize,
+  samples: Option<Box<dyn SampleSource>>,
   source: Option<Box<dyn GpuSource>>,
   passes: Vec<GpuPass>,
   result: Arc<OnceLock<Outcome>>,
@@ -578,6 +638,17 @@ impl Capture {
     if !full {
       self.passes.push(pass);
     }
+  }
+
+  /// The worker expands callback summaries through the same dictionary,
+  /// window and snapshot paths as ordinary thread observations.
+  fn drain_samples(&mut self) -> bool {
+    let Some(mut samples) = self.samples.take() else {
+      return false;
+    };
+    let pending = samples.drain(&mut |observation| self.observe(observation));
+    self.samples = Some(samples);
+    return pending;
   }
 
   /// Temporarily move the source out while its callback updates this sink.
@@ -704,6 +775,7 @@ impl Sink for Capture {
   }
 
   fn poll(&mut self) {
+    self.drain_samples();
     let pending = self.collect(false);
     if let Some(history) = &mut self.history {
       history.poll(
@@ -738,6 +810,12 @@ impl Sink for Capture {
     // Only this session's worker drains. A new recording can start while
     // the previous device callbacks are still in flight.
     let start = Instant::now();
+    // Admission closed before stop. A callback already publishing its
+    // fixed record may finish on another core. Only this worker waits.
+    while self.drain_samples() {
+      std::thread::yield_now();
+    }
+    self.samples = None;
     while self.collect(false) {
       if start.elapsed() >= Duration::from_millis(250) {
         self.collect(true);
