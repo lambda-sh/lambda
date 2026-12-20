@@ -367,6 +367,8 @@ impl ApplicationRuntime {
       }
     };
     let mut active_render_context = Some(render_context);
+    // Only successfully attached components own a live runtime lifecycle.
+    let mut attached = Vec::with_capacity(component_stack.len());
 
     let publisher = event_loop.create_event_publisher();
     publisher.publish_event(Events::Runtime {
@@ -383,6 +385,9 @@ impl ApplicationRuntime {
       event_loop_policy,
       move |event, target| {
         let shutdown = || {
+          if target.exiting() {
+            return None;
+          }
           target.exit();
           return Some(Events::Runtime {
             event: RuntimeEvent::Shutdown,
@@ -613,12 +618,8 @@ impl ApplicationRuntime {
                   "Initializing all of the components for the runtime: {}",
                   name
                 );
-                let components = component_stack.iter_mut();
-                #[cfg(feature = "profiling-runtime-detail")]
-                let components = components.enumerate();
-                for component in components {
-                  #[cfg(feature = "profiling-runtime-detail")]
-                  let (index, component) = component;
+                for (index, component) in component_stack.iter_mut().enumerate()
+                {
                   #[cfg(feature = "profiling-runtime-detail")]
                   let _attach = crate::profiling::RuntimeFrame::operation(
                     profiler.as_ref(),
@@ -633,36 +634,13 @@ impl ApplicationRuntime {
                       event: RuntimeEvent::ComponentPanic { message: error },
                       issued_at: Instant::now(),
                     });
+                  } else {
+                    attached.push(index);
                   }
                 }
                 None
               }
-              RuntimeEvent::Shutdown => {
-                let components = component_stack.iter_mut();
-                #[cfg(feature = "profiling-runtime-detail")]
-                let components = components.enumerate();
-                for component in components {
-                  #[cfg(feature = "profiling-runtime-detail")]
-                  let (index, component) = component;
-                  #[cfg(feature = "profiling-runtime-detail")]
-                  let _detach = crate::profiling::RuntimeFrame::operation(
-                    profiler.as_ref(),
-                    "runtime.component.detach",
-                    Some(index),
-                  );
-                  let detach_result = component
-                    .on_detach(active_render_context.as_mut().unwrap());
-                  if let Err(error) = detach_result {
-                    logging::error!("{}", error);
-                    publisher.publish_event(Events::Runtime {
-                      event: RuntimeEvent::ComponentPanic { message: error },
-                      issued_at: Instant::now(),
-                    });
-                  }
-                }
-                *runtime_result = Ok(());
-                None
-              }
+              RuntimeEvent::Shutdown => shutdown(),
               RuntimeEvent::ComponentPanic { message } => {
                 *runtime_result = Err(message);
                 None
@@ -683,12 +661,31 @@ impl ApplicationRuntime {
           WinitEvent::MemoryWarning => None,
           // No RedrawEventsCleared in winit 0.29
           WinitEvent::LoopExiting => {
-            active_render_context
-              .take()
-              .expect("[ERROR] The render API has been already taken.")
-              .destroy();
-
-            logging::info!("All resources were successfully deleted.");
+            // Frame limits and window close requests dispatch shutdown
+            // directly. All exit paths converge here after the listeners
+            // have run and before the context releases its resources.
+            if let Some(mut context) = active_render_context.take() {
+              for index in attached.drain(..) {
+                #[cfg(feature = "profiling-runtime-detail")]
+                let _detach = crate::profiling::RuntimeFrame::operation(
+                  profiler.as_ref(),
+                  "runtime.component.detach",
+                  Some(index),
+                );
+                if let Err(error) =
+                  component_stack[index].on_detach(&mut context)
+                {
+                  // The loop cannot deliver another event. Continue cleanup.
+                  logging::error!(
+                    "Failed to detach component {}: {}",
+                    index,
+                    error
+                  );
+                }
+              }
+              context.destroy();
+              logging::info!("All resources were successfully deleted.");
+            }
             None
           }
         };

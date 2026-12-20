@@ -9,6 +9,49 @@ use lambda::profiling::{
   ProfilerError,
 };
 
+/// Exercise the real event loop on the child process's main thread. A
+/// frame limit dispatches shutdown directly, without a queued user event.
+/// Detachment must follow listener delivery even for an unsubscribed
+/// component. Run with the engine's profiling-runtime-detail feature.
+#[test]
+#[ignore = "requires a display, GPU and lambda-rs/profiling-runtime-detail"]
+fn frame_limit_detaches_each_component_once() {
+  for count in [1, 2] {
+    let root = std::env::temp_dir()
+      .join(format!("lambda-shutdown-{}-{count}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_minimal"));
+    command.current_dir(&root).args([
+      "--capture",
+      "--runtime-detail",
+      "--frames",
+      "2",
+    ]);
+    if count == 2 {
+      command.arg("--two-components");
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let session = stdout
+      .lines()
+      .find_map(|line| line.strip_prefix("Saved session "))
+      .expect("the runtime must publish the capture before returning");
+    let trace =
+      std::fs::read_to_string(root.join(session).join("trace.json")).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(trace.matches("runtime.component.attach").count(), count);
+    assert_eq!(trace.matches("runtime.component.update").count(), 2 * count);
+    assert_eq!(trace.matches("runtime.component.detach").count(), count);
+    if count == 2 {
+      let first = trace.find("minimal.first_listener").unwrap();
+      let second = trace.find("minimal.second_listener").unwrap();
+      let detach = trace.find("runtime.component.detach").unwrap();
+      assert!(first < second && second < detach);
+    }
+  }
+}
+
 /// Each argument increments the same counter. A disabled macro must skip
 /// both its label and its value, even when the application defines neither
 /// the recorder dependency nor any corresponding features.
