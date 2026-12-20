@@ -1,0 +1,4 @@
+interface:
+  display_name: "Feature Implementation"
+  short_description: "Implement and verify Lambda features incrementally"
+  default_prompt: "Use $feature-implementation to implement this Lambda feature and verify each change."

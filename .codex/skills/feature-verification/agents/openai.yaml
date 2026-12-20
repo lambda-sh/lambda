@@ -1,0 +1,4 @@
+interface:
+  display_name: "Feature Verification"
+  short_description: "Verify features, test coverage, and native demos"
+  default_prompt: "Use $feature-verification to establish which Lambda feature requirements are verified."
