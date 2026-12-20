@@ -16,6 +16,7 @@ use std::{
 
 use lambda_profiler::{
   recording::{
+    finish_on_return,
     GpuPass,
     GpuSource,
     ManualConfig,
@@ -118,7 +119,13 @@ fn late_passes_stay_in_their_original_recording() {
   assert!(pass.get("ts").is_none());
   assert!(trace["traceEvents"].as_array().unwrap().is_empty());
 
-  let saved = second.stop().wait().unwrap();
+  // Keep the handle outside the runtime. Shutdown must publish the
+  // timed-out device result before control reaches the host.
+  let saved = directory.join(second.id().0.to_string());
+  let (completion, published) = finish_on_return(|| second.stop());
+  assert!(published);
+  assert!(saved.join("summary.json").is_file());
+  assert_eq!(completion.wait().unwrap(), saved);
   let summary =
     Summary::read(File::open(saved.join("summary.json")).unwrap()).unwrap();
   assert_eq!(summary.gpu["post-pass"].timed_out, 1);

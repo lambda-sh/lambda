@@ -1,0 +1,174 @@
+//! Capture settings are read once, before any recording or device setup.
+
+use super::ProfilerBuilder;
+#[cfg(feature = "profiling-core")]
+use super::ProfilerError;
+
+/// How an attached profiler begins collecting measurements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptureMode {
+  /// Leave all probes idle and reject explicit starts.
+  Off,
+  /// Wait for the application to start and stop the recording.
+  #[default]
+  Manual,
+  /// Retain recent detail for an explicit save.
+  Rolling,
+  /// Save recent detail on a configured trigger.
+  Automatic,
+  /// Write detail to a sequence of bounded segments.
+  Continuous,
+}
+
+/// A source of measurements selected before a session starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileStream {
+  /// Application scopes, counters and markers.
+  Application,
+  /// Runtime frame work and component callbacks.
+  Runtime,
+  /// Render pass durations and device capability reports.
+  Gpu,
+}
+
+/// Fixed capacities reserved when a manual recording starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordingLimits {
+  /// Maximum simultaneous thread registrations, from one to 4096.
+  pub threads: usize,
+  /// Positive number of queued events per thread.
+  pub capacity: usize,
+  /// Positive number of retained events across all streams.
+  pub max_events: usize,
+}
+
+impl Default for RecordingLimits {
+  fn default() -> Self {
+    return Self {
+      threads: 16,
+      capacity: 1024,
+      max_events: 65_536,
+    };
+  }
+}
+
+impl ProfilerBuilder {
+  /// Read optional launch settings without starting a recording.
+  ///
+  /// `LAMBDA_PROFILE` defaults to `off`. `LAMBDA_PROFILE_DIR` sets the
+  /// output root. Explicit settings replace these values before validation.
+  /// Use [`Self::new`] for manual control independent of the environment.
+  ///
+  /// # Returns
+  /// A builder with the settings observed at the time of this call.
+  pub fn from_env() -> Self {
+    let mode = match std::env::var("LAMBDA_PROFILE") {
+      Err(std::env::VarError::NotPresent) => Ok(CaptureMode::Off),
+      Ok(value) => match value.as_str() {
+        "off" => Ok(CaptureMode::Off),
+        "manual" => Ok(CaptureMode::Manual),
+        "rolling" => Ok(CaptureMode::Rolling),
+        "automatic" => Ok(CaptureMode::Automatic),
+        "continuous" => Ok(CaptureMode::Continuous),
+        _ => Err(format!("unknown LAMBDA_PROFILE value {value:?}")),
+      },
+      Err(std::env::VarError::NotUnicode(_)) => {
+        Err("LAMBDA_PROFILE must be valid Unicode".into())
+      }
+    };
+    return Self {
+      mode: Some(mode),
+      directory: std::env::var_os("LAMBDA_PROFILE_DIR").map(Into::into),
+      ..Self::default()
+    };
+  }
+
+  /// Choose how recording begins, overriding any launch mode.
+  ///
+  /// # Arguments
+  /// - `mode` - Requested recording policy. Build rejects unavailable modes.
+  ///
+  /// # Returns
+  /// The updated builder.
+  pub fn with_mode(mut self, mode: CaptureMode) -> Self {
+    self.mode = Some(Ok(mode));
+    return self;
+  }
+
+  /// Select the complete set of streams for each recording.
+  ///
+  /// # Arguments
+  /// - `streams` - A nonempty list of compiled measurement sources.
+  ///   By default all compiled streams participate.
+  ///
+  /// # Returns
+  /// The updated builder. A later call replaces the previous selection.
+  pub fn with_streams(mut self, streams: &[ProfileStream]) -> Self {
+    self.streams = Some(streams.to_vec());
+    return self;
+  }
+
+  /// Set bounded recording storage before reserving any buffers.
+  ///
+  /// # Arguments
+  /// - `limits` - Thread, queue and retained-event limits.
+  ///
+  /// # Returns
+  /// The updated builder. Validation occurs in [`Self::build`].
+  pub fn with_limits(mut self, limits: RecordingLimits) -> Self {
+    self.limits = limits;
+    return self;
+  }
+}
+
+#[cfg(feature = "profiling-core")]
+impl ProfilerBuilder {
+  /// Resolve explicit choices first and reject unsupported capabilities
+  /// before competing for the single process-wide recording reservation.
+  pub(super) fn validate_launch(&self) -> Result<CaptureMode, ProfilerError> {
+    let mode = match &self.mode {
+      None => CaptureMode::Manual,
+      Some(Ok(mode)) => *mode,
+      Some(Err(reason)) => {
+        return Err(ProfilerError::Invalid(format!(
+          "{reason}, choose off or manual"
+        )));
+      }
+    };
+    if !matches!(mode, CaptureMode::Off | CaptureMode::Manual) {
+      return Err(ProfilerError::Invalid(format!(
+        "LAMBDA_PROFILE mode {mode:?} is unavailable, choose off or manual"
+      )));
+    }
+    if let Some(selected) = &self.streams {
+      if selected.is_empty() {
+        return Err(ProfilerError::Invalid(
+          "select at least one profiling stream".into(),
+        ));
+      }
+      for stream in selected {
+        let missing = match stream {
+          ProfileStream::Runtime if !cfg!(feature = "profiling-runtime") => {
+            "profiling-runtime"
+          }
+          ProfileStream::Gpu if !cfg!(feature = "profiling-gpu") => {
+            "profiling-gpu"
+          }
+          _ => continue,
+        };
+        return Err(ProfilerError::Invalid(format!(
+          "enable the lambda-rs {missing} feature to record {stream:?}"
+        )));
+      }
+    }
+    return Ok(mode);
+  }
+
+  /// No explicit selection means all compiled streams.
+  pub(super) fn selected(&self, stream: ProfileStream) -> bool {
+    return self
+      .streams
+      .as_ref()
+      .is_none_or(|list| list.contains(&stream));
+  }
+}

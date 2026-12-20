@@ -5,6 +5,7 @@ mod buffer;
 mod dictionary;
 mod gpu;
 mod manual;
+mod shutdown;
 mod trace;
 
 use std::{
@@ -46,6 +47,7 @@ pub use manual::{
   SessionClock,
   SessionError,
 };
+pub use shutdown::finish_on_return;
 
 pub use crate::Gap;
 use crate::{

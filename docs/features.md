@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T00:57:31Z"
-version: "0.1.28"
+last_updated: "2026-12-20T01:04:46Z"
+version: "0.1.29"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "ad7ce47649bea10898b10e2caa9cea6862d8b4c6"
+repo_commit: "936762ad290cf02e918c04b85faf20dfb1b91ccd"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -167,6 +167,43 @@ macOS uptime clock where available and Rust's monotonic `Instant` elsewhere.
 The consumer aggregates counters using the latest observed
 value unless the application selects another rule with
 [`ProfilerBuilder::with_counter`](specs/runtime/profiler.md#optional-application-measurements).
+
+Use `ProfilerBuilder::new()` for manual control independent of the
+environment. Call `ProfilerBuilder::from_env()` to read `LAMBDA_PROFILE`
+and `LAMBDA_PROFILE_DIR` once. Explicit builder calls override both
+settings before validation. The environment defaults to `off`, which
+keeps capture disabled and skips device queries. Choose `manual` to
+prepare the profiler and call `start()` when the workload begins.
+The builder rejects unavailable modes and empty directory paths.
+An unset directory uses `.cache/lambda/profiles`.
+
+```rust
+use lambda::profiling::{CaptureMode, ProfileStream, ProfilerBuilder};
+
+let profiler = ProfilerBuilder::from_env()
+  .with_streams(&[ProfileStream::Application])
+  .build()?;
+if profiler.mode() == CaptureMode::Manual {
+  let recording = profiler.start()?;
+  lambda::profiling::marker!("level.loaded");
+  recording.stop()?.wait()?;
+}
+```
+
+`with_streams` selects a nonempty set of compiled sources. The default
+includes application probes, runtime timings with `profiling-runtime`,
+and pass results with `profiling-gpu`. Omitted application probes skip
+argument evaluation. Omitting the GPU stream skips its query request
+and readback queue. Use `with_limits(RecordingLimits { ... })` to change
+the defaults of 16 threads, 1,024 queued events per thread, and 65,536
+retained events. The builder checks the thread registry limit of 4,096,
+positive sizes, and address space limits before recording starts.
+
+`start_runtime` waits on return for recordings stopped or dropped on the
+runtime thread, including when the runtime returns an error. A retained
+recording remains under application control. Stop it explicitly and call
+`wait()` outside callbacks to obtain the saved path or the write error.
+Direct `run()` callers manage their own completion handles.
 
 With `profiling-runtime`, pass a clone of the profiler to
 `ApplicationRuntimeBuilder::with_profiler` before starting the runtime.
@@ -421,6 +458,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.29 (2026-12-20) — Document launch settings, stream selection, storage
+  limits, and recording ownership at runtime exit.
 - 0.1.28 (2026-12-20) — Document bounded stack collection, platform coverage,
   and the isolated allocation and lock checks.
 - 0.1.27 (2026-12-19) — Document opt-in allocator installation, forwarding,

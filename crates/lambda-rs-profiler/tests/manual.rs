@@ -223,14 +223,17 @@ fn manual_capture_survives_restart_and_reports_storage_errors() {
   // Use an existing regular file as the root. This fails deterministically
   // even for an account allowed to write anywhere on the machine.
   let invalid = original.join("summary.json");
-  let failed = ManualSession::start(ManualConfig {
-    directory: invalid.clone(),
-    ..config
-  })
-  .unwrap()
-  .stop()
-  .wait()
-  .unwrap_err();
+  let (completion, published) =
+    lambda_profiler::recording::finish_on_return(|| {
+      return ManualSession::start(ManualConfig {
+        directory: invalid.clone(),
+        ..config
+      })
+      .unwrap()
+      .stop();
+    });
+  assert!(!published);
+  let failed = completion.wait().unwrap_err();
   assert!(matches!(failed, SessionError::Storage { .. }));
   assert!(failed.to_string().contains(&invalid.display().to_string()));
   verify_capture(&original);

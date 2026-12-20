@@ -36,6 +36,13 @@ unsafe impl Sync for Entry {}
 pub(super) struct Ring(Box<[Entry]>);
 
 impl Ring {
+  /// Include the ready flag and alignment in the combined producer budget.
+  pub(super) fn fits(threads: usize, capacity: usize) -> bool {
+    return threads.checked_mul(capacity).is_some_and(|entries| {
+      std::alloc::Layout::array::<Entry>(entries).is_ok()
+    });
+  }
+
   /// Reserve the complete ring or reject an unrepresentable allocation.
   pub(super) fn new(capacity: usize) -> Result<Self, RecorderError> {
     let mut entries = Vec::new();

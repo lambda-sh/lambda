@@ -1,5 +1,8 @@
 //! Inspect the public Rust API and the artifacts it publishes.
 
+#[cfg(feature = "profiling-core")]
+mod launch;
+
 use lambda::profiling::{
   ProfilerBuilder,
   ProfilerError,

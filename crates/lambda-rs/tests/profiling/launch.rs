@@ -1,0 +1,233 @@
+//! Run each launch in a subprocess with its own environment and reservation.
+
+use std::{
+  fs,
+  path::{
+    Path,
+    PathBuf,
+  },
+  process::Command,
+};
+
+use lambda::{
+  profiling::{
+    self,
+    CaptureMode,
+    ProfileStream,
+    Profiler,
+    ProfilerBuilder,
+    ProfilerError,
+    RecordingLimits,
+  },
+  runtime::{
+    start_runtime,
+    Runtime,
+  },
+};
+
+const CASE: &str = "LAMBDA_TEST_PROFILE_LAUNCH";
+
+struct Launch {
+  profiler: Profiler,
+  fail: bool,
+}
+
+impl Runtime<(), &'static str> for Launch {
+  type Component = ();
+
+  fn on_start(&mut self) {}
+  fn on_stop(&mut self) {}
+
+  /// Stop once and immediately restart. Both the explicitly stopped
+  /// recording and the one dropped during return need to finish on exit.
+  fn run(self) -> Result<(), &'static str> {
+    profiling::marker!("before_start");
+    let first = self.profiler.start().unwrap();
+    assert!(matches!(self.profiler.start(), Err(ProfilerError::Busy)));
+    profiling::marker!("first");
+    reject_invalid_limits();
+    profiling::marker!("after_validation");
+    drop(first.stop().unwrap());
+    let _second = self.profiler.start().unwrap();
+    profiling::marker!("restart");
+    if self.fail {
+      return Err("controlled runtime failure");
+    }
+    return Ok(());
+  }
+}
+
+/// Invalid values must be rejected by build, even during a valid session.
+fn reject_invalid_limits() {
+  for (threads, capacity, max_events, field) in [
+    (0, 1, 1, "threads"),
+    (4097, 1, 1, "threads"),
+    (1, 0, 1, "capacity"),
+    (2, usize::MAX, 1, "capacity"),
+    (1, 1, 0, "max_events"),
+    (1, 1, usize::MAX, "max_events"),
+  ] {
+    let limits = RecordingLimits {
+      threads,
+      capacity,
+      max_events,
+    };
+    let result = ProfilerBuilder::new().with_limits(limits).build();
+    assert!(
+      matches!(result, Err(ProfilerError::Invalid(reason)) if reason.contains(field))
+    );
+  }
+}
+
+/// Verify publication synchronously, without sleeping or polling after exit.
+fn check_sessions(root: &Path) {
+  let mut files: Vec<_> = fs::read_dir(root)
+    .unwrap()
+    .map(|entry| entry.unwrap().path())
+    .collect();
+  files.sort();
+  assert_eq!(files.len(), 2);
+  let names = |directory: &Path| {
+    assert!(directory.join("summary.json").is_file());
+    let trace: serde_json::Value =
+      serde_json::from_slice(&fs::read(directory.join("trace.json")).unwrap())
+        .unwrap();
+    return trace["traceEvents"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .filter(|event| event["ph"] == "I")
+      .map(|event| event["name"].as_str().unwrap().to_owned())
+      .collect::<Vec<_>>();
+  };
+  assert_eq!(names(&files[0]), ["first", "after_validation"]);
+  assert_eq!(names(&files[1]), ["restart"]);
+}
+
+/// Check that invalid launch settings cannot close another recording.
+fn invalid_settings(root: &Path, field: &str) {
+  let host = ProfilerBuilder::new()
+    .with_output_directory(root)
+    .build()
+    .unwrap();
+  let recording = host.start().unwrap();
+  let invalid = ProfilerBuilder::from_env().build();
+  assert!(
+    matches!(invalid, Err(ProfilerError::Invalid(reason)) if reason.contains(field))
+  );
+  assert!(matches!(host.start(), Err(ProfilerError::Busy)));
+  profiling::marker!("preserved");
+  let path = recording.stop().unwrap().wait().unwrap();
+  assert!(fs::read_to_string(path.join("trace.json"))
+    .unwrap()
+    .contains("preserved"));
+}
+
+/// Each child has a unique output root. Only explicit startup may write it.
+fn exercise(case: &str) {
+  let root =
+    std::env::temp_dir().join(format!("lambda-launch-{}", std::process::id()));
+  match case {
+    "default" | "off" => {
+      let profiler = ProfilerBuilder::from_env().build().unwrap();
+      assert_eq!(profiler.mode(), CaptureMode::Off);
+      assert!(matches!(profiler.start(), Err(ProfilerError::Invalid(_))));
+      assert!(!root.exists());
+      return;
+    }
+    "manual" | "failure" | "override" => {
+      let mut builder = ProfilerBuilder::from_env();
+      let output = if case == "override" {
+        builder = builder
+          .with_mode(CaptureMode::Manual)
+          .with_output_directory(&root);
+        root.clone()
+      } else {
+        PathBuf::from(std::env::var_os("LAMBDA_PROFILE_DIR").unwrap())
+      };
+      let profiler = builder.build().unwrap();
+      assert_eq!(profiler.mode(), CaptureMode::Manual);
+      assert!(!output.exists());
+      start_runtime(Launch {
+        profiler,
+        fail: case == "failure",
+      });
+      check_sessions(&output);
+      fs::remove_dir_all(output).unwrap();
+      return;
+    }
+    "empty-directory" => invalid_settings(&root, "LAMBDA_PROFILE_DIR"),
+    _ => invalid_settings(&root, "LAMBDA_PROFILE"),
+  }
+  fs::remove_dir_all(root).unwrap();
+}
+
+/// Keep launch configuration independent of the test runner and its siblings.
+#[test]
+fn launch_configuration() {
+  if let Ok(case) = std::env::var(CASE) {
+    exercise(&case);
+    return;
+  }
+  for (case, policy) in [
+    ("default", None),
+    ("off", Some("off")),
+    ("manual", Some("manual")),
+    ("failure", Some("manual")),
+    ("override", Some("broken")),
+    ("invalid", Some("broken")),
+    ("empty-directory", Some("manual")),
+    ("rolling", Some("rolling")),
+    ("automatic", Some("automatic")),
+    ("continuous", Some("continuous")),
+  ] {
+    let root = std::env::temp_dir()
+      .join(format!("lambda-env-{}-{case}", std::process::id()));
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+      .args([
+        "--exact",
+        "profiling::launch::launch_configuration",
+        "--nocapture",
+      ])
+      .env_remove("LAMBDA_PROFILE")
+      .env("LAMBDA_PROFILE_DIR", &root)
+      .env(CASE, case);
+    if let Some(value) = policy {
+      command.env("LAMBDA_PROFILE", value);
+    }
+    if matches!(case, "empty-directory" | "override") {
+      command.env("LAMBDA_PROFILE_DIR", "");
+    }
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+      output.status.success() && stdout.contains("1 passed"),
+      "{case} launch failed: {stdout} {stderr}"
+    );
+    assert!(!root.exists());
+  }
+}
+
+/// Never pretend a compiled-out stream was enabled.
+#[test]
+fn streams_require_individual_features() {
+  assert!(matches!(
+    ProfilerBuilder::new().with_streams(&[]).build(),
+    Err(ProfilerError::Invalid(_))
+  ));
+  for (stream, compiled) in [
+    (ProfileStream::Application, true),
+    (ProfileStream::Runtime, cfg!(feature = "profiling-runtime")),
+    (ProfileStream::Gpu, cfg!(feature = "profiling-gpu")),
+  ] {
+    assert_eq!(
+      ProfilerBuilder::new()
+        .with_streams(&[stream])
+        .build()
+        .is_ok(),
+      compiled
+    );
+  }
+}

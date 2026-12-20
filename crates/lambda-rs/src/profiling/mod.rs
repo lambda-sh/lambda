@@ -27,6 +27,12 @@ mod active;
 mod allocator;
 #[cfg(feature = "profiling-allocator")]
 pub use allocator::ProfilingAllocator;
+mod launch;
+pub use launch::{
+  CaptureMode,
+  ProfileStream,
+  RecordingLimits,
+};
 mod probes;
 #[cfg(feature = "profiling-gpu")]
 pub(crate) use active::gpu;
@@ -116,6 +122,9 @@ fn translate(error: SessionError) -> ProfilerError {
 #[derive(Default)]
 pub struct ProfilerBuilder {
   directory: Option<PathBuf>,
+  mode: Option<Result<CaptureMode, String>>,
+  streams: Option<Vec<ProfileStream>>,
+  limits: RecordingLimits,
   #[cfg(feature = "profiling-gpu")]
   disable_timestamps: bool,
   counters: Vec<(String, String, CounterAggregation)>,
@@ -208,11 +217,26 @@ impl ProfilerBuilder {
 pub struct Profiler {
   #[cfg(feature = "profiling-core")]
   config: std::sync::Arc<ManualConfig>,
+  mode: CaptureMode,
+  #[cfg(feature = "profiling-core")]
+  application: bool,
+  #[cfg(feature = "profiling-runtime")]
+  runtime: bool,
+  #[cfg(feature = "profiling-gpu")]
+  gpu: bool,
   #[cfg(feature = "profiling-gpu")]
   pub(crate) request_timestamps: bool,
 }
 
 impl Profiler {
+  /// Read the effective launch policy after applying explicit settings.
+  ///
+  /// # Returns
+  /// The policy validated by the builder.
+  pub fn mode(&self) -> CaptureMode {
+    return self.mode;
+  }
+
   /// Start a manual recording and attach the calling thread.
   ///
   /// # Returns
@@ -225,14 +249,21 @@ impl Profiler {
     return Err(ProfilerError::Unavailable);
     #[cfg(feature = "profiling-core")]
     {
+      if self.mode == CaptureMode::Off {
+        return Err(ProfilerError::Invalid(
+          "profiling is off, select manual to start a recording".into(),
+        ));
+      }
       let clock = lambda_platform::time::nanosecond_clock();
       #[cfg(feature = "profiling-gpu")]
-      let (sender, source) = gpu::channel();
+      let (sender, source) = self.gpu.then(gpu::channel).unzip();
       #[cfg(feature = "profiling-gpu")]
       let session = ManualSession::start_with_source(
         (*self.config).clone(),
         clock,
-        Some(Box::new(source)),
+        source.map(|source| {
+          Box::new(source) as Box<dyn lambda_profiler::recording::GpuSource>
+        }),
       )
       .map_err(translate)?;
       #[cfg(not(feature = "profiling-gpu"))]
@@ -300,8 +331,9 @@ impl Recording {
 #[cfg(feature = "profiling-core")]
 impl Drop for Recording {
   fn drop(&mut self) {
-    if self.session.is_some() {
+    if let Some(session) = self.session.take() {
       active::detach();
+      drop(session.stop());
     }
   }
 }

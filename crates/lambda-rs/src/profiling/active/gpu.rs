@@ -76,8 +76,14 @@ pub(crate) fn channel() -> (Sender, Source) {
 
 /// Report unprocessed passes without driving device callbacks.
 pub(crate) fn pending() -> usize {
-  return with_state(|state| state.sender.pending.load(Ordering::Relaxed))
-    .unwrap_or(0);
+  return with_state(|state| {
+    return state
+      .sender
+      .as_ref()
+      .map(|sender| sender.pending.load(Ordering::Relaxed));
+  })
+  .flatten()
+  .unwrap_or(0);
 }
 
 /// One encoder's original identifiers and labels, retained across frames.
@@ -103,6 +109,7 @@ impl Submission {
       return None;
     }
     return with_state(|state| {
+      state.sender.as_ref()?;
       let frame = state.frame?;
       let unavailable = match graphics.pass_timestamps() {
         PassTimestampSupport::Disabled => Some(PassResult::Disabled),
@@ -157,11 +164,14 @@ impl Submission {
         return;
       }
       self.submitted = state.now();
-      self.number = state.sender.next;
-      state.sender.next += 1;
+      let Some(sender) = &mut state.sender else {
+        return;
+      };
+      self.number = sender.next;
+      sender.next += 1;
       self.readback = readback;
       let count = self.count.min(PASSES);
-      if !state.sender.enqueue(self) {
+      if !sender.enqueue(self) {
         let time = state.now();
         for _ in 0..count {
           state.producer.report_loss(Stream::Gpu, time);

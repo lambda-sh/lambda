@@ -34,6 +34,7 @@ use lambda_profiler::{
 use super::{
   translate,
   CounterAggregation,
+  ProfileStream,
   Profiler,
   ProfilerBuilder,
   ProfilerError,
@@ -43,10 +44,24 @@ use super::{
 pub(super) fn build(
   builder: ProfilerBuilder,
 ) -> Result<Profiler, ProfilerError> {
-  let mut config = ManualConfig::default();
+  let mode = builder.validate_launch()?;
+  let application = builder.selected(ProfileStream::Application);
+  #[cfg(feature = "profiling-runtime")]
+  let runtime = builder.selected(ProfileStream::Runtime);
+  #[cfg(feature = "profiling-gpu")]
+  let gpu = builder.selected(ProfileStream::Gpu);
+  let mut config = ManualConfig {
+    threads: builder.limits.threads,
+    capacity: builder.limits.capacity,
+    max_events: builder.limits.max_events,
+    ..ManualConfig::default()
+  };
+  config.validate_limits().map_err(translate)?;
   if let Some(directory) = builder.directory {
     if directory.as_os_str().is_empty() {
-      return Err(ProfilerError::Invalid("empty profile directory".into()));
+      return Err(ProfilerError::Invalid(
+        "LAMBDA_PROFILE_DIR requires a nonempty output directory".into(),
+      ));
     }
     config.directory = directory;
   }
@@ -71,6 +86,9 @@ pub(super) fn build(
         "counter {name} has multiple definitions"
       )));
     }
+    if !application {
+      continue;
+    }
     config.metrics.push(MetricDefinition {
       id: MetricId(config.metrics.len() as u32 + 1),
       key: name,
@@ -87,8 +105,16 @@ pub(super) fn build(
   }
   return Ok(Profiler {
     config: config.into(),
+    mode,
+    application,
+    #[cfg(feature = "profiling-runtime")]
+    runtime,
     #[cfg(feature = "profiling-gpu")]
-    request_timestamps: !builder.disable_timestamps,
+    gpu,
+    #[cfg(feature = "profiling-gpu")]
+    request_timestamps: gpu
+      && mode != super::CaptureMode::Off
+      && !builder.disable_timestamps,
   });
 }
 
@@ -110,12 +136,13 @@ struct OpenScope {
 }
 
 struct State {
-  #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
   owner: Profiler,
+  #[cfg(feature = "profiling-runtime")]
+  frame_scope: Option<Token>,
   #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
   next_frame: u64,
   #[cfg(feature = "profiling-gpu")]
-  sender: gpu::Sender,
+  sender: Option<gpu::Sender>,
   frame: Option<FrameId>,
   session: SessionId,
   clock: SessionClock,
@@ -131,16 +158,17 @@ thread_local! {
 /// Allocate the bounded stack during thread registration.
 pub(super) fn attach(
   session: &ManualSession,
-  _profiler: &Profiler,
-  #[cfg(feature = "profiling-gpu")] sender: gpu::Sender,
+  profiler: &Profiler,
+  #[cfg(feature = "profiling-gpu")] sender: Option<gpu::Sender>,
 ) -> Result<(), ProfilerError> {
   let name = thread::current();
   let producer = session
     .register(name.name().unwrap_or("application"))
     .map_err(translate)?;
   CURRENT.replace(Some(State {
-    #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
-    owner: _profiler.clone(),
+    owner: profiler.clone(),
+    #[cfg(feature = "profiling-runtime")]
+    frame_scope: None,
     #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
     next_frame: 1,
     #[cfg(feature = "profiling-gpu")]
@@ -168,7 +196,9 @@ pub(super) fn detach() {
 pub(super) fn enabled() -> bool {
   return CURRENT
     .try_with(|current| {
-      return current.try_borrow().is_ok_and(|state| state.is_some());
+      return current.try_borrow().is_ok_and(|state| {
+        state.as_ref().is_some_and(|state| state.owner.application)
+      });
     })
     .unwrap_or(false);
 }
@@ -219,6 +249,9 @@ impl State {
 /// Publish one instantaneous probe on the current thread.
 pub(super) fn sample(label: &'static str, value: Option<f64>) {
   with_state(|state| {
+    if !state.owner.application {
+      return;
+    }
     let payload = value.map_or(Payload::Marker, Payload::Counter);
     state.emit(Stream::Application, label, state.now(), payload);
   });
@@ -227,6 +260,9 @@ pub(super) fn sample(label: &'static str, value: Option<f64>) {
 /// Start an application measurement, inheriting its component if present.
 pub(super) fn enter(label: &'static str) -> Option<Token> {
   return with_state(|state| {
+    if !state.owner.application {
+      return None;
+    }
     let component = state.stack.last().and_then(|scope| scope.component);
     return state.open(label, Stream::Application, component);
   })
@@ -317,9 +353,6 @@ pub(super) fn exit(token: Token) {
 /// active work only. Pacing uses the time between successive starts.
 #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
 pub(crate) struct RuntimeFrame {
-  #[cfg(feature = "profiling-runtime")]
-  guard: super::ScopeGuard,
-  #[cfg(not(feature = "profiling-runtime"))]
   session: Option<SessionId>,
 }
 
@@ -328,7 +361,7 @@ impl RuntimeFrame {
   /// Set the frame identity before entering any component. A separately
   /// configured runtime must never contribute to another handle's capture.
   pub(crate) fn begin(profiler: Option<&Profiler>) -> Self {
-    let token = profiler.and_then(|profiler| {
+    let session = profiler.and_then(|profiler| {
       if !ManualSession::is_reserved() {
         return None;
       }
@@ -339,21 +372,17 @@ impl RuntimeFrame {
           return None;
         }
         #[cfg(feature = "profiling-runtime")]
-        let token = state.open("runtime.frame_work", Stream::Runtime, None)?;
-        #[cfg(not(feature = "profiling-runtime"))]
-        let token = state.session;
+        if state.owner.runtime {
+          state.frame_scope =
+            state.open("runtime.frame_work", Stream::Runtime, None);
+        }
         state.frame = Some(FrameId(state.next_frame));
         state.next_frame += 1;
-        return Some(token);
+        return Some(state.session);
       })
       .flatten();
     });
-    return Self {
-      #[cfg(feature = "profiling-runtime")]
-      guard: super::ScopeGuard::from_token(token),
-      #[cfg(not(feature = "profiling-runtime"))]
-      session: token,
-    };
+    return Self { session };
   }
 
   /// Measure one callback with a stable one-based component instance.
@@ -363,9 +392,9 @@ impl RuntimeFrame {
     index: usize,
     name: &'static str,
   ) -> super::ScopeGuard {
-    let token = self.guard.token.as_ref().and_then(|frame| {
+    let token = self.session.and_then(|session| {
       return with_state(|state| {
-        if state.session != frame.session {
+        if state.session != session || state.frame_scope.is_none() {
           return None;
         }
         return state.open(name, Stream::Runtime, Some(index + 1));
@@ -379,20 +408,15 @@ impl RuntimeFrame {
 #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
 impl Drop for RuntimeFrame {
   fn drop(&mut self) {
-    // Close the guard and clear its frame in one thread-local access.
-    #[cfg(not(feature = "profiling-runtime"))]
+    // Frame identity also links selected device or application events
+    // when the host timing stream is disabled.
     if let Some(session) = self.session {
       with_state(|state| {
         if state.session == session {
-          state.frame = None;
-        }
-      });
-    }
-    #[cfg(feature = "profiling-runtime")]
-    if let Some(token) = self.guard.token.take() {
-      with_state(|state| {
-        if state.session == token.session {
-          state.close(token);
+          #[cfg(feature = "profiling-runtime")]
+          if let Some(token) = state.frame_scope.take() {
+            state.close(token);
+          }
           state.frame = None;
         }
       });
@@ -438,7 +462,7 @@ mod tests {
     let other = ProfilerBuilder::new().build().unwrap();
     let attached = profiler.clone();
     let inactive = RuntimeFrame::begin(Some(&attached));
-    assert!(inactive.guard.token.is_none());
+    assert!(inactive.session.is_none());
     let previous = profiler.start().unwrap();
     let stale = RuntimeFrame::begin(Some(&attached));
     let completion = previous.stop().unwrap();
@@ -480,6 +504,35 @@ mod tests {
     assert_eq!(metadata("test.ready")["frame"], 2);
     assert!(metadata("test.outside")["frame"].is_null());
     assert!(trace["lambda"]["gaps"].as_array().unwrap().is_empty());
+    // Use the same process reservation for the stream matrix so a parallel
+    // unit test cannot create an unrelated competing session.
+    for stream in [ProfileStream::Application, ProfileStream::Runtime] {
+      let selected = ProfilerBuilder::new()
+        .with_streams(&[stream])
+        .with_output_directory(&root)
+        .build()
+        .unwrap();
+      #[cfg(feature = "profiling-gpu")]
+      assert!(!selected.request_timestamps);
+      let recording = selected.start().unwrap();
+      let evaluated = std::cell::Cell::new(false);
+      {
+        let frame = RuntimeFrame::begin(Some(&selected));
+        let _phase = frame.phase(0, "runtime.component.update");
+        let _application = profiling::scope!("app.only");
+        profiling::counter!("app.value", {
+          evaluated.set(true);
+          1
+        });
+      }
+      let saved = recording.stop().unwrap().wait().unwrap();
+      let trace = fs::read_to_string(saved.join("trace.json")).unwrap();
+      let application = stream == ProfileStream::Application;
+      assert_eq!(evaluated.get(), application);
+      assert_eq!(trace.contains("app.only"), application);
+      assert_eq!(trace.contains("runtime.component.update"), !application);
+      assert_eq!(trace.contains("runtime.frame_work"), !application);
+    }
     fs::remove_dir_all(root).unwrap();
   }
 }

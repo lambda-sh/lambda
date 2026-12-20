@@ -26,6 +26,7 @@ use std::{
 
 use super::{
   dictionary::Dictionary,
+  shutdown::Stop,
   trace,
   Event,
   GpuPass,
@@ -75,6 +76,37 @@ impl Default for ManualConfig {
       max_events: 65_536,
       metrics: Vec::new(),
     };
+  }
+}
+
+impl ManualConfig {
+  /// Check all storage sizes before creating a worker or allocating buffers.
+  ///
+  /// # Returns
+  /// Success for representable capacities within the thread registry limit.
+  ///
+  /// # Errors
+  /// Reports the invalid field and its supported range.
+  pub fn validate_limits(&self) -> Result<(), SessionError> {
+    if !(1..=4096).contains(&self.threads) {
+      return Err(SessionError::Invalid("threads must be between 1 and 4096"));
+    }
+    if self.capacity == 0
+      || !super::buffer::Ring::fits(self.threads, self.capacity)
+    {
+      return Err(SessionError::Invalid(
+        "capacity must be positive and all thread buffers must fit in addressable memory",
+      ));
+    }
+    if self.max_events == 0
+      || std::alloc::Layout::array::<(ThreadId, Event)>(self.max_events)
+        .is_err()
+    {
+      return Err(SessionError::Invalid(
+        "max_events must be positive and fit in addressable memory",
+      ));
+    }
+    return Ok(());
   }
 }
 
@@ -171,7 +203,7 @@ impl SessionClock {
 pub struct ManualSession {
   recorder: Recorder,
   result: Arc<OnceLock<Outcome>>,
-  stopped: Arc<OnceLock<u64>>,
+  stopped: Arc<OnceLock<Stop>>,
   names: Names,
   clock: SessionClock,
   session: SessionId,
@@ -247,10 +279,9 @@ impl ManualSession {
       .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
       .map_err(|_| SessionError::Busy)?;
     let reservation = Reservation;
-    if config.max_events == 0 || config.metrics.len() > 65_536 {
-      return Err(SessionError::Invalid(
-        "specify a positive event limit and at most 65536 metrics",
-      ));
+    config.validate_limits()?;
+    if config.metrics.len() > 65_536 {
+      return Err(SessionError::Invalid("specify at most 65536 metrics"));
     }
     let session = next_session()?;
     let summary = Summary {
@@ -358,7 +389,7 @@ impl ManualSession {
   /// # Returns
   /// A completion handle. The next recording may start before it finishes.
   pub fn stop(self) -> Completion {
-    let _ = self.stopped.set(self.clock.elapsed_ns());
+    let _ = self.stopped.set(Stop::new(self.clock.elapsed_ns()));
     self.recorder.shared.stopping.store(true, Ordering::SeqCst);
     return Completion {
       recorder: self.recorder,
@@ -428,7 +459,7 @@ struct Capture {
   source: Option<Box<dyn GpuSource>>,
   passes: Vec<GpuPass>,
   result: Arc<OnceLock<Outcome>>,
-  stopped: Arc<OnceLock<u64>>,
+  stopped: Arc<OnceLock<Stop>>,
   clock: SessionClock,
 }
 
@@ -558,7 +589,7 @@ impl Sink for Capture {
     self.summary.elapsed_ns = self
       .stopped
       .get()
-      .copied()
+      .map(|stop| stop.elapsed)
       .unwrap_or_else(|| self.clock.elapsed_ns());
     let result = self
       .names
@@ -573,6 +604,11 @@ impl Sink for Capture {
           &self.passes,
         );
       });
+    if result.is_ok() {
+      if let Some(stop) = self.stopped.get() {
+        stop.published();
+      }
+    }
     let _ = self.result.set(result);
   }
 }
