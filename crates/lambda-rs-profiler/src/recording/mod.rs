@@ -5,6 +5,7 @@ mod buffer;
 mod dictionary;
 mod gpu;
 mod manual;
+mod rolling;
 mod shutdown;
 mod snapshot;
 mod trace;
@@ -47,6 +48,11 @@ pub use manual::{
   ManualSession,
   SessionClock,
   SessionError,
+};
+pub use rolling::{
+  HistoryLimits,
+  SaveHandle,
+  SavedCapture,
 };
 pub use shutdown::finish_on_return;
 pub use snapshot::{

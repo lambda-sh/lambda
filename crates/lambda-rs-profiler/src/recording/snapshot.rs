@@ -179,6 +179,11 @@ impl Publisher {
     self.publish(cumulative, dictionary, false);
   }
 
+  /// Rolling sessions keep aggregate inclusive times after detail expires.
+  pub(super) fn scope_totals(&self) -> Vec<ScopeTotals> {
+    return self.scopes.values().cloned().collect();
+  }
+
   /// Publish the exact summary used by the file writer on the last update.
   pub(super) fn publish(
     &mut self,

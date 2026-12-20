@@ -36,7 +36,7 @@ pub enum PassResult {
 }
 
 /// Original work identity and its terminal measurement.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct GpuPass {
   /// Recording that submitted the work.
   pub session: SessionId,

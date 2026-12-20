@@ -137,6 +137,7 @@ pub struct ProfilerBuilder {
   mode: Option<Result<CaptureMode, String>>,
   streams: Option<Vec<ProfileStream>>,
   limits: RecordingLimits,
+  history: Option<(std::time::Duration, usize)>,
   #[cfg(feature = "profiling-gpu")]
   disable_timestamps: bool,
   counters: Vec<(String, String, CounterAggregation)>,
@@ -231,6 +232,8 @@ pub struct Profiler {
   config: std::sync::Arc<ManualConfig>,
   #[cfg(feature = "profiling-core")]
   snapshots: lambda_profiler::recording::Snapshots,
+  #[cfg(feature = "profiling-core")]
+  history: Option<lambda_profiler::recording::HistoryLimits>,
   mode: CaptureMode,
   #[cfg(feature = "profiling-core")]
   application: bool,
@@ -251,7 +254,31 @@ impl Profiler {
     return self.mode;
   }
 
-  /// Start a manual recording and attach the calling thread.
+  /// Request recent history from the attached runtime on its recording thread.
+  ///
+  /// # Returns
+  /// A handle that remains usable while the runtime continues recording.
+  ///
+  /// # Errors
+  /// Reports missing support, a different active owner or a pending save.
+  pub fn save_recent(&self) -> Result<CaptureCompletion, ProfilerError> {
+    #[cfg(not(feature = "profiling-core"))]
+    return Err(ProfilerError::Unavailable);
+    #[cfg(feature = "profiling-core")]
+    return active::save_recent(self);
+  }
+
+  /// Start an attached rolling session only when the host has not already
+  /// started this handle. Explicit host recordings remain host-owned.
+  #[cfg(feature = "profiling-core")]
+  pub(crate) fn launch(&self) -> Result<Option<Recording>, ProfilerError> {
+    if self.mode != CaptureMode::Rolling || active::owns(self) {
+      return Ok(None);
+    }
+    return self.start().map(Some);
+  }
+
+  /// Start a recording and attach the calling thread.
   ///
   /// # Returns
   /// A thread-bound owner of the active recording.
@@ -293,6 +320,7 @@ impl Profiler {
         clock,
         source,
         Some((&self.snapshots, &streams)),
+        self.history,
       )
       .map_err(translate)?;
       active::attach(
@@ -318,6 +346,22 @@ pub struct Recording {
 }
 
 impl Recording {
+  /// Save the retained history without stopping this recording.
+  ///
+  /// # Returns
+  /// A completion for this specific save.
+  ///
+  /// # Errors
+  /// Reports an unavailable recorder, nonrolling mode or a pending save.
+  pub fn save_recent(&self) -> Result<CaptureCompletion, ProfilerError> {
+    #[cfg(not(feature = "profiling-core"))]
+    return Err(ProfilerError::Unavailable);
+    #[cfg(feature = "profiling-core")]
+    return CaptureCompletion::request(
+      self.session.as_ref().and_then(ManualSession::saver),
+    );
+  }
+
   /// Read the number of submitted passes still awaiting worker processing.
   ///
   /// # Returns
@@ -363,6 +407,55 @@ impl Drop for Recording {
   }
 }
 
+/// Background publication of one rolling window.
+#[must_use]
+pub struct CaptureCompletion {
+  #[cfg(feature = "profiling-core")]
+  inner: lambda_profiler::recording::SavedCapture,
+}
+
+impl CaptureCompletion {
+  /// Submit a timestamp without reading or copying the retained detail.
+  #[cfg(feature = "profiling-core")]
+  fn request(
+    handle: Option<&lambda_profiler::recording::SaveHandle>,
+  ) -> Result<Self, ProfilerError> {
+    let saver = handle.ok_or_else(|| {
+      ProfilerError::Invalid(
+        "start a rolling recording on this thread before saving history".into(),
+      )
+    })?;
+    return Ok(Self {
+      inner: saver.save_recent().map_err(translate)?,
+    });
+  }
+
+  /// Poll without waiting for disk activity.
+  ///
+  /// # Returns
+  /// True after the writer finishes or encounters an error.
+  pub fn is_finished(&self) -> bool {
+    #[cfg(feature = "profiling-core")]
+    return self.inner.is_finished();
+    #[cfg(not(feature = "profiling-core"))]
+    return true;
+  }
+
+  /// Wait for this capture outside application callbacks.
+  ///
+  /// # Returns
+  /// The capture directory containing `trace.json`.
+  ///
+  /// # Errors
+  /// Reports a failed publication or interrupted writer.
+  pub fn wait(self) -> Result<PathBuf, ProfilerError> {
+    #[cfg(feature = "profiling-core")]
+    return self.inner.wait().map_err(translate);
+    #[cfg(not(feature = "profiling-core"))]
+    return Err(ProfilerError::Unavailable);
+  }
+}
+
 /// The background completion of a single session.
 pub struct Completion {
   #[cfg(feature = "profiling-core")]
@@ -384,7 +477,7 @@ impl Completion {
   /// Wait for publication outside latency-sensitive callbacks.
   ///
   /// # Returns
-  /// The directory containing `summary.json` and `trace.json`.
+  /// The session directory with `summary.json` and any retained captures.
   ///
   /// # Errors
   /// Reports an unavailable recorder, invalid data or a failed write.

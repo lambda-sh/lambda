@@ -26,6 +26,11 @@ use std::{
 
 use super::{
   dictionary::Dictionary,
+  rolling::{
+    History,
+    HistoryLimits,
+    SaveHandle,
+  },
   shutdown::Stop,
   snapshot::{
     Publisher,
@@ -171,7 +176,7 @@ impl Drop for Reservation {
   }
 }
 
-type Names = Arc<Mutex<BTreeMap<ThreadId, String>>>;
+pub(super) type Names = Arc<Mutex<BTreeMap<ThreadId, String>>>;
 type Outcome = Result<PathBuf, SessionError>;
 
 /// One elapsed-time source shared by producers and session finalization.
@@ -183,7 +188,7 @@ pub struct SessionClock {
 
 impl SessionClock {
   /// Anchor the selected source once, before registering producers.
-  fn new(read_nanoseconds: Option<fn() -> u64>) -> Self {
+  pub(super) fn new(read_nanoseconds: Option<fn() -> u64>) -> Self {
     return Self {
       origin: Instant::now(),
       native: read_nanoseconds.map(|read| (read, read())),
@@ -205,6 +210,7 @@ impl SessionClock {
 
 /// Exclusive active recording. Each start creates entirely new buffers.
 pub struct ManualSession {
+  saver: Option<SaveHandle>,
   recorder: Recorder,
   result: Arc<OnceLock<Outcome>>,
   stopped: Arc<OnceLock<Stop>>,
@@ -279,7 +285,13 @@ impl ManualSession {
     read_nanoseconds: Option<fn() -> u64>,
     source: Option<Box<dyn GpuSource>>,
   ) -> Result<Self, SessionError> {
-    return Self::start_publishing(config, read_nanoseconds, source, None);
+    return Self::start_publishing(
+      config,
+      read_nanoseconds,
+      source,
+      None,
+      None,
+    );
   }
 
   /// Start a session that can publish aggregate views to a shared mailbox.
@@ -289,6 +301,7 @@ impl ManualSession {
   /// - `read_nanoseconds` - Optional session clock source.
   /// - `source` - Optional asynchronous device results.
   /// - `snapshots` - Reader mailbox and streams enabled from session start.
+  /// - `rolling` - Optional retention bounds for explicit window saves.
   ///
   /// # Returns
   /// A process-exclusive session with its own publication sequence.
@@ -300,6 +313,7 @@ impl ManualSession {
     read_nanoseconds: Option<fn() -> u64>,
     source: Option<Box<dyn GpuSource>>,
     snapshots: Option<(&Snapshots, &[Stream])>,
+    rolling: Option<HistoryLimits>,
   ) -> Result<Self, SessionError> {
     ACTIVE
       .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -323,16 +337,27 @@ impl ManualSession {
     };
     summary.validate().map_err(SessionError::Summary)?;
     let mut events = Vec::new();
-    events.try_reserve_exact(config.max_events).map_err(|_| {
+    let reservation_size = if rolling.is_some() {
+      0
+    } else {
+      config.max_events
+    };
+    events.try_reserve_exact(reservation_size).map_err(|_| {
       return SessionError::Invalid("reduce the manual capture event limit");
     })?;
     let result = Arc::new(OnceLock::new());
     let stopped = Arc::new(OnceLock::new());
     let names = Names::default();
     let clock = SessionClock::new(read_nanoseconds);
+    let (history, saver) = rolling
+      .map(|limits| History::prepare(limits, config.max_events, clock))
+      .transpose()?
+      .unzip();
     let sink = Capture {
+      history,
       publisher: snapshots
-        .map(|(reader, enabled)| reader.begin(session, enabled)),
+        .map(|(reader, enabled)| reader.begin(session, enabled))
+        .or_else(|| rolling.map(|_| Snapshots::default().begin(session, &[]))),
       dictionary: Dictionary::new(&summary.metrics),
       directory: config.directory,
       names: names.clone(),
@@ -348,6 +373,7 @@ impl ManualSession {
     let recorder = Recorder::with_sink(config.threads, config.capacity, sink)
       .map_err(SessionError::Recorder)?;
     return Ok(Self {
+      saver,
       recorder,
       result,
       names,
@@ -356,6 +382,14 @@ impl ManualSession {
       stopped,
       _reservation: reservation,
     });
+  }
+
+  /// Obtain the save endpoint for this session.
+  ///
+  /// # Returns
+  /// A handle for submitting rolling saves, or `None` for manual mode.
+  pub fn saver(&self) -> Option<&SaveHandle> {
+    return self.saver.as_ref();
   }
 
   /// Identify the current recording across asynchronous callbacks.
@@ -478,6 +512,7 @@ fn next_session() -> Result<SessionId, SessionError> {
 /// The background thread owns all uncompressed event detail. After reaching
 /// the limit it records only loss information bounded by thread and stream.
 struct Capture {
+  history: Option<History>,
   publisher: Option<Publisher>,
   dictionary: Dictionary,
   directory: PathBuf,
@@ -520,6 +555,13 @@ impl Capture {
         | PassResult::Disabled
         | PassResult::Unsupported
     );
+    if let Some(history) = &mut self.history {
+      history.pass(pass);
+      if missing {
+        self.loss(gap);
+      }
+      return;
+    }
     let full = self.events.len() + self.passes.len() >= self.limit;
     if missing || full {
       self.loss(gap);
@@ -574,7 +616,12 @@ impl Sink for Capture {
       }
     };
     self.dictionary.sample(event);
-    if self.events.len() + self.passes.len() < self.limit {
+    if let Some(history) = &mut self.history {
+      if let Some(publisher) = &mut self.publisher {
+        publisher.observe(event);
+      }
+      history.event(thread, event);
+    } else if self.events.len() + self.passes.len() < self.limit {
       if let Some(publisher) = &mut self.publisher {
         publisher.observe(event);
       }
@@ -592,6 +639,16 @@ impl Sink for Capture {
 
   fn poll(&mut self) {
     let pending = self.collect(false);
+    if let Some(history) = &mut self.history {
+      history.poll(
+        self.clock.elapsed_ns(),
+        pending,
+        false,
+        &self.directory,
+        &self.summary,
+        &self.names,
+      );
+    }
     if self.stopped.get().is_some() {
       return;
     }
@@ -631,6 +688,23 @@ impl Sink for Capture {
       .map_or(&[][..], |publisher| publisher.enabled.as_slice());
     let result = trace::finalize(&mut self.summary, &self.events, enabled)
       .and_then(|()| {
+        if let Some(history) = &mut self.history {
+          history.poll(
+            self.summary.elapsed_ns,
+            false,
+            true,
+            &self.directory,
+            &self.summary,
+            &self.names,
+          );
+          history.finish()?;
+          if let Some(publisher) = &mut self.publisher {
+            self.summary.scopes = publisher.scope_totals();
+            self.summary.validate().map_err(SessionError::Summary)?;
+            publisher.publish(self.summary.clone(), &mut self.dictionary, true);
+          }
+          return trace::save_summary(&self.directory, &self.summary);
+        }
         if let Some(publisher) = &mut self.publisher {
           publisher.publish(self.summary.clone(), &mut self.dictionary, true);
         }

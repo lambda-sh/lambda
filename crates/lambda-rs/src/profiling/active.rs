@@ -45,6 +45,15 @@ pub(super) fn build(
   builder: ProfilerBuilder,
 ) -> Result<Profiler, ProfilerError> {
   let mode = builder.validate_launch()?;
+  let (duration, bytes) = builder
+    .history
+    .unwrap_or((std::time::Duration::from_secs(5), 16 * 1024 * 1024));
+  let limits = lambda_profiler::recording::HistoryLimits { duration, bytes };
+  if builder.history.is_some() || mode == super::CaptureMode::Rolling {
+    limits
+      .capacity(builder.limits.max_events)
+      .map_err(translate)?;
+  }
   let application = builder.selected(ProfileStream::Application);
   #[cfg(feature = "profiling-runtime")]
   let runtime = builder.selected(ProfileStream::Runtime);
@@ -106,6 +115,7 @@ pub(super) fn build(
   return Ok(Profiler {
     config: config.into(),
     snapshots: lambda_profiler::recording::Snapshots::default(),
+    history: (mode == super::CaptureMode::Rolling).then_some(limits),
     mode,
     application,
     #[cfg(feature = "profiling-runtime")]
@@ -138,6 +148,7 @@ struct OpenScope {
 
 struct State {
   owner: Profiler,
+  saver: Option<lambda_profiler::recording::SaveHandle>,
   #[cfg(feature = "profiling-runtime")]
   frame_scope: Option<Token>,
   #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
@@ -168,6 +179,7 @@ pub(super) fn attach(
     .map_err(translate)?;
   CURRENT.replace(Some(State {
     owner: profiler.clone(),
+    saver: session.saver().cloned(),
     #[cfg(feature = "profiling-runtime")]
     frame_scope: None,
     #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
@@ -191,6 +203,29 @@ pub(super) fn detach() {
     let time = state.now();
     state.abandon(0, time);
   }
+}
+
+/// Only the attached owner can submit a save for this recording.
+pub(super) fn owns(profiler: &Profiler) -> bool {
+  return with_state(|state| {
+    std::sync::Arc::ptr_eq(&state.owner.config, &profiler.config)
+  })
+  .unwrap_or(false);
+}
+
+/// Clone only the control endpoint. Release the thread-local borrow before
+/// submitting a request that can allocate a completion handle.
+pub(super) fn save_recent(
+  profiler: &Profiler,
+) -> Result<super::CaptureCompletion, ProfilerError> {
+  let saver = with_state(|state| {
+    if !std::sync::Arc::ptr_eq(&state.owner.config, &profiler.config) {
+      return None;
+    }
+    return state.saver.clone();
+  })
+  .flatten();
+  return super::CaptureCompletion::request(saver.as_ref());
 }
 
 /// An inactive thread must skip even the evaluation of probe arguments.

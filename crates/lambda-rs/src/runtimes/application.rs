@@ -57,7 +57,7 @@ pub enum ComponentResult {
 /// and render access.
 pub struct ApplicationRuntimeBuilder {
   frame_limit: Option<NonZeroU64>,
-  #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+  #[cfg(feature = "profiling-core")]
   profiler: Option<crate::profiling::Profiler>,
   app_name: String,
   render_context_builder: RenderContextBuilder,
@@ -71,7 +71,7 @@ impl ApplicationRuntimeBuilder {
   pub fn new(app_name: &str) -> Self {
     return Self {
       frame_limit: None,
-      #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+      #[cfg(feature = "profiling-core")]
       profiler: None,
       app_name: app_name.to_string(),
       render_context_builder: RenderContextBuilder::new(app_name),
@@ -145,14 +145,14 @@ impl ApplicationRuntimeBuilder {
   /// - `profiler` - A clone of the handle controlling the recording.
   ///
   /// # Returns
-  /// The configured builder. Without runtime probes the builder is unchanged.
+  /// The configured builder. Without recording support the builder is unchanged.
   pub fn with_profiler(self, profiler: crate::profiling::Profiler) -> Self {
-    #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+    #[cfg(feature = "profiling-core")]
     return Self {
       profiler: Some(profiler),
       ..self
     };
-    #[cfg(not(any(feature = "profiling-runtime", feature = "profiling-gpu")))]
+    #[cfg(not(feature = "profiling-core"))]
     {
       let _ = profiler;
       return self;
@@ -178,7 +178,7 @@ impl ApplicationRuntimeBuilder {
   pub fn build(self) -> ApplicationRuntime {
     ApplicationRuntime {
       frame_limit: self.frame_limit,
-      #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+      #[cfg(feature = "profiling-core")]
       profiler: self.profiler,
       name: self.app_name,
       render_context_builder: self.render_context_builder,
@@ -193,7 +193,7 @@ impl ApplicationRuntimeBuilder {
 /// scene on the primary GPU across Windows, MacOS, and Linux.
 pub struct ApplicationRuntime {
   frame_limit: Option<NonZeroU64>,
-  #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+  #[cfg(feature = "profiling-core")]
   profiler: Option<crate::profiling::Profiler>,
   name: String,
   render_context_builder: RenderContextBuilder,
@@ -323,12 +323,9 @@ fn div_ceil_u64(numerator: u64, denominator: u64) -> u64 {
   return div + 1;
 }
 
-impl Runtime<(), String> for ApplicationRuntime {
-  type Component = Box<dyn Component<ComponentResult, String>>;
-  /// Runs the event loop for the Application Runtime which takes ownership
-  /// of all components, the windowing the render context, and anything
-  /// else relevant to the runtime.
-  fn run(self) -> Result<(), String> {
+impl ApplicationRuntime {
+  /// Keep device setup and all early exits inside the recording lifetime.
+  fn run_loop(self) -> Result<(), String> {
     let mut remaining_frames = self.frame_limit;
     #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
     let profiler = self.profiler;
@@ -705,6 +702,39 @@ impl Runtime<(), String> for ApplicationRuntime {
       },
     );
     return Ok(());
+  }
+}
+impl Runtime<(), String> for ApplicationRuntime {
+  type Component = Box<dyn Component<ComponentResult, String>>;
+
+  /// Run an attached launch recording across setup, callbacks and teardown.
+  ///
+  /// # Returns
+  /// Success after the event loop and any runtime-owned capture complete.
+  ///
+  /// # Errors
+  /// Reports a launch, runtime or recording publication failure.
+  fn run(self) -> Result<(), String> {
+    #[cfg(feature = "profiling-core")]
+    let recording = self
+      .profiler
+      .as_ref()
+      .map(|profiler| profiler.launch())
+      .transpose()
+      .map_err(|error| error.to_string())?
+      .flatten();
+    let result = self.run_loop();
+    #[cfg(feature = "profiling-core")]
+    if let Some(recording) = recording {
+      let saved = recording.stop().and_then(|completion| completion.wait());
+      if let Err(error) = saved {
+        if result.is_ok() {
+          return Err(error.to_string());
+        }
+        logging::error!("Profiler finalization failed: {}", error);
+      }
+    }
+    return result;
   }
 
   /// When an application runtime starts, it will attach all of the components that

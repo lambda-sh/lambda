@@ -111,6 +111,41 @@ pub(super) fn save(
   events: &mut [(ThreadId, Event)],
   passes: &[GpuPass],
 ) -> Result<PathBuf, SessionError> {
+  let directory = root.join(summary.session.0.to_string());
+  write_trace(&directory, &summary, names, events, passes, None)?;
+  save_summary(root, &summary)?;
+  return Ok(directory);
+}
+
+/// Publish a session overview separately from selected detail.
+pub(super) fn save_summary(
+  root: &Path,
+  summary: &Summary,
+) -> Result<PathBuf, SessionError> {
+  let directory = root.join(summary.session.0.to_string());
+  fs::create_dir_all(&directory).map_err(|cause| SessionError::Storage {
+    path: directory.clone(),
+    cause,
+  })?;
+  if directory.join("summary.json").exists() {
+    return Err(SessionError::Invalid("session summary already exists"));
+  }
+  publish(&directory.join("summary.json"), |writer| {
+    serde_json::to_writer(&mut *writer, &summary)?;
+    return writer.write_all(b"\n");
+  })?;
+  return Ok(directory);
+}
+
+/// Write one trace to a new directory without replacing an older save.
+pub(super) fn write_trace(
+  directory: &Path,
+  summary: &Summary,
+  names: &BTreeMap<ThreadId, String>,
+  events: &mut [(ThreadId, Event)],
+  passes: &[GpuPass],
+  window: Option<&super::rolling::Window>,
+) -> Result<(), SessionError> {
   let mut metrics = BTreeMap::new();
   for metric in &summary.metrics {
     metrics
@@ -125,13 +160,14 @@ pub(super) fn save(
     };
     return (time, depth_order);
   });
-  let directory = root.join(summary.session.0.to_string());
-  fs::create_dir_all(root).map_err(|cause| SessionError::Storage {
-    path: root.to_owned(),
-    cause,
-  })?;
-  fs::create_dir(&directory).map_err(|cause| SessionError::Storage {
-    path: directory.clone(),
+  if let Some(root) = directory.parent() {
+    fs::create_dir_all(root).map_err(|cause| SessionError::Storage {
+      path: root.to_owned(),
+      cause,
+    })?;
+  }
+  fs::create_dir(directory).map_err(|cause| SessionError::Storage {
+    path: directory.to_owned(),
     cause,
   })?;
   publish(&directory.join("trace.json"), |writer| {
@@ -152,8 +188,13 @@ pub(super) fn save(
       }))?;
     }
     for &(thread, event) in events.iter() {
-      // The validation pass checked every dictionary reference.
-      emit(trace_event(thread, event, metrics[&event.metric].0))?;
+      let definition = metrics.get(&event.metric).ok_or_else(|| {
+        io::Error::new(
+          io::ErrorKind::InvalidData,
+          "unregistered capture metric",
+        )
+      })?;
+      emit(trace_event(thread, event, definition.0))?;
     }
     writer.write_all(
       b"],\"lambda\":{\"version\":1,\"time_unit\":\"ns\",\"session\":",
@@ -163,6 +204,10 @@ pub(super) fn save(
     serde_json::to_writer(&mut *writer, &summary.gaps)?;
     writer.write_all(b",\"coverage\":")?;
     serde_json::to_writer(&mut *writer, &summary.coverage)?;
+    if let Some(bounds) = window {
+      writer.write_all(b",\"window\":")?;
+      serde_json::to_writer(&mut *writer, bounds)?;
+    }
     if !passes.is_empty() {
       // The clocks have no shared origin. These are linked durations,
       // never synthetic trace spans placed on the host clock.
@@ -171,11 +216,7 @@ pub(super) fn save(
     }
     return writer.write_all(b"}}\n");
   })?;
-  publish(&directory.join("summary.json"), |writer| {
-    serde_json::to_writer(&mut *writer, &summary)?;
-    return writer.write_all(b"\n");
-  })?;
-  return Ok(directory);
+  return Ok(());
 }
 
 /// Convert inclusive event timestamps to half-open coverage boundaries.

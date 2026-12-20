@@ -95,6 +95,24 @@ impl ProfilerBuilder {
     return self;
   }
 
+  /// Set the retained time and storage budget for rolling capture.
+  ///
+  /// # Arguments
+  /// - `duration` - Desired history before each request. Defaults to five seconds.
+  /// - `bytes` - Per-window detail budget. Defaults to 16 MiB. The event
+  ///   limit also applies. One additional window may be frozen at a time.
+  ///
+  /// # Returns
+  /// The updated builder. This setting alone does not select rolling mode.
+  pub fn with_history(
+    mut self,
+    duration: std::time::Duration,
+    bytes: usize,
+  ) -> Self {
+    self.history = Some((duration, bytes));
+    return self;
+  }
+
   /// Select the complete set of streams for each recording.
   ///
   /// # Arguments
@@ -131,13 +149,16 @@ impl ProfilerBuilder {
       Some(Ok(mode)) => *mode,
       Some(Err(reason)) => {
         return Err(ProfilerError::Invalid(format!(
-          "{reason}, choose off or manual"
+          "{reason}, choose off, manual or rolling"
         )));
       }
     };
-    if !matches!(mode, CaptureMode::Off | CaptureMode::Manual) {
+    if !matches!(
+      mode,
+      CaptureMode::Off | CaptureMode::Manual | CaptureMode::Rolling
+    ) {
       return Err(ProfilerError::Invalid(format!(
-        "LAMBDA_PROFILE mode {mode:?} is unavailable, choose off or manual"
+        "LAMBDA_PROFILE mode {mode:?} is unavailable, choose off, manual or rolling"
       )));
     }
     if let Some(selected) = &self.streams {

@@ -92,6 +92,7 @@ fn late_passes_stay_in_their_original_recording() {
       None,
       Some(Box::new(source)),
       Some((&snapshots, &[Stream::Gpu])),
+      None,
     )
     .unwrap();
     session.set(recording.id()).unwrap();

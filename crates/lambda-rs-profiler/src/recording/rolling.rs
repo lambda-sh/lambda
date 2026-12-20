@@ -1,0 +1,531 @@
+//! Bounded rolling detail. The producer only submits a timestamp. The
+//! consumer owns eviction and freezing, and a separate writer owns the
+//! immutable copy until publication completes.
+
+use std::{
+  collections::{
+    BTreeMap,
+    VecDeque,
+  },
+  mem::size_of,
+  path::{
+    Path,
+    PathBuf,
+  },
+  sync::{
+    atomic::{
+      AtomicBool,
+      Ordering,
+    },
+    mpsc::{
+      sync_channel,
+      Receiver,
+      SyncSender,
+    },
+    Arc,
+  },
+  thread::{
+    self,
+    JoinHandle,
+  },
+  time::{
+    Duration,
+    Instant,
+  },
+};
+
+use super::{
+  trace,
+  Event,
+  GpuPass,
+  Payload,
+  RecorderError,
+  SessionClock,
+  SessionError,
+};
+use crate::{
+  Summary,
+  ThreadId,
+  Timestamp,
+};
+
+/// Maximum retained time and bytes for one history window.
+#[derive(Clone, Copy, Debug)]
+pub struct HistoryLimits {
+  /// Session-clock duration of recent detail.
+  pub duration: Duration,
+  /// Storage budget per window, including owned device labels.
+  pub bytes: usize,
+}
+
+impl HistoryLimits {
+  /// Check both bounds before any worker or session starts.
+  ///
+  /// # Arguments
+  /// - `events` - Additional upper bound on the number of stored entries.
+  ///
+  /// # Returns
+  /// Maximum entries in a window, accounting for the largest pass label.
+  ///
+  /// # Errors
+  /// Rejects invalid durations or an unrepresentable or empty buffer.
+  pub fn capacity(self, events: usize) -> Result<usize, SessionError> {
+    if self.duration.is_zero() || self.duration.as_nanos() > i64::MAX as u128 {
+      return Err(SessionError::Invalid(
+        "history duration must fit in 1 to i64::MAX nanoseconds",
+      ));
+    }
+    // The dictionary accepts labels up to 256 bytes. Charge the maximum
+    // even for host events so the limit holds for any mix of streams.
+    let capacity = events.min(self.bytes / (size_of::<Entry>() + 256));
+    if capacity == 0 || std::alloc::Layout::array::<Entry>(capacity).is_err() {
+      return Err(SessionError::Invalid(
+        "history bytes must fit at least one entry in addressable memory",
+      ));
+    }
+    return Ok(capacity);
+  }
+}
+
+type Outcome = Result<PathBuf, SessionError>;
+
+/// Pollable completion of one rolling save, independent of session stop.
+pub struct SavedCapture {
+  done: Arc<AtomicBool>,
+  result: Receiver<Outcome>,
+}
+
+impl SavedCapture {
+  /// Check completion without waiting on the writer.
+  ///
+  /// # Returns
+  /// True after either successful publication or a write failure.
+  pub fn is_finished(&self) -> bool {
+    return self.done.load(Ordering::Acquire);
+  }
+
+  /// Wait for a requested window outside the recording callback.
+  ///
+  /// # Returns
+  /// The directory containing the saved trace.
+  ///
+  /// # Errors
+  /// Reports a publication failure or interrupted worker.
+  pub fn wait(self) -> Outcome {
+    return self
+      .result
+      .recv()
+      .map_err(|_| SessionError::Recorder(RecorderError::ConsumerFailed))?;
+  }
+}
+
+struct Request {
+  end: u64,
+  busy: Arc<AtomicBool>,
+  done: Arc<AtomicBool>,
+  reply: SyncSender<Outcome>,
+}
+
+impl Drop for Request {
+  fn drop(&mut self) {
+    self.busy.store(false, Ordering::Release);
+    self.done.store(true, Ordering::Release);
+  }
+}
+
+impl Request {
+  /// Release the slot before delivering the completion. A caller may
+  /// immediately request another window after wait returns.
+  fn complete(self, outcome: Outcome) {
+    let reply = self.reply.clone();
+    drop(self);
+    let _ = reply.try_send(outcome);
+  }
+}
+
+/// A thread's bounded endpoint for explicit rolling saves.
+#[derive(Clone)]
+pub struct SaveHandle {
+  clock: SessionClock,
+  busy: Arc<AtomicBool>,
+  queue: SyncSender<Request>,
+}
+
+impl SaveHandle {
+  /// Request the window ending on the current session clock.
+  ///
+  /// # Returns
+  /// A completion that remains valid across subsequent recording activity.
+  ///
+  /// # Errors
+  /// Reports a pending save or an unavailable consumer without waiting.
+  pub fn save_recent(&self) -> Result<SavedCapture, SessionError> {
+    if self
+      .busy
+      .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+      .is_err()
+    {
+      return Err(SessionError::Invalid(
+        "a capture is pending, retry after publication",
+      ));
+    }
+    let end = self.clock.elapsed_ns();
+    let (reply, result) = sync_channel(1);
+    let done = Arc::new(AtomicBool::new(false));
+    self
+      .queue
+      .try_send(Request {
+        end,
+        busy: self.busy.clone(),
+        done: done.clone(),
+        reply,
+      })
+      .map_err(|_| SessionError::Invalid("rolling session has ended"))?;
+    return Ok(SavedCapture { done, result });
+  }
+}
+
+/// Completed host observations and device results share a single budget.
+#[derive(Clone)]
+enum Entry {
+  Host(ThreadId, Event),
+  Device(GpuPass),
+}
+
+impl Entry {
+  /// Late device results belong to the original submission.
+  fn time(&self) -> u64 {
+    return match self {
+      Self::Host(_, event) => event.time.0,
+      Self::Device(pass) => pass.submitted.0,
+    };
+  }
+}
+
+/// A range being assembled while accepted observations drain.
+struct Frozen {
+  request: Request,
+  accepted: Instant,
+  requested_start: i128,
+  start: u64,
+  items: VecDeque<Entry>,
+  swept: bool,
+}
+
+impl Frozen {
+  /// Include queued data preceding the request, excluding the right edge.
+  fn include(&mut self, entry: &Entry, capacity: usize) {
+    let time = entry.time();
+    if time < self.start || time >= self.request.end {
+      return;
+    }
+    if self.items.len() == capacity {
+      // A backlog can fill the window while it is being assembled.
+      // Keep the newest observations and disclose the shorter history.
+      if let Some(oldest) = self.items.pop_front() {
+        self.start = self.start.max(oldest.time().saturating_add(1));
+      }
+    }
+    if time >= self.start {
+      self.items.push_back(entry.clone());
+    }
+  }
+}
+
+/// All mutable history is private to the recording worker.
+pub(super) struct History {
+  entries: VecDeque<Entry>,
+  limit: usize,
+  duration_ns: u64,
+  floor: u64,
+  number: u64,
+  busy: Arc<AtomicBool>,
+  requests: Receiver<Request>,
+  frozen: Option<Frozen>,
+  writer: Option<JoinHandle<()>>,
+}
+
+impl History {
+  /// Allocate the rolling queue once before recording.
+  pub(super) fn prepare(
+    config: HistoryLimits,
+    events: usize,
+    clock: SessionClock,
+  ) -> Result<(Self, SaveHandle), SessionError> {
+    let limit = config.capacity(events)?;
+    let mut entries = VecDeque::new();
+    entries.try_reserve_exact(limit).map_err(|_| {
+      SessionError::Invalid("reduce history bytes or max_events")
+    })?;
+    let (queue, requests) = sync_channel(1);
+    let busy = Arc::new(AtomicBool::new(false));
+    let handle = SaveHandle {
+      clock,
+      busy: busy.clone(),
+      queue,
+    };
+    return Ok((
+      Self {
+        entries,
+        limit,
+        duration_ns: config.duration.as_nanos() as u64,
+        floor: 0,
+        number: 0,
+        busy,
+        requests,
+        frozen: None,
+        writer: None,
+      },
+      handle,
+    ));
+  }
+
+  /// Check for a new boundary before allowing fresh events to evict
+  /// earlier detail. Only the consumer copies retained storage.
+  fn accept(&mut self) {
+    if self.frozen.is_some() || !self.busy.load(Ordering::Acquire) {
+      return;
+    }
+    let Ok(request) = self.requests.try_recv() else {
+      return;
+    };
+    let mut items = VecDeque::new();
+    if items.try_reserve_exact(self.limit).is_err() {
+      request.complete(Err(SessionError::Invalid(
+        "insufficient memory to freeze history",
+      )));
+      return;
+    }
+    let mut frozen = Frozen {
+      requested_start: i128::from(request.end) - i128::from(self.duration_ns),
+      start: request
+        .end
+        .saturating_sub(self.duration_ns)
+        .max(self.floor)
+        .min(request.end),
+      request,
+      accepted: Instant::now(),
+      items,
+      swept: false,
+    };
+    for entry in &self.entries {
+      frozen.include(entry, self.limit);
+    }
+    self.frozen = Some(frozen);
+  }
+
+  /// Expiration affects only retained detail. Never manufacture a loss
+  /// when an old observation leaves the configured time or byte window.
+  fn expire(&mut self, now: u64) {
+    self.floor = self.floor.max(now.saturating_sub(self.duration_ns));
+    while self
+      .entries
+      .front()
+      .is_some_and(|entry| entry.time() < self.floor)
+    {
+      self.entries.pop_front();
+    }
+  }
+
+  /// Preserve queued observations for the in-flight save before eviction.
+  fn push(&mut self, entry: Entry) {
+    self.accept();
+    if let Some(frozen) = &mut self.frozen {
+      frozen.include(&entry, self.limit);
+    }
+    let time = entry.time();
+    self.expire(time);
+    if time < self.floor {
+      return;
+    }
+    if self.entries.len() == self.limit {
+      if let Some(oldest) = self.entries.pop_front() {
+        self.floor = self.floor.max(oldest.time().saturating_add(1));
+      }
+    }
+    if time >= self.floor {
+      self.entries.push_back(entry);
+    }
+  }
+
+  pub(super) fn event(&mut self, thread: ThreadId, event: Event) {
+    self.push(Entry::Host(thread, event));
+  }
+
+  pub(super) fn pass(&mut self, mut pass: GpuPass) {
+    // Bound owned label storage even if the source reused a large string.
+    pass.label = pass.label.into_boxed_str().into_string();
+    self.push(Entry::Device(pass));
+  }
+
+  /// Wait for one complete producer sweep after accepting the request.
+  /// Late device work has the same bounded grace period as session stop.
+  pub(super) fn poll(
+    &mut self,
+    now: u64,
+    pending: bool,
+    finished: bool,
+    root: &Path,
+    summary: &Summary,
+    names: &super::manual::Names,
+  ) {
+    self.accept();
+    self.expire(now);
+    let Some(frozen) = &mut self.frozen else {
+      return;
+    };
+    if !finished
+      && (!frozen.swept
+        || (pending && frozen.accepted.elapsed() < Duration::from_millis(250)))
+    {
+      frozen.swept = true;
+      return;
+    }
+    let Some(frozen) = self.frozen.take() else {
+      return;
+    };
+    let names = match names.lock() {
+      Ok(values) => values.clone(),
+      Err(_) => {
+        frozen
+          .request
+          .complete(Err(SessionError::Invalid("thread registry unavailable")));
+        return;
+      }
+    };
+    self.number += 1;
+    let directory = root
+      .join(summary.session.0.to_string())
+      .join("captures")
+      .join(self.number.to_string());
+    let summary = summary.clone();
+    self.writer = thread::Builder::new()
+      .name("lambda-capture".into())
+      .spawn(move || {
+        let end = frozen.request.end;
+        let result = write_window(
+          &directory,
+          summary,
+          &names,
+          frozen.items,
+          Window {
+            requested_start_ns: frozen.requested_start,
+            requested_end_ns: end,
+            actual_start_ns: frozen.start,
+            actual_end_ns: end,
+            gpu_pending: pending,
+          },
+        );
+        frozen.request.complete(result);
+      })
+      .ok();
+  }
+
+  /// Complete an accepted save before final session publication.
+  pub(super) fn finish(&mut self) -> Result<(), SessionError> {
+    if let Some(writer) = self.writer.take() {
+      writer
+        .join()
+        .map_err(|_| SessionError::Recorder(RecorderError::ConsumerFailed))?;
+    }
+    return Ok(());
+  }
+}
+
+/// Half-open session offsets. Negative requests identify time before launch.
+#[derive(serde::Serialize)]
+pub(super) struct Window {
+  requested_start_ns: i128,
+  requested_end_ns: u64,
+  actual_start_ns: u64,
+  actual_end_ns: u64,
+  gpu_pending: bool,
+}
+
+/// Serialize an isolated copy, keeping its original session and frame links.
+fn write_window(
+  directory: &Path,
+  mut summary: Summary,
+  names: &BTreeMap<ThreadId, String>,
+  items: VecDeque<Entry>,
+  window: Window,
+) -> Outcome {
+  let start = window.actual_start_ns;
+  let end = window.actual_end_ns;
+  let mut events = Vec::new();
+  let mut passes = Vec::new();
+  for item in items {
+    match item {
+      Entry::Host(thread, mut event) => {
+        if event.time.0 < start || event.time.0 >= end {
+          continue;
+        }
+        if let Payload::Scope { start: begin, .. } = &mut event.payload {
+          begin.0 = begin.0.max(start);
+        }
+        events.push((thread, event));
+      }
+      Entry::Device(pass)
+        if pass.submitted.0 >= start && pass.submitted.0 < end =>
+      {
+        passes.push(pass)
+      }
+      Entry::Device(_) => {}
+    }
+  }
+  summary.elapsed_ns = end;
+  summary.gaps.retain_mut(|gap| {
+    if gap.last.0 < start || gap.first.0 >= end {
+      return false;
+    }
+    gap.first = Timestamp(gap.first.0.max(start));
+    gap.last = Timestamp(gap.last.0.min(end.saturating_sub(1)));
+    return true;
+  });
+  summary.coverage = trace::coverage(&summary, &[], window.gpu_pending);
+  summary.coverage.retain_mut(|range| {
+    range.start_ns.0 = range.start_ns.0.max(start);
+    return range.start_ns < range.end_ns;
+  });
+  passes.sort_unstable_by_key(|pass| (pass.submission, pass.pass));
+  trace::write_trace(
+    directory,
+    &summary,
+    names,
+    &mut events,
+    &passes,
+    Some(&window),
+  )?;
+  return Ok(directory.to_owned());
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// A save cannot enqueue a second copy when the worker is stalled.
+  #[test]
+  fn stalled_consumer_bounds_requests_and_releases_abandoned_handles() {
+    let limits = HistoryLimits {
+      duration: Duration::from_secs(5),
+      bytes: 4096,
+    };
+    assert!(HistoryLimits {
+      duration: Duration::ZERO,
+      ..limits
+    }
+    .capacity(1)
+    .is_err());
+    assert!(HistoryLimits { bytes: 0, ..limits }.capacity(1).is_err());
+    assert_eq!(limits.capacity(1).unwrap(), 1);
+    let (history, handle) =
+      History::prepare(limits, 1, SessionClock::new(None)).unwrap();
+    let save = handle.save_recent().unwrap();
+    assert!(!save.is_finished());
+    assert!(handle.save_recent().is_err());
+    drop(history);
+    assert!(save.is_finished());
+    assert!(save.wait().is_err());
+    assert!(handle.save_recent().is_err());
+  }
+}

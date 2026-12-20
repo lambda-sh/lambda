@@ -43,6 +43,7 @@ impl Runtime<(), &'static str> for Launch {
   fn run(self) -> Result<(), &'static str> {
     profiling::marker!("before_start");
     let first = self.profiler.start().unwrap();
+    assert!(first.save_recent().is_err());
     assert!(matches!(self.profiler.start(), Err(ProfilerError::Busy)));
     profiling::marker!("first");
     reject_invalid_limits();
@@ -133,6 +134,41 @@ fn exercise(case: &str) {
       assert_eq!(profiler.mode(), CaptureMode::Off);
       assert!(matches!(profiler.start(), Err(ProfilerError::Invalid(_))));
       assert!(!root.exists());
+      return;
+    }
+    "rolling" => {
+      let output =
+        PathBuf::from(std::env::var_os("LAMBDA_PROFILE_DIR").unwrap());
+      let profiler = ProfilerBuilder::from_env().build().unwrap();
+      assert_eq!(profiler.mode(), CaptureMode::Rolling);
+      assert!(profiler.save_recent().is_err());
+      let recording = profiler.start().unwrap();
+      let other = ProfilerBuilder::new()
+        .with_mode(CaptureMode::Rolling)
+        .build()
+        .unwrap();
+      assert!(other.save_recent().is_err());
+      profiling::marker!("first");
+      let path = profiler.clone().save_recent().unwrap().wait().unwrap();
+      let trace: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join("trace.json")).unwrap())
+          .unwrap();
+      assert_eq!(trace["lambda"]["window"]["actual_start_ns"], 0);
+      assert!(
+        trace["lambda"]["window"]["requested_start_ns"]
+          .as_i64()
+          .unwrap()
+          < 0
+      );
+      assert!(matches!(other.start(), Err(ProfilerError::Busy)));
+      profiling::marker!("second");
+      let last = recording.save_recent().unwrap();
+      let directory = recording.stop().unwrap().wait().unwrap();
+      assert!(last.is_finished());
+      assert_ne!(path, last.wait().unwrap());
+      assert!(directory.join("summary.json").is_file());
+      assert!(profiler.save_recent().is_err());
+      fs::remove_dir_all(output).unwrap();
       return;
     }
     "manual" | "failure" | "override" => {

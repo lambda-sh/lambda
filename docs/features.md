@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T01:10:10Z"
-version: "0.1.30"
+last_updated: "2026-12-20T01:17:51Z"
+version: "0.1.31"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "fd430c6063adfca892a51dd59a44709b267fd316"
+repo_commit: "be8f9b5ce08663bbed1dcaffa3cef99bec787288"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -174,7 +174,8 @@ and `LAMBDA_PROFILE_DIR` once. Explicit builder calls override both
 settings before validation. The environment defaults to `off`, which
 keeps capture disabled and skips device queries. Choose `manual` to
 prepare the profiler and call `start()` when the workload begins.
-The builder rejects unavailable modes and empty directory paths.
+Choose `rolling` to start recent history when an attached application
+runtime launches. The builder rejects unavailable modes and empty paths.
 An unset directory uses `.cache/lambda/profiles`.
 
 ```rust
@@ -204,6 +205,29 @@ runtime thread, including when the runtime returns an error. A retained
 recording remains under application control. Stop it explicitly and call
 `wait()` outside callbacks to obtain the saved path or the write error.
 Direct `run()` callers manage their own completion handles.
+
+Use `CaptureMode::Rolling` for repeatable saves during a single session.
+Set the duration and per-window byte limit with `with_history`. The
+defaults are five seconds and 16 MiB. The event limit also applies. Each
+entry reserves space for the largest permitted pass label, so host-only
+traces can reach the entry limit before using all the bytes. The worker
+reserves one rolling buffer. One additional frozen window and bounded
+serialization storage are needed during a save.
+
+Windowless callers can use `recording.save_recent()` after `start()`.
+For a runtime-owned session, retain a clone of the attached profiler and
+call `profiler.save_recent()` on the recording thread. Both return a
+`CaptureCompletion`. A pending save rejects a second request immediately.
+Wait outside callbacks to obtain the capture directory. If the application
+started the session before launch, it still owns the stop request.
+
+Each accepted save writes `captures/<number>/trace.json` under its session.
+The `lambda.window` object records requested and actual half-open ranges
+in nanoseconds from session start. A negative requested start means the
+session began inside the requested interval. Normal eviction shortens
+available history without adding losses. Check `lambda.gaps` for missing
+observations. Stopping completes pending saves and writes `summary.json`.
+Unsaved rolling detail expires when the session ends.
 
 With `profiling-core`, call `Profiler::snapshot()` on any clone to read
 a `ProfileSnapshot` without waiting. The worker publishes aggregate
@@ -476,6 +500,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.31 (2026-12-20) — Describe rolling launch, bounded history, asynchronous
+  capture saves, and retained coverage.
 - 0.1.30 (2026-12-20) — Describe live snapshots, publication cadence, reader
   limits, and final timing reconciliation.
 - 0.1.29 (2026-12-20) — Document launch settings, stream selection, storage
