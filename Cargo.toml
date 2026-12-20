@@ -10,6 +10,7 @@ members = [
   "crates/lambda-rs-profiler",
   "tools/obj_loader",
   "tools/lambda_audio",
+  "tools/lambda_profile",
   # Demo crates (not built by default; see `default-members`).
   "demos/audio",
   "demos/physics",

@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-20T23:02:40Z"
-version: "0.1.9"
+last_updated: "2026-12-20T23:22:00Z"
+version: "0.1.10"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c1ae8bbf148942847ba3c4535e2de1337bf7a344"
+repo_commit: "b718cd6bd40e92b4232a14c36dbdecf24ecaa2bd"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -809,9 +809,20 @@ lambda-profile export latest --from 42s --to 49s --out spike.json
 
 #### Choosing an Analysis Command
 
-Use an explicit session path to reproduce a result. `latest` selects the
-most recently finalized local session for the project. Print the resolved
-identity separately from any machine-readable output.
+Use an explicit session directory to reproduce a result. `latest` searches
+`LAMBDA_PROFILE_DIR` or the current project's `.cache/lambda/profiles/`.
+The recorder publishes `summary.json` last. Select the newest summary by
+modification time, breaking ties by the greatest directory path in lexical
+order. Ignore checkpoints without a summary. Report an invalid selected
+session so a damaged recording cannot silently change the result. Copying
+or editing a summary can change this order.
+
+`lambda-profile summary latest --json` writes one JSON report to standard
+output. Both text and JSON modes print the session identifier and directory
+to standard error. Rank scopes by decreasing self time, then inclusive
+time. Place incomplete self times last. Preserve peak frame identifiers,
+percentile precision, stream coverage, and loss counts without opening
+event files.
 
 - **Find a slow frame with `summary`.** After a playtest, check frame pacing,
   peak identifiers, hot scopes by inclusive and self time, pass durations,
@@ -1264,6 +1275,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-20 (v0.1.10) — Define finalized session selection and text and
+  JSON output for offline session summaries.
 - 2026-12-20 (v0.1.9) — Define range export provenance and verify Chrome Trace
   imports with Microsoft Edge DevTools and Perfetto.
 - 2026-12-20 (v0.1.8) — Specify continuous storage limits, checkpoints,

@@ -1592,6 +1592,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lambda-profile-tool"
+version = "2023.1.30"
+dependencies = [
+ "lambda-rs-args",
+ "lambda-rs-profiler",
+ "serde_json",
+]
+
+[[package]]
 name = "lambda-rs"
 version = "2023.1.30"
 dependencies = [
