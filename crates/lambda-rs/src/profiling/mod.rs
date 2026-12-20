@@ -34,6 +34,18 @@ pub(crate) use allocator::stacks::AudioGuard;
 pub use allocator::ProfilingAllocator;
 #[cfg(feature = "profiling-heap-baseline")]
 pub use allocator::StartupHeap;
+#[cfg(feature = "profiling-core")]
+mod history;
+#[cfg(feature = "profiling-core")]
+pub use history::{
+  FrameEvent,
+  FrameInspection,
+  FramePass,
+  FramePeak,
+  FramePercentile,
+  FrameTrend,
+  SessionReader,
+};
 mod launch;
 pub use launch::{
   AllocationStackPolicy,
@@ -172,9 +184,28 @@ fn translate(error: SessionError) -> ProfilerError {
   };
 }
 
+/// Application context for distinguishing comparable recordings.
+///
+/// Use stable non-sensitive labels. Missing values remain unknown. The
+/// recorder separately supplies the host platform and effective settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionContext {
+  /// Revision or build identifier for the running application.
+  pub build: Option<String>,
+  /// Scene or benchmark name.
+  pub workload: Option<String>,
+  /// Processor and graphics device description.
+  pub hardware: Option<String>,
+  /// Initial render size in physical pixels.
+  pub resolution: Option<[u32; 2]>,
+  /// Actual presentation mode for the workload, when known.
+  pub presentation: Option<String>,
+}
+
 /// Configure a reusable profiler outside application callbacks.
 #[derive(Default)]
 pub struct ProfilerBuilder {
+  context: SessionContext,
   directory: Option<PathBuf>,
   mode: Option<Result<CaptureMode, String>>,
   streams: Option<Vec<ProfileStream>>,
@@ -193,6 +224,19 @@ pub struct ProfilerBuilder {
 }
 
 impl ProfilerBuilder {
+  /// Identify a workload for saved history and later comparisons.
+  ///
+  /// # Arguments
+  /// - `context` - Optional build, scene, device, and display information.
+  ///   Each supplied label must be nonblank and at most 256 bytes.
+  ///
+  /// # Returns
+  /// The builder with the replacement context.
+  pub fn with_session_context(mut self, context: SessionContext) -> Self {
+    self.context = context;
+    return self;
+  }
+
   /// Prepare default settings for manual recording.
   ///
   /// # Returns

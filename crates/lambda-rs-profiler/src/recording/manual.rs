@@ -75,6 +75,9 @@ pub struct ManualConfig {
   pub capacity: usize,
   /// Maximum detailed events retained until finalization.
   pub max_events: usize,
+  /// Optional application identity and detail settings. Effective limits,
+  /// units, platform and stream selections are filled in at startup.
+  pub metadata: crate::SessionMetadata,
   /// Definitions registered before the first event.
   pub metrics: Vec<MetricDefinition>,
 }
@@ -86,6 +89,7 @@ impl Default for ManualConfig {
       threads: 16,
       capacity: 1024,
       max_events: 65_536,
+      metadata: crate::SessionMetadata::default(),
       metrics: Vec::new(),
     };
   }
@@ -381,7 +385,55 @@ impl ManualSession {
       return Err(SessionError::Invalid("specify at most 65536 metrics"));
     }
     let session = next_session()?;
+    let mut metadata = config.metadata;
+    metadata.platform =
+      format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    metadata.time_unit = "ns".into();
+    metadata.threads = config.threads;
+    metadata.capacity = config.capacity;
+    metadata.max_events = config.max_events;
+    if source.is_some() && !metadata.streams.contains(&Stream::Gpu) {
+      metadata.streams.push(Stream::Gpu);
+    }
+    if metadata.mode.is_empty() {
+      metadata.mode = if rolling.is_some() {
+        "rolling"
+      } else {
+        "manual"
+      }
+      .into();
+    }
+    if let Some(limits) = rolling {
+      metadata.history_ns = Some(limits.duration.as_nanos() as u64);
+      metadata.history_bytes = Some(limits.bytes);
+    }
+    if let Some((_, enabled)) = snapshots {
+      for &stream in enabled {
+        if !metadata.streams.contains(&stream) {
+          metadata.streams.push(stream);
+        }
+      }
+    }
+    for metric in &config.metrics {
+      if !metadata.streams.contains(&metric.stream) {
+        metadata.streams.push(metric.stream);
+      }
+    }
+    let interval_metric = config
+      .metrics
+      .iter()
+      .find(|metric| {
+        metric.key == "runtime.interval_ns"
+          && metric.stream == Stream::Runtime
+          && metric.kind == crate::MetricKind::Counter
+          && metric.unit == "ns"
+      })
+      .map(|metric| metric.id);
     let mut summary = Summary {
+      metadata: Some(metadata),
+      frames: crate::FrameHistory::default(),
+      last_publication: None,
+      capture_count: 0,
       version: SUMMARY_VERSION,
       session,
       elapsed_ns: 0,
@@ -440,6 +492,7 @@ impl ManualSession {
       .transpose()?
       .unzip();
     let sink = Capture {
+      interval_metric,
       history,
       publisher: snapshots
         .map(|(reader, enabled)| reader.begin(session, enabled))
@@ -602,6 +655,7 @@ fn next_session() -> Result<SessionId, SessionError> {
 /// The background thread owns all uncompressed event detail. After reaching
 /// the limit it records only loss information bounded by thread and stream.
 struct Capture {
+  interval_metric: Option<crate::MetricId>,
   history: Option<History>,
   publisher: Option<Publisher>,
   dictionary: Dictionary,
@@ -865,7 +919,38 @@ impl Sink for Capture {
         (thread, event)
       }
     };
+    // Engine sessions already declare their streams. Direct producers
+    // can instead introduce their first definition during recording.
+    if self.publisher.is_none() {
+      if let Some(metadata) = self.summary.metadata.as_mut() {
+        if !metadata.streams.contains(&event.stream) {
+          metadata.streams.push(event.stream);
+        }
+      }
+    }
     self.dictionary.sample(event);
+    // Runtime emits the preceding interval at the following update start.
+    // Observe before rolling eviction or a manual retention limit.
+    if self.interval_metric == Some(event.metric)
+      && event.stream == Stream::Runtime
+    {
+      if let (Some(frame), super::Payload::Counter(value)) =
+        (event.frame, event.payload)
+      {
+        if value.is_finite()
+          && value >= 0.0
+          && value <= event.time.0 as f64
+          && value.fract() == 0.0
+        {
+          self.summary.frames.observe(crate::FramePeak {
+            frame,
+            end_ns: event.time,
+            duration_ns: value as u64,
+          });
+        }
+      }
+    }
+
     if let Some(history) = &mut self.history {
       if let Some(publisher) = &mut self.publisher {
         publisher.observe(event);
@@ -981,17 +1066,26 @@ impl Sink for Capture {
             },
           );
           let publication = history.finish();
+          let captures = history.captures()?;
+          self.summary.capture_count = captures.len();
           if let Some(publisher) = &mut self.publisher {
             self.summary.scopes = publisher.scope_totals();
             self.summary.validate().map_err(SessionError::Summary)?;
-            publisher.publish(self.summary.clone(), &mut self.dictionary, true);
+            self.summary.last_publication = publisher.publish(
+              self.summary.clone(),
+              &mut self.dictionary,
+              true,
+            );
           }
-          let directory = trace::save_summary(&self.directory, &self.summary)?;
+          let directory =
+            trace::save_summary(&self.directory, &self.summary, captures)?;
           publication?;
           return Ok(directory);
         }
+        self.summary.capture_count = 1;
         if let Some(publisher) = &mut self.publisher {
-          publisher.publish(self.summary.clone(), &mut self.dictionary, true);
+          self.summary.last_publication =
+            publisher.publish(self.summary.clone(), &mut self.dictionary, true);
         }
         return self
           .names

@@ -150,6 +150,12 @@ fn late_passes_stay_in_their_original_recording() {
     serde_json::from_reader(File::open(saved.join("trace.json")).unwrap())
       .unwrap();
   let pass = &trace["lambda"]["gpu_passes"][0];
+  // This pass has no host event to supply the index range.
+  let history = lambda_profiler::SessionReader::open(&saved).unwrap();
+  let detail = history.frame(original, FrameId(12)).unwrap();
+  assert_eq!(detail.passes, vec![pass.clone()]);
+  assert!(detail.events.is_empty());
+  assert!(history.frame(second.id(), FrameId(12)).is_err());
   assert_eq!(pass["session"], original.0);
   assert_eq!(pass["frame"], 12);
   assert_eq!(pass["submission"], 24);

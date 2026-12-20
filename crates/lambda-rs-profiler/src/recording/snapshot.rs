@@ -20,7 +20,6 @@ use super::{
   Payload,
 };
 use crate::{
-  CounterValue,
   GpuTotals,
   MetricId,
   ScopeTotals,
@@ -34,21 +33,7 @@ const PERIOD_NS: u64 = 100_000_000;
 /// Bound distinct historical versions held through a single shared handle.
 const MAX_VERSIONS: usize = 3;
 
-/// Measurements processed since the previous publication.
-///
-/// Intervals use consumer publication times. A delayed pass contributes
-/// once when resolved and keeps its original identifiers in the trace.
-#[derive(Default)]
-pub struct Recent {
-  /// Start of this collection interval in session nanoseconds.
-  pub start_ns: u64,
-  /// Counters using the same aggregation rules as the full session.
-  pub counters: Vec<CounterValue>,
-  /// Inclusive timings of scopes completed in this interval.
-  pub scopes: Vec<ScopeTotals>,
-  /// Device results received in this interval.
-  pub gpu: BTreeMap<String, GpuTotals>,
-}
+pub use crate::Recent;
 
 /// One immutable publication from a session's background consumer.
 pub struct Snapshot {
@@ -176,7 +161,7 @@ impl Publisher {
     cumulative.scopes = self.scopes.values().cloned().collect();
     cumulative.counters = dictionary.counters();
     cumulative.coverage = trace::coverage(&cumulative, &self.enabled, pending);
-    self.publish(cumulative, dictionary, false);
+    let _ = self.publish(cumulative, dictionary, false);
   }
 
   /// Rolling sessions keep aggregate inclusive times after detail expires.
@@ -187,12 +172,13 @@ impl Publisher {
   /// Publish the exact summary used by the file writer on the last update.
   pub(super) fn publish(
     &mut self,
-    summary: Summary,
+    mut summary: Summary,
     dictionary: &mut Dictionary,
     finalized: bool,
-  ) {
+  ) -> Option<Arc<Recent>> {
     self.sequence += 1;
     let recent = Recent {
+      sequence: self.sequence,
       start_ns: self.start_ns.min(summary.elapsed_ns),
       counters: dictionary.take_recent(),
       scopes: std::mem::take(&mut self.recent_scopes)
@@ -202,6 +188,8 @@ impl Publisher {
     };
     self.start_ns = summary.elapsed_ns;
     let session = summary.session;
+    let last = finalized.then(|| Arc::new(recent.clone()));
+    summary.last_publication = last.clone();
     let snapshot = Arc::new(Snapshot {
       sequence: self.sequence,
       finalized,
@@ -216,11 +204,12 @@ impl Publisher {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
       if slot.session != Some(session) {
-        return;
+        return last;
       }
       slot.latest.replace(snapshot)
     };
     drop(previous);
+    return last;
   }
 }
 
@@ -250,6 +239,10 @@ mod tests {
       heap: None,
       allocation_scopes: None,
       allocation_stacks: None,
+      metadata: None,
+      frames: crate::FrameHistory::default(),
+      last_publication: None,
+      capture_count: 0,
       process_memory: None,
       gpu: BTreeMap::new(),
     };
@@ -294,7 +287,7 @@ mod tests {
       Timestamp(1000 * PERIOD_NS)
     );
     let _next = snapshots.begin(SessionId(6), &[Stream::Runtime]);
-    writer.publish(summary, &mut dictionary, true);
+    let _ = writer.publish(summary, &mut dictionary, true);
     drop(held);
     assert!(snapshots.latest().is_none());
   }

@@ -102,6 +102,30 @@ pub(super) fn finalize(
   return Ok(());
 }
 
+/// Include device-only frames in the index even without host timings.
+pub(super) fn descriptor(
+  path: String,
+  start_ns: u64,
+  end_ns: u64,
+  gpu_pending: bool,
+  events: &[(ThreadId, Event)],
+  passes: &[GpuPass],
+) -> crate::CaptureEntry {
+  let frames = events
+    .iter()
+    .filter_map(|(_, event)| event.frame)
+    .chain(passes.iter().map(|pass| pass.frame));
+  return crate::CaptureEntry {
+    path,
+    start_ns,
+    end_ns,
+    first_frame: frames.clone().min(),
+    last_frame: frames.max(),
+    complete: true,
+    gpu_pending,
+  };
+}
+
 /// Finalize in the background and publish the summary last. A new directory
 /// prevents an existing session from being overwritten on a name collision.
 pub(super) fn save(
@@ -113,7 +137,15 @@ pub(super) fn save(
 ) -> Result<PathBuf, SessionError> {
   let directory = root.join(summary.session.0.to_string());
   write_trace(&directory, &summary, names, events, passes, None)?;
-  save_summary(root, &summary)?;
+  let entry = descriptor(
+    "trace.json".into(),
+    0,
+    summary.elapsed_ns,
+    false,
+    events,
+    passes,
+  );
+  save_summary(root, &summary, vec![entry])?;
   return Ok(directory);
 }
 
@@ -121,6 +153,7 @@ pub(super) fn save(
 pub(super) fn save_summary(
   root: &Path,
   summary: &Summary,
+  captures: Vec<crate::CaptureEntry>,
 ) -> Result<PathBuf, SessionError> {
   let directory = root.join(summary.session.0.to_string());
   fs::create_dir_all(&directory).map_err(|cause| SessionError::Storage {
@@ -130,6 +163,15 @@ pub(super) fn save_summary(
   if directory.join("summary.json").exists() {
     return Err(SessionError::Invalid("session summary already exists"));
   }
+  let index = crate::SessionIndex {
+    version: 1,
+    session: summary.session,
+    captures,
+  };
+  publish(&directory.join("index.json"), |writer| {
+    serde_json::to_writer(writer, &index)?;
+    return Ok(());
+  })?;
   publish(&directory.join("summary.json"), |writer| {
     serde_json::to_writer(&mut *writer, &summary)?;
     return writer.write_all(b"\n");
@@ -343,7 +385,7 @@ pub(super) fn coverage(
 fn trace_event(thread: ThreadId, event: Event, name: &str) -> Value {
   let mut entry = json!({
     "pid": 1, "tid": thread, "name": name, "cat": event.stream,
-    "lambda": { "frame": event.frame, "metric": event.metric },
+    "lambda": { "frame": event.frame, "metric": event.metric, "end_ns":event.time },
     "ts": event.time.0 as f64 / 1000.0,
   });
   match event.payload {
@@ -365,6 +407,7 @@ fn trace_event(thread: ThreadId, event: Event, name: &str) -> Value {
       entry["ph"] = json!("X");
       entry["ts"] = json!(start.0 as f64 / 1000.0);
       entry["dur"] = json!((event.time.0 - start.0) as f64 / 1000.0);
+      entry["lambda"]["start_ns"] = json!(start);
       entry["lambda"]["scope"] = json!(id);
       entry["lambda"]["parent"] = json!(parent);
       if let Some(frame) = event.frame {

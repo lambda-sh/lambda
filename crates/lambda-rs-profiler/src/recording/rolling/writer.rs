@@ -16,7 +16,7 @@ use crate::recording::spawn_worker;
 type Job = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Default)]
-pub(super) struct Writer(Option<SyncSender<Job>>);
+pub(super) struct Writer(Option<SyncSender<Job>>, pub(super) super::Catalog);
 
 /// Background publication with a result owned by the recorder consumer.
 pub(super) enum Pending<Value> {
@@ -38,7 +38,7 @@ impl Writer {
       }
     })
     .map_err(SessionError::Recorder)?;
-    return Ok(Self(Some(submit)));
+    return Ok(Self(Some(submit), super::Catalog::default()));
   }
 
   /// Submit from the consumer only. A disconnected queue drops the job

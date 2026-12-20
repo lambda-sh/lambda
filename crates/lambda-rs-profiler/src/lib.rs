@@ -16,9 +16,10 @@ mod process;
 #[cfg(feature = "record")]
 pub mod recording;
 mod scopes;
+mod session;
 mod stacks;
 mod summary;
-
+mod trends;
 pub use attribution::{
   AllocationGroup,
   AllocationReport,
@@ -38,6 +39,13 @@ pub use scopes::{
   ScopeSpan,
   ScopeTotals,
 };
+pub use session::{
+  CaptureEntry,
+  FrameDetail,
+  ReadError,
+  SessionIndex,
+  SessionReader,
+};
 pub use stacks::{
   StackFrame,
   StackPolicy,
@@ -50,7 +58,15 @@ pub use summary::{
   CounterValue,
   DrawSupport,
   GpuTotals,
+  Recent,
+  SessionMetadata,
   Summary,
   SummaryError,
   SUMMARY_VERSION,
+};
+pub use trends::{
+  FrameBucket,
+  FrameHistory,
+  FramePeak,
+  Percentile,
 };

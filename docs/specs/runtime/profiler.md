@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-20T22:10:27Z"
-version: "0.1.6"
+last_updated: "2026-12-20T22:19:21Z"
+version: "0.1.7"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "5b81b92455037b0376f39169a34cd351d1f71687"
+repo_commit: "3b211c502cf720d100affaadd3f4ddb41dda1ca0"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -671,6 +671,15 @@ without depending directly on the shared crate.
 - Expose time buckets, counts, distributions, peaks, and retained frame
   identifiers for graphing. Merge distributions when compacting buckets and
   preserve the slowest frame and coverage. Never average percentiles.
+- Compute frame-time percentiles by nearest rank. Keep exact values while
+  the distribution fits its storage budget. After compaction, label
+  estimates and bound their relative error to **0.2%** of the exact
+  percentile over the observed intervals. Keep zero exact. A sampling gap
+  still makes coverage incomplete, regardless of numerical precision.
+- Preserve the exact peak duration and frame identifier, even when detail
+  expires. When complete detail is available, the reader MUST support
+  recomputing exact percentiles from the original intervals. Release
+  benchmarks MUST use the independent timer's exact observations.
 - Resolve a spike by session and frame to component scopes, passes, counters,
   markers, and available memory detail. If only the summary remains, return
   the peak with detail marked unavailable.
@@ -710,6 +719,13 @@ control. The following files serve distinct access patterns.
 
 - **`summary.json`.** Versioned metadata, ranges, coverage, distributions, time
   buckets, peaks, and detail availability. Readable without loading event data.
+  Frame distributions retain up to 128 time buckets and 65,536 distinct
+  duration entries across buckets. Merge adjacent buckets by adding counts.
+  If entries exceed the budget, group positive durations by power of two
+  with 256 subdivisions per octave. Use integer nanoseconds for small
+  values. The integer midpoint differs from a bin endpoint by at most
+  1/512 of the lower endpoint, below the 0.2% limit. Merge compatible
+  bins without rounding a previous estimate again.
 - **Session index.** Completed captures and segments with relative locations,
   time and frame ranges, and completion state.
 - **Short capture.** Chrome Trace Event JSON with `traceEvents` and versioned
@@ -1223,6 +1239,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-20 (v0.1.7) — Bound compacted frame percentile error to 0.2% and
+  require exact peaks, complete-trace recomputation, and release benchmarks.
 - 2026-12-20 (v0.1.6) — Document allocator diagnostics and verify independent
   memory streams and startup accounting.
 - 2026-12-20 (v0.1.5) — Separate draw capability from native timing and

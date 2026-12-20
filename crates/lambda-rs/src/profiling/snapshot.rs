@@ -181,7 +181,7 @@ pub struct ProcessMemory<'snapshot> {
 /// Keep only the versions needed for display. Cloning shares this version.
 /// The view retains aggregate values without pinning detailed events.
 #[derive(Clone)]
-pub struct ProfileSnapshot(Arc<Snapshot>);
+pub struct ProfileSnapshot(pub(super) Arc<Snapshot>);
 
 impl Profiler {
   /// Read the latest published measurements without waiting.

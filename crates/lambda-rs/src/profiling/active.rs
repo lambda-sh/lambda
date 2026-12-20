@@ -86,6 +86,27 @@ pub(super) fn build(
       .capacity(builder.limits.max_events)
       .map_err(translate)?;
   }
+  let context = &builder.context;
+  for label in [
+    &context.build,
+    &context.workload,
+    &context.hardware,
+    &context.presentation,
+  ]
+  .into_iter()
+  .flatten()
+  {
+    if label.trim().is_empty() || label.len() > 256 {
+      return Err(ProfilerError::Invalid(
+        "session labels must be nonblank and at most 256 bytes".into(),
+      ));
+    }
+  }
+  if context.resolution.is_some_and(|size| size.contains(&0)) {
+    return Err(ProfilerError::Invalid(
+      "session resolution must have positive width and height".into(),
+    ));
+  }
   let application = builder.selected(ProfileStream::Application);
   #[cfg(feature = "profiling-allocation-stacks")]
   let allocation_stacks = builder.allocation_stacks.or_else(|| {
@@ -125,7 +146,35 @@ pub(super) fn build(
         .process_interval
         .unwrap_or(std::time::Duration::from_secs(1));
     });
+  let automatic_mode = mode == super::CaptureMode::Automatic;
   let mut config = ManualConfig {
+    metadata: lambda_profiler::SessionMetadata {
+      build: context.build.clone(),
+      workload: context.workload.clone(),
+      hardware: context.hardware.clone(),
+      resolution: context.resolution,
+      presentation: context.presentation.clone(),
+      mode: format!("{mode:?}").to_ascii_lowercase(),
+      detail: builder
+        .detail
+        .iter()
+        .copied()
+        .map(super::snapshot::source)
+        .collect(),
+      threshold_ns: automatic_mode.then(|| {
+        builder
+          .hitch_threshold
+          .unwrap_or(std::time::Duration::from_millis(50))
+          .as_nanos() as u64
+      }),
+      tail_ns: automatic_mode.then(|| {
+        builder
+          .capture_tail
+          .unwrap_or(std::time::Duration::from_secs(2))
+          .as_nanos() as u64
+      }),
+      ..Default::default()
+    },
     threads: builder.limits.threads,
     capacity: builder.limits.capacity,
     max_events: builder.limits.max_events,
@@ -955,8 +1004,14 @@ mod tests {
     let root = std::env::temp_dir()
       .join(format!("lambda-frames-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
+    let context = profiling::SessionContext {
+      workload: Some("test.level".into()),
+      resolution: Some([1024, 768]),
+      ..Default::default()
+    };
     let profiler = ProfilerBuilder::new()
       .with_output_directory(&root)
+      .with_session_context(context.clone())
       .build()
       .unwrap();
     let other = ProfilerBuilder::new().build().unwrap();
@@ -1026,6 +1081,45 @@ mod tests {
       snapshot.presentation_rate(window),
       Some(2_000_000_000.0 / elapsed as f64)
     );
+    // Final history must preserve the exact last publication, even after
+    // reopening the saved session without a running application.
+    let reader = profiling::SessionReader::open(&directory).unwrap();
+    let saved = reader.snapshot();
+    assert_eq!(saved.session_context(), Some(context));
+    assert_eq!(saved.session_id(), snapshot.session_id());
+    assert_eq!(saved.sequence(), snapshot.sequence());
+    assert_eq!(saved.frame_trends().len(), 1);
+    assert_eq!(saved.frame_peak(), snapshot.frame_peak());
+    let peak = saved.frame_peak().unwrap();
+    assert_eq!(peak.frame, 1);
+    assert_eq!(
+      reader.exact_frame_percentile(99).unwrap(),
+      Some(peak.duration_ns)
+    );
+    assert_eq!(
+      saved.frame_percentile(99).unwrap().duration_ns,
+      peak.duration_ns
+    );
+    for range in [window, profiling::SnapshotWindow::Recent] {
+      assert_eq!(snapshot.interval_ns(range), saved.interval_ns(range));
+      assert_eq!(
+        snapshot.counter("runtime.updates", range),
+        saved.counter("runtime.updates", range)
+      );
+    }
+    let update = reader.frame(saved.session_id(), 1).unwrap();
+    assert!(update.detail_available);
+    assert!(update
+      .events
+      .iter()
+      .any(|event| event.name == "runtime.component.update"
+        && event.component == Some(1)));
+    let second = reader.frame(saved.session_id(), 2).unwrap();
+    assert!(second.events.iter().any(|event| event.name == "test.ready"));
+    assert!(second
+      .events
+      .iter()
+      .all(|event| event.name != "test.outside"));
     assert!(metadata("test.outside")["frame"].is_null());
     assert!(trace["lambda"]["gaps"].as_array().unwrap().is_empty());
     // Use the same process reservation for the stream matrix so a parallel

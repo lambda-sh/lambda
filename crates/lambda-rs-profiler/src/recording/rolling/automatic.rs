@@ -274,8 +274,11 @@ impl Automatic {
     } else {
       self.last = Some((part.capture, *number, part.end));
     }
+    let catalog = self.publisher.1.clone();
     match self.publisher.submit("lambda-hitch", move || {
-      return write_window(&directory, summary, &names, items, window);
+      return write_window(
+        &catalog, &directory, summary, &names, items, window,
+      );
     }) {
       Ok(worker) => self.writer = Some(worker),
       Err(cause) => self.error = Some(SessionError::Recorder(cause)),

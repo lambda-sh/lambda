@@ -128,6 +128,11 @@ fn merged_tail(root: &Path) {
   drop(producer);
   assert_eq!(session.stop().wait().unwrap(), directory);
   assert_eq!(fs::read_dir(directory.join("captures")).unwrap().count(), 1);
+  let reader = lambda_profiler::SessionReader::open(&directory).unwrap();
+  let captures = &reader.index().captures;
+  assert_eq!(captures.len(), 1);
+  assert_eq!(captures[0].start_ns, 42 * SECOND);
+  assert_eq!(captures[0].end_ns, 49 * SECOND + 500_000_000);
   let trace = read(&directory, 1);
   assert_eq!(labels(&trace), ["first", "extended"]);
   let window = &trace["lambda"]["window"];

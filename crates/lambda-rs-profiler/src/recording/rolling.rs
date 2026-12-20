@@ -241,6 +241,10 @@ impl Frozen {
   }
 }
 
+/// Only background writers add completed descriptors. No event payloads
+/// are retained by the index after a rolling save.
+type Catalog = Arc<std::sync::Mutex<Vec<crate::CaptureEntry>>>;
+
 /// All mutable history is private to the recording worker.
 pub(super) struct History {
   automatic: Automatic,
@@ -437,11 +441,13 @@ impl History {
       .join("captures")
       .join(self.number.to_string());
     let summary = summary.clone();
+    let catalog = self.publisher.1.clone();
     self.writer = self
       .publisher
       .submit("lambda-capture", move || {
         let end = frozen.request.end;
         let result = write_window(
+          &catalog,
           &directory,
           summary,
           &names,
@@ -458,6 +464,19 @@ impl History {
         frozen.request.complete(result);
       })
       .ok();
+  }
+
+  /// Read the completed file list after joining the writers.
+  pub(super) fn captures(
+    &self,
+  ) -> Result<Vec<crate::CaptureEntry>, SessionError> {
+    let mut catalog = self
+      .publisher
+      .1
+      .lock()
+      .map_err(|_| SessionError::Invalid("capture index unavailable"))?;
+    catalog.sort_by_key(|entry| entry.start_ns);
+    return Ok(std::mem::take(&mut *catalog));
   }
 
   /// Complete an accepted save before final session publication.
@@ -492,6 +511,7 @@ pub(super) struct Window {
 
 /// Serialize an isolated copy, keeping its original session and frame links.
 fn write_window(
+  catalog: &Catalog,
   directory: &Path,
   mut summary: Summary,
   names: &BTreeMap<ThreadId, String>,
@@ -536,6 +556,18 @@ fn write_window(
     return range.start_ns < range.end_ns;
   });
   passes.sort_unstable_by_key(|pass| (pass.submission, pass.pass));
+  let number = directory
+    .file_name()
+    .and_then(|name| name.to_str())
+    .ok_or(SessionError::Invalid("invalid capture directory"))?;
+  let entry = trace::descriptor(
+    format!("captures/{number}/trace.json"),
+    start,
+    end,
+    window.gpu_pending,
+    &events,
+    &passes,
+  );
   trace::write_trace(
     directory,
     &summary,
@@ -544,6 +576,15 @@ fn write_window(
     &passes,
     Some(&window),
   )?;
+  let mut entries = catalog
+    .lock()
+    .map_err(|_| SessionError::Invalid("capture index unavailable"))?;
+  if entries.len() >= crate::session::INDEX_LIMIT {
+    return Err(SessionError::Invalid(
+      "capture index full, start a new session",
+    ));
+  }
+  entries.push(entry);
   return Ok(directory.to_owned());
 }
 

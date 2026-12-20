@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T22:10:27Z"
-version: "0.1.45"
+last_updated: "2026-12-20T22:24:19Z"
+version: "0.1.46"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "5b81b92455037b0376f39169a34cd351d1f71687"
+repo_commit: "3b211c502cf720d100affaadd3f4ddb41dda1ca0"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -238,6 +238,24 @@ session began inside the requested interval. Normal eviction shortens
 available history without adding losses. Check `lambda.gaps` for missing
 observations. Stopping completes pending saves and writes `summary.json`.
 Unsaved rolling detail expires when the session ends.
+
+Use `ProfilerBuilder::with_session_context` to supply the application build,
+workload, hardware, resolution, and presentation mode for comparisons.
+The recorder adds platform, stream selections, sampling policy, and limits.
+Each finalized session contains `summary.json` and `index.json`. The index
+links frame ranges to completed traces. Open the session directory with
+`lambda::profiling::SessionReader::open` and call `snapshot()` to query the
+final publication without loading events. Use `frame(session, frame)` to
+inspect retained scopes, counters, markers, and GPU passes.
+
+Use `frame_trends()`, `frame_peak()`, and `frame_percentile(99)` on live
+or saved snapshots. A lookup decodes one trace at a time, with a 128 MiB
+limit per JSON trace. The consumer bounds the history at 128 buckets and
+65,536 duration entries. Compacted percentile estimates have at most
+0.2% relative error over observed frames. Check `estimated` and stream
+coverage separately. The peak time and frame number stay exact.
+`SessionReader::exact_frame_percentile` reads complete retained detail.
+When detail expires, the summary still provides the peak and distribution.
 
 Automatic capture uses the same history limits. By default a complete
 frame of at least 50 ms saves five seconds of history and two seconds
@@ -901,6 +919,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.46 (2026-12-20) — Document finalized session lookup, frame trends,
+  bounded percentile estimates, and exact trace queries.
 - 0.1.45 (2026-12-20) — Explain how to check allocator availability before
   recording and which measurements remain usable without the wrapper.
 - 0.1.44 (2026-12-20) — Document opt-in allocation stack sampling, size

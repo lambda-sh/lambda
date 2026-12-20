@@ -12,6 +12,7 @@ use std::{
     self,
     Read,
   },
+  sync::Arc,
 };
 
 use serde::{
@@ -28,6 +29,7 @@ use crate::{
   MetricKind,
   ScopeTotals,
   SessionId,
+  Stream,
 };
 
 /// File format understood by the summary reader.
@@ -130,6 +132,64 @@ pub struct GpuTotals {
   pub timed_out: u64,
 }
 
+/// Measurements processed since the previous publication.
+///
+/// Intervals use consumer publication times. A delayed pass contributes
+/// once when resolved and keeps its original identifiers in the trace.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Recent {
+  /// Publication number within this session.
+  pub sequence: u64,
+  /// Start of this collection interval in session nanoseconds.
+  pub start_ns: u64,
+  /// Counters using the same aggregation rules as the full session.
+  pub counters: Vec<CounterValue>,
+  /// Inclusive timings of scopes completed in this interval.
+  pub scopes: Vec<ScopeTotals>,
+  /// Device results received in this interval.
+  pub gpu: BTreeMap<String, GpuTotals>,
+}
+
+/// Settings and workload identity captured once at recording setup.
+/// Missing application-supplied context remains unknown.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SessionMetadata {
+  /// Application build identifier or revision.
+  pub build: Option<String>,
+  /// Stable scene, benchmark or workload name.
+  pub workload: Option<String>,
+  /// Processor and device description supplied by the application.
+  pub hardware: Option<String>,
+  /// Native operating system and architecture.
+  pub platform: String,
+  /// Initial render width and height in physical pixels.
+  pub resolution: Option<[u32; 2]>,
+  /// Presentation policy when a surface is in use.
+  pub presentation: Option<String>,
+  /// Recording strategy selected before startup.
+  pub mode: String,
+  /// Timestamp unit of the native session.
+  pub time_unit: String,
+  /// Selected standard streams.
+  pub streams: Vec<Stream>,
+  /// Selected detailed streams.
+  pub detail: Vec<Stream>,
+  /// Thread registration capacity.
+  pub threads: usize,
+  /// Ring size per producer.
+  pub capacity: usize,
+  /// Detail retention limit.
+  pub max_events: usize,
+  /// Rolling history in nanoseconds.
+  pub history_ns: Option<u64>,
+  /// Maximum rolling storage in bytes.
+  pub history_bytes: Option<usize>,
+  /// Automatic trigger threshold.
+  pub threshold_ns: Option<u64>,
+  /// Capture duration following a trigger.
+  pub tail_ns: Option<u64>,
+}
+
 /// Session metadata and cumulative measurements independent of event storage.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Summary {
@@ -139,6 +199,18 @@ pub struct Summary {
   pub session: SessionId,
   /// Wall duration on the monotonic session clock, including observed waits.
   pub elapsed_ns: u64,
+  /// Optional for original version-one sessions.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub metadata: Option<SessionMetadata>,
+  /// Distribution and peak data independent of detailed events.
+  #[serde(default)]
+  pub frames: crate::FrameHistory,
+  /// Number of completed detail files at publication.
+  #[serde(default)]
+  pub capture_count: usize,
+  /// Last publication window when a live reader was attached.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub last_publication: Option<Arc<Recent>>,
   /// Metric definitions in registration order.
   pub metrics: Vec<MetricDefinition>,
   /// Intervals describing stream availability.
@@ -203,6 +275,23 @@ impl Summary {
 
   /// Check dictionary uniqueness and all references before aggregation.
   pub(crate) fn validate(&self) -> Result<(), SummaryError> {
+    if !self.frames.valid(self.elapsed_ns) {
+      return Err(SummaryError::Invalid(
+        "invalid frame trend range or distribution".into(),
+      ));
+    }
+    if self.metadata.as_ref().is_some_and(|settings| {
+      settings.time_unit != "ns"
+        || settings.threads == 0
+        || settings.capacity == 0
+        || settings.max_events == 0
+    }) || self.last_publication.as_ref().is_some_and(|recent| {
+      recent.start_ns > self.elapsed_ns || recent.sequence == 0
+    }) {
+      return Err(SummaryError::Invalid(
+        "invalid session settings or publication".into(),
+      ));
+    }
     if self
       .process_memory
       .as_ref()

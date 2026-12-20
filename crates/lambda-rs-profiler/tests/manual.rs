@@ -67,6 +67,7 @@ fn configuration(directory: PathBuf) -> ManualConfig {
     capacity: 16,
     max_events: 4,
     metrics,
+    ..ManualConfig::default()
   };
 }
 

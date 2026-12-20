@@ -141,5 +141,12 @@ fn frozen_history_survives_a_wrap_and_preserves_only_real_gaps() {
     serde_json::from_slice(&fs::read(directory.join("summary.json")).unwrap())
       .unwrap();
   assert_eq!(summary["gaps"], json!(gaps));
+  let history = lambda_profiler::SessionReader::open(&directory).unwrap();
+  let captures = &history.index().captures;
+  assert_eq!(captures.len(), 2);
+  assert_eq!(captures[0].path, "captures/1/trace.json");
+  assert_eq!(captures[0].start_ns, 42 * SECOND);
+  assert_eq!(captures[1].end_ns, 55 * SECOND);
+  assert_eq!(history.summary().gaps[0].count, 1);
   fs::remove_dir_all(root).unwrap();
 }
