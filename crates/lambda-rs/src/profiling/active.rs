@@ -105,6 +105,7 @@ pub(super) fn build(
   }
   return Ok(Profiler {
     config: config.into(),
+    snapshots: lambda_profiler::recording::Snapshots::default(),
     mode,
     application,
     #[cfg(feature = "profiling-runtime")]

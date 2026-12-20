@@ -27,6 +27,10 @@ use std::{
 use super::{
   dictionary::Dictionary,
   shutdown::Stop,
+  snapshot::{
+    Publisher,
+    Snapshots,
+  },
   trace,
   Event,
   GpuPass,
@@ -275,6 +279,28 @@ impl ManualSession {
     read_nanoseconds: Option<fn() -> u64>,
     source: Option<Box<dyn GpuSource>>,
   ) -> Result<Self, SessionError> {
+    return Self::start_publishing(config, read_nanoseconds, source, None);
+  }
+
+  /// Start a session that can publish aggregate views to a shared mailbox.
+  ///
+  /// # Arguments
+  /// - `config` - Limits, directory and initial metric definitions.
+  /// - `read_nanoseconds` - Optional session clock source.
+  /// - `source` - Optional asynchronous device results.
+  /// - `snapshots` - Reader mailbox and streams enabled from session start.
+  ///
+  /// # Returns
+  /// A process-exclusive session with its own publication sequence.
+  ///
+  /// # Errors
+  /// Reports competing starts, invalid limits and recorder setup failures.
+  pub fn start_publishing(
+    config: ManualConfig,
+    read_nanoseconds: Option<fn() -> u64>,
+    source: Option<Box<dyn GpuSource>>,
+    snapshots: Option<(&Snapshots, &[Stream])>,
+  ) -> Result<Self, SessionError> {
     ACTIVE
       .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
       .map_err(|_| SessionError::Busy)?;
@@ -305,6 +331,8 @@ impl ManualSession {
     let names = Names::default();
     let clock = SessionClock::new(read_nanoseconds);
     let sink = Capture {
+      publisher: snapshots
+        .map(|(reader, enabled)| reader.begin(session, enabled)),
       dictionary: Dictionary::new(&summary.metrics),
       directory: config.directory,
       names: names.clone(),
@@ -450,6 +478,7 @@ fn next_session() -> Result<SessionId, SessionError> {
 /// The background thread owns all uncompressed event detail. After reaching
 /// the limit it records only loss information bounded by thread and stream.
 struct Capture {
+  publisher: Option<Publisher>,
   dictionary: Dictionary,
   directory: PathBuf,
   names: Names,
@@ -481,18 +510,9 @@ impl Capture {
     {
       return self.loss(gap);
     }
-    let totals = self.summary.gpu.entry(pass.label.clone()).or_default();
-    match pass.result {
-      PassResult::Measured { duration_ns } => {
-        totals.measured += 1;
-        totals.total_ns = totals.total_ns.saturating_add(duration_ns);
-      }
-      PassResult::Disabled => totals.disabled += 1,
-      PassResult::Unsupported => totals.unsupported += 1,
-      PassResult::Exhausted => totals.exhausted += 1,
-      PassResult::Invalid => totals.invalid += 1,
-      PassResult::Lost => totals.lost += 1,
-      PassResult::TimedOut => totals.timed_out += 1,
+    pass.accumulate(&mut self.summary.gpu);
+    if let Some(publisher) = &mut self.publisher {
+      publisher.pass(&pass);
     }
     let missing = !matches!(
       pass.result,
@@ -555,6 +575,9 @@ impl Sink for Capture {
     };
     self.dictionary.sample(event);
     if self.events.len() + self.passes.len() < self.limit {
+      if let Some(publisher) = &mut self.publisher {
+        publisher.observe(event);
+      }
       self.events.push((thread, event));
     } else {
       self.loss(Gap {
@@ -568,7 +591,18 @@ impl Sink for Capture {
   }
 
   fn poll(&mut self) {
-    self.collect(false);
+    let pending = self.collect(false);
+    if self.stopped.get().is_some() {
+      return;
+    }
+    if let Some(publisher) = &mut self.publisher {
+      publisher.poll(
+        self.clock.elapsed_ns(),
+        pending,
+        &self.summary,
+        &mut self.dictionary,
+      );
+    }
   }
 
   fn finish(mut self) {
@@ -585,24 +619,34 @@ impl Sink for Capture {
     self
       .passes
       .sort_unstable_by_key(|pass| (pass.submission, pass.pass));
-    self.summary.counters = self.dictionary.into_counters();
+    self.summary.counters = self.dictionary.counters();
     self.summary.elapsed_ns = self
       .stopped
       .get()
       .map(|stop| stop.elapsed)
       .unwrap_or_else(|| self.clock.elapsed_ns());
-    let result = self
-      .names
-      .lock()
-      .map_err(|_| SessionError::Invalid("thread registry unavailable"))
-      .and_then(|names| {
-        return trace::save(
-          &self.directory,
-          self.summary,
-          &names,
-          &mut self.events,
-          &self.passes,
-        );
+    let enabled = self
+      .publisher
+      .as_ref()
+      .map_or(&[][..], |publisher| publisher.enabled.as_slice());
+    let result = trace::finalize(&mut self.summary, &self.events, enabled)
+      .and_then(|()| {
+        if let Some(publisher) = &mut self.publisher {
+          publisher.publish(self.summary.clone(), &mut self.dictionary, true);
+        }
+        return self
+          .names
+          .lock()
+          .map_err(|_| SessionError::Invalid("thread registry unavailable"))
+          .and_then(|names| {
+            return trace::save(
+              &self.directory,
+              self.summary,
+              &names,
+              &mut self.events,
+              &self.passes,
+            );
+          });
       });
     if result.is_ok() {
       if let Some(stop) = self.stopped.get() {

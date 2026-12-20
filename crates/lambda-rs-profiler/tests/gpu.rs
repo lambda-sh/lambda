@@ -22,6 +22,7 @@ use lambda_profiler::{
     ManualConfig,
     ManualSession,
     PassResult,
+    Snapshots,
   },
   CoverageStatus,
   FrameId,
@@ -77,6 +78,7 @@ fn late_passes_stay_in_their_original_recording() {
     directory: directory.clone(),
     ..ManualConfig::default()
   };
+  let snapshots = Snapshots::default();
   let start = || {
     let session = Arc::new(OnceLock::new());
     let ready = Arc::new(OnceLock::new());
@@ -85,10 +87,11 @@ fn late_passes_stay_in_their_original_recording() {
       ready: ready.clone(),
       complete: false,
     };
-    let recording = ManualSession::start_with_source(
+    let recording = ManualSession::start_publishing(
       config.clone(),
       None,
       Some(Box::new(source)),
+      Some((&snapshots, &[Stream::Gpu])),
     )
     .unwrap();
     session.set(recording.id()).unwrap();
@@ -96,6 +99,21 @@ fn late_passes_stay_in_their_original_recording() {
   };
   let (first, ready) = start();
   let original = first.id();
+  // The source stays blocked until the next session starts. The timeout
+  // guards test liveness only. No device duration uses wall-clock time.
+  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+  let held = loop {
+    if let Some(snapshot) = snapshots.latest() {
+      if snapshot.gpu_pending && !snapshot.summary.coverage.is_empty() {
+        break snapshot;
+      }
+    }
+    assert!(std::time::Instant::now() < deadline);
+    std::thread::yield_now();
+  };
+  assert!(!held.finalized);
+  assert_eq!(held.summary.session, original);
+  assert_eq!(held.summary.coverage[0].status, CoverageStatus::Pending);
   let previous = first.stop();
   let (second, _blocked) = start();
   assert_ne!(original, second.id());
@@ -128,6 +146,11 @@ fn late_passes_stay_in_their_original_recording() {
   assert_eq!(completion.wait().unwrap(), saved);
   let summary =
     Summary::read(File::open(saved.join("summary.json")).unwrap()).unwrap();
+  let finalized = snapshots.latest().unwrap();
+  assert!(finalized.finalized);
+  assert!(!finalized.gpu_pending);
+  assert!(held.gpu_pending);
+  assert_eq!(finalized.summary, summary);
   assert_eq!(summary.gpu["post-pass"].timed_out, 1);
   assert_eq!(summary.gpu["post-pass"].measured, 0);
   assert_eq!(summary.gaps[0].stream, Stream::Gpu);

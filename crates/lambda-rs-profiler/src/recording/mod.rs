@@ -6,6 +6,7 @@ mod dictionary;
 mod gpu;
 mod manual;
 mod shutdown;
+mod snapshot;
 mod trace;
 
 use std::{
@@ -48,6 +49,11 @@ pub use manual::{
   SessionError,
 };
 pub use shutdown::finish_on_return;
+pub use snapshot::{
+  Recent,
+  Snapshot,
+  Snapshots,
+};
 
 pub use crate::Gap;
 use crate::{

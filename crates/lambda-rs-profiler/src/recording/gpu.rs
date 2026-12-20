@@ -1,9 +1,12 @@
 //! Worker-side handoff for asynchronous durations without a graphics dependency.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use crate::{
   FrameId,
+  GpuTotals,
   SessionId,
   ThreadId,
   Timestamp,
@@ -54,6 +57,30 @@ pub struct GpuPass {
   /// Host submission time for loss accounting only.
   #[serde(skip)]
   pub submitted: Timestamp,
+}
+
+impl GpuPass {
+  /// Apply identical measurement and failure rules to a live interval
+  /// and to the complete session.
+  pub(super) fn accumulate(&self, values: &mut BTreeMap<String, GpuTotals>) {
+    let totals = if let Some(totals) = values.get_mut(&self.label) {
+      totals
+    } else {
+      values.entry(self.label.clone()).or_default()
+    };
+    match self.result {
+      PassResult::Measured { duration_ns } => {
+        totals.measured += 1;
+        totals.total_ns = totals.total_ns.saturating_add(duration_ns);
+      }
+      PassResult::Disabled => totals.disabled += 1,
+      PassResult::Unsupported => totals.unsupported += 1,
+      PassResult::Exhausted => totals.exhausted += 1,
+      PassResult::Invalid => totals.invalid += 1,
+      PassResult::Lost => totals.lost += 1,
+      PassResult::TimedOut => totals.timed_out += 1,
+    }
+  }
 }
 
 /// Optional source owned by a single recording's background consumer.

@@ -34,10 +34,22 @@ pub use launch::{
   RecordingLimits,
 };
 mod probes;
+#[cfg(feature = "profiling-core")]
+mod snapshot;
 #[cfg(feature = "profiling-gpu")]
 pub(crate) use active::gpu;
 #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
 pub(crate) use active::RuntimeFrame;
+#[cfg(feature = "profiling-core")]
+pub use snapshot::{
+  CounterStatistics,
+  PassStatistics,
+  ProfileSnapshot,
+  ScopeStatistics,
+  SnapshotWindow,
+  StreamInterval,
+  StreamStatus,
+};
 
 /// True when Lambda can request pass timing at device creation.
 /// Actual availability depends on the selected device.
@@ -217,6 +229,8 @@ impl ProfilerBuilder {
 pub struct Profiler {
   #[cfg(feature = "profiling-core")]
   config: std::sync::Arc<ManualConfig>,
+  #[cfg(feature = "profiling-core")]
+  snapshots: lambda_profiler::recording::Snapshots,
   mode: CaptureMode,
   #[cfg(feature = "profiling-core")]
   application: bool,
@@ -258,18 +272,29 @@ impl Profiler {
       #[cfg(feature = "profiling-gpu")]
       let (sender, source) = self.gpu.then(gpu::channel).unzip();
       #[cfg(feature = "profiling-gpu")]
-      let session = ManualSession::start_with_source(
+      let source = source.map(|source| {
+        Box::new(source) as Box<dyn lambda_profiler::recording::GpuSource>
+      });
+      #[cfg(not(feature = "profiling-gpu"))]
+      let source = None;
+      let streams: Vec<_> = [
+        (ProfileStream::Application, self.application),
+        #[cfg(feature = "profiling-runtime")]
+        (ProfileStream::Runtime, self.runtime),
+        #[cfg(feature = "profiling-gpu")]
+        (ProfileStream::Gpu, self.gpu),
+      ]
+      .into_iter()
+      .filter(|(_, enabled)| *enabled)
+      .map(|(stream, _)| snapshot::source(stream))
+      .collect();
+      let session = ManualSession::start_publishing(
         (*self.config).clone(),
         clock,
-        source.map(|source| {
-          Box::new(source) as Box<dyn lambda_profiler::recording::GpuSource>
-        }),
+        source,
+        Some((&self.snapshots, &streams)),
       )
       .map_err(translate)?;
-      #[cfg(not(feature = "profiling-gpu"))]
-      let session =
-        ManualSession::start_with_clock((*self.config).clone(), clock)
-          .map_err(translate)?;
       active::attach(
         &session,
         self,

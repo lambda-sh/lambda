@@ -29,6 +29,10 @@ mod active {
   use lambda::profiling::{
     self,
     CounterAggregation,
+    ProfileStream,
+    RecordingLimits,
+    SnapshotWindow,
+    StreamStatus,
   };
   use serde_json::{
     json,
@@ -72,6 +76,7 @@ mod active {
       .with_counter("game.samples", "samples", CounterAggregation::Count)
       .build()
       .unwrap();
+    assert!(profiler.snapshot().is_none());
     let recording = profiler.start().unwrap();
     assert_eq!(recording.pending_gpu_passes(), 0);
     assert!(matches!(profiler.clone().start(), Err(ProfilerError::Busy)));
@@ -82,6 +87,37 @@ mod active {
       profiling::counter!("game.peak", value);
       profiling::counter!("game.samples", value);
     }
+    // Hold a live publication across finalization and a restart.
+    let deadline =
+      std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let held = loop {
+      if let Some(snapshot) = profiler.snapshot() {
+        if snapshot
+          .counter("game.bytes", SnapshotWindow::Cumulative)
+          .is_some_and(|value| value.samples == 4)
+        {
+          break snapshot;
+        }
+      }
+      assert!(std::time::Instant::now() < deadline);
+      std::thread::yield_now();
+    };
+    assert!(!held.is_final());
+    assert_eq!(
+      held
+        .counter("game.bytes", SnapshotWindow::Cumulative)
+        .unwrap()
+        .value,
+      10.0
+    );
+    assert!(held
+      .counter("game.absent", SnapshotWindow::Recent)
+      .is_none());
+    assert!(held
+      .scope("game.update", SnapshotWindow::Cumulative)
+      .unwrap()
+      .self_ns
+      .is_none());
     let completion = recording.stop().unwrap();
     let directory = completion.wait().unwrap();
     let summary: Value = serde_json::from_reader(
@@ -93,6 +129,31 @@ mod active {
     )
     .unwrap();
     assert_eq!(summary["gaps"], json!([]));
+    let final_view = profiler.clone().snapshot().unwrap();
+    assert!(final_view.is_final());
+    assert!(!final_view.gpu_pending());
+    assert!(final_view.sequence() > held.sequence());
+    assert_eq!(final_view.session_id(), held.session_id());
+    assert_eq!(summary["session"], final_view.session_id());
+    let interval = final_view.interval_ns(SnapshotWindow::Cumulative);
+    assert_eq!(summary["elapsed_ns"], interval.end);
+    let coverage = final_view
+      .coverage(ProfileStream::Application)
+      .next()
+      .unwrap();
+    assert_eq!(coverage.start_ns..coverage.end_ns, interval);
+    assert_eq!(coverage.status, StreamStatus::Complete);
+    assert_eq!(final_view.dropped(ProfileStream::Application), 0);
+    assert_eq!(
+      final_view
+        .scope("game.update", SnapshotWindow::Cumulative)
+        .unwrap()
+        .count,
+      1
+    );
+    assert!(final_view
+      .gpu_pass("missing", SnapshotWindow::Cumulative)
+      .is_none());
     let metrics = summary["metrics"].as_array().unwrap();
     let counters = summary["counters"].as_array().unwrap();
     for (key, unit, rule, value) in [
@@ -110,6 +171,10 @@ mod active {
         .unwrap();
       assert_eq!(result["value"], value);
       assert_eq!(result["samples"], 4);
+      let counter =
+        final_view.counter(key, SnapshotWindow::Cumulative).unwrap();
+      assert_eq!(result["value"], counter.value);
+      assert_eq!(result["samples"], counter.samples);
     }
     let events = trace["traceEvents"].as_array().unwrap();
     assert_eq!(events.iter().filter(|event| event["ph"] == "X").count(), 2);
@@ -138,8 +203,76 @@ mod active {
     assert_eq!(summary["gaps"][0]["count"], 1);
     assert_eq!(summary["counters"], json!([]));
     let trace = fs::read_to_string(reopened.join("trace.json")).unwrap();
+    let current_view = profiler.snapshot().unwrap();
+    assert_ne!(current_view.session_id(), held.session_id());
+    assert!(!held.is_final());
+    assert!(current_view
+      .scope("game.current", SnapshotWindow::Cumulative)
+      .is_some());
     assert!(trace.contains("game.current"));
     assert!(!trace.contains("game.incomplete"));
+    // Hold an actual worker publication on a separate reader while the
+    // producer fills the entire retention budget and then reports a loss.
+    let bounded = ProfilerBuilder::new()
+      .with_output_directory(&root)
+      .with_limits(RecordingLimits {
+        threads: 1,
+        capacity: 8192,
+        max_events: 4096,
+      })
+      .with_streams(&[ProfileStream::Application])
+      .build()
+      .unwrap();
+    let recording = bounded.start().unwrap();
+    profiling::counter!("game.frame", 0);
+    let deadline =
+      std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let reader = loop {
+      if let Some(snapshot) = bounded.snapshot() {
+        if snapshot
+          .counter("game.frame", SnapshotWindow::Cumulative)
+          .is_some()
+        {
+          break snapshot;
+        }
+      }
+      assert!(std::time::Instant::now() < deadline);
+      std::thread::yield_now();
+    };
+    let (release, stalled) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+      stalled
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+      assert_eq!(
+        reader
+          .counter("game.frame", SnapshotWindow::Cumulative)
+          .unwrap()
+          .samples,
+        1
+      );
+    });
+    for number in 1..=4096 {
+      profiling::counter!("game.frame", number);
+    }
+    let saved = recording.stop().unwrap().wait().unwrap();
+    let complete = bounded.snapshot().unwrap();
+    release.send(()).unwrap();
+    reader.join().unwrap();
+    let summary: Value =
+      serde_json::from_reader(File::open(saved.join("summary.json")).unwrap())
+        .unwrap();
+    let frames = complete
+      .counter("game.frame", SnapshotWindow::Cumulative)
+      .unwrap();
+    assert_eq!(frames.samples, 4097);
+    assert_eq!(frames.value, 4096.0);
+    assert_eq!(complete.dropped(ProfileStream::Application), 1);
+    assert_eq!(summary["gaps"][0]["count"], 1);
+    assert!(complete
+      .coverage(ProfileStream::Application)
+      .any(|interval| interval.status == StreamStatus::Lost));
+    assert!(complete.coverage(ProfileStream::Runtime).next().is_none());
     fs::remove_dir_all(root).unwrap();
   }
 }

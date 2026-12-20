@@ -41,15 +41,12 @@ use crate::{
   Timestamp,
 };
 
-/// Finalize in the background and publish the summary last. A new directory
-/// prevents an existing session from being overwritten on a name collision.
-pub(super) fn save(
-  root: &Path,
-  mut summary: Summary,
-  names: &BTreeMap<ThreadId, String>,
-  events: &mut [(ThreadId, Event)],
-  passes: &[GpuPass],
-) -> Result<PathBuf, SessionError> {
+/// Reconcile complete scopes and coverage once for both final readers.
+pub(super) fn finalize(
+  summary: &mut Summary,
+  events: &[(ThreadId, Event)],
+  enabled: &[Stream],
+) -> Result<(), SessionError> {
   let mut metrics = BTreeMap::new();
   for metric in &summary.metrics {
     metrics
@@ -99,9 +96,26 @@ pub(super) fn save(
   for gap in &summary.gaps {
     summary.elapsed_ns = summary.elapsed_ns.max(after(gap.last)?);
   }
-  summary.coverage = coverage(&summary);
+  summary.coverage = coverage(summary, enabled, false);
   summary.validate().map_err(SessionError::Summary)?;
 
+  return Ok(());
+}
+
+/// Finalize in the background and publish the summary last. A new directory
+/// prevents an existing session from being overwritten on a name collision.
+pub(super) fn save(
+  root: &Path,
+  summary: Summary,
+  names: &BTreeMap<ThreadId, String>,
+  events: &mut [(ThreadId, Event)],
+  passes: &[GpuPass],
+) -> Result<PathBuf, SessionError> {
+  let mut metrics = BTreeMap::new();
+  for metric in &summary.metrics {
+    metrics
+      .insert(metric.id, (metric.key.as_str(), metric.kind, metric.stream));
+  }
   // Scope guards report at exit. Sort on entry, with longer parents first
   // on ties, so viewers see nesting even if all events share a thread.
   events.sort_by_key(|(_, event)| {
@@ -172,24 +186,31 @@ fn after(time: Timestamp) -> Result<u64, SessionError> {
 }
 
 /// Split coverage at gaps and merge overlapping losses on different threads.
-fn coverage(summary: &Summary) -> Vec<Coverage> {
+pub(super) fn coverage(
+  summary: &Summary,
+  enabled: &[Stream],
+  pending: bool,
+) -> Vec<Coverage> {
   let mut result = Vec::new();
   for stream in STREAMS {
     let device = stream == Stream::Gpu && !summary.gpu.is_empty();
     if !device
+      && !enabled.contains(&stream)
       && !summary.metrics.iter().any(|metric| metric.stream == stream)
       && !summary.gaps.iter().any(|gap| gap.stream == stream)
     {
       continue;
     }
-    let available =
-      if device && summary.gpu.values().any(|total| total.unsupported > 0) {
-        CoverageStatus::Unsupported
-      } else if device && summary.gpu.values().any(|total| total.disabled > 0) {
-        CoverageStatus::Disabled
-      } else {
-        CoverageStatus::Complete
-      };
+    let available = if pending && stream == Stream::Gpu {
+      CoverageStatus::Pending
+    } else if device && summary.gpu.values().any(|total| total.unsupported > 0)
+    {
+      CoverageStatus::Unsupported
+    } else if device && summary.gpu.values().any(|total| total.disabled > 0) {
+      CoverageStatus::Disabled
+    } else {
+      CoverageStatus::Complete
+    };
     let mut ranges: Vec<_> = summary
       .gaps
       .iter()

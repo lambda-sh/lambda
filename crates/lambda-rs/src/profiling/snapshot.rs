@@ -1,0 +1,305 @@
+//! Read aggregate measurements without borrowing the recorder or its queues.
+
+use std::sync::Arc;
+
+use lambda_profiler::{
+  recording::Snapshot,
+  CoverageStatus,
+  MetricId,
+  Stream,
+};
+
+use super::{
+  ProfileStream,
+  Profiler,
+};
+
+/// Choose measurements from one publication or the entire session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotWindow {
+  /// Observations processed since the preceding publication.
+  Recent,
+  /// All observations processed since recording began.
+  Cumulative,
+}
+
+/// Availability of one stream during an interval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamStatus {
+  /// Requested measurements were collected.
+  Complete,
+  /// Collection was disabled.
+  Disabled,
+  /// The device lacks support.
+  Unsupported,
+  /// The device has unresolved work.
+  Pending,
+  /// A sampling policy selected a subset.
+  Sampled,
+  /// Detail expired under the retention policy.
+  Expired,
+  /// Expected observations are missing.
+  Lost,
+}
+
+/// A half-open coverage interval on the session clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamInterval {
+  /// Inclusive offset in nanoseconds.
+  pub start_ns: u64,
+  /// Exclusive offset in nanoseconds.
+  pub end_ns: u64,
+  /// Measurement availability between these offsets.
+  pub status: StreamStatus,
+}
+
+/// A counter aggregated according to its registered rule.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CounterStatistics {
+  /// Number of samples contributing to the result.
+  pub samples: u64,
+  /// Aggregate in the registered unit.
+  pub value: f64,
+}
+
+/// Timings for one named host scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopeStatistics {
+  /// Number of completed instances.
+  pub count: u64,
+  /// Total duration including child work.
+  pub inclusive_ns: u64,
+  /// Exclusive duration, available after complete nesting is reconciled.
+  pub self_ns: Option<u64>,
+}
+
+/// Device results for one named pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassStatistics {
+  /// Number of valid durations.
+  pub measured: u64,
+  /// Sum of valid durations. Missing durations contribute no samples.
+  pub total_ns: u64,
+  /// Number of unavailable, invalid, dropped or expired results.
+  pub missing: u64,
+}
+
+/// An immutable view, independent of further recording and restarts.
+///
+/// Keep only the versions needed for display. Cloning shares this version.
+/// The view retains aggregate values without pinning detailed events.
+#[derive(Clone)]
+pub struct ProfileSnapshot(Arc<Snapshot>);
+
+impl Profiler {
+  /// Read the latest published measurements without waiting.
+  ///
+  /// # Returns
+  /// A shared snapshot or `None` before publication, during replacement,
+  /// or while readers hold three distinct older versions. Release an old
+  /// version before retrying. A restart begins a new publication sequence.
+  pub fn snapshot(&self) -> Option<ProfileSnapshot> {
+    return self.snapshots.latest().map(ProfileSnapshot);
+  }
+}
+
+impl ProfileSnapshot {
+  /// Identify the recording that produced this view.
+  ///
+  /// # Returns
+  /// The numeric session identifier used in the saved summary.
+  pub fn session_id(&self) -> u64 {
+    return self.0.summary.session.0;
+  }
+
+  /// Identify skipped publications within one session.
+  ///
+  /// # Returns
+  /// The publication number, starting at one.
+  pub fn sequence(&self) -> u64 {
+    return self.0.sequence;
+  }
+
+  /// Check whether the final device and scope reconciliation has finished.
+  ///
+  /// # Returns
+  /// True for the final measurements. Wait on the completion for file status.
+  pub fn is_final(&self) -> bool {
+    return self.0.finalized;
+  }
+
+  /// Check whether submitted passes still await a terminal result.
+  ///
+  /// # Returns
+  /// True when device totals are provisional at this publication.
+  pub fn gpu_pending(&self) -> bool {
+    return self.0.gpu_pending;
+  }
+
+  /// Locate a reporting window on the session clock.
+  ///
+  /// # Arguments
+  /// - `window` - The interval to inspect.
+  ///
+  /// # Returns
+  /// Start and end offsets in nanoseconds. Recent statistics count results
+  /// processed during the interval, including deferred device completions.
+  pub fn interval_ns(&self, window: SnapshotWindow) -> std::ops::Range<u64> {
+    let start = match window {
+      SnapshotWindow::Recent => self.0.recent.start_ns,
+      SnapshotWindow::Cumulative => 0,
+    };
+    return start..self.0.summary.elapsed_ns;
+  }
+
+  /// Inspect coverage from session start through this publication.
+  ///
+  /// # Arguments
+  /// - `stream` - Measurement source to inspect.
+  ///
+  /// # Returns
+  /// Ordered intervals. Unselected streams have no enabled interval.
+  pub fn coverage(
+    &self,
+    stream: ProfileStream,
+  ) -> impl Iterator<Item = StreamInterval> + '_ {
+    let selected = source(stream);
+    return self
+      .0
+      .summary
+      .coverage
+      .iter()
+      .filter(move |range| range.stream == selected)
+      .map(|range| StreamInterval {
+        start_ns: range.start_ns.0,
+        end_ns: range.end_ns.0,
+        status: match range.status {
+          CoverageStatus::Complete => StreamStatus::Complete,
+          CoverageStatus::Disabled => StreamStatus::Disabled,
+          CoverageStatus::Unsupported => StreamStatus::Unsupported,
+          CoverageStatus::Pending => StreamStatus::Pending,
+          CoverageStatus::Sampled => StreamStatus::Sampled,
+          CoverageStatus::Expired => StreamStatus::Expired,
+          CoverageStatus::Lost => StreamStatus::Lost,
+        },
+      });
+  }
+
+  /// Count rejected measurements across all threads.
+  ///
+  /// # Arguments
+  /// - `stream` - Source to inspect.
+  ///
+  /// # Returns
+  /// Total reported losses since session start.
+  pub fn dropped(&self, stream: ProfileStream) -> u64 {
+    return self
+      .0
+      .summary
+      .gaps
+      .iter()
+      .filter(|gap| gap.stream == source(stream))
+      .fold(0u64, |total, gap| total.saturating_add(gap.count));
+  }
+
+  /// Resolve a stable name only within this publication's own dictionary.
+  fn metric(&self, name: &str) -> Option<MetricId> {
+    return self
+      .0
+      .summary
+      .metrics
+      .iter()
+      .find(|metric| metric.key == name)
+      .map(|metric| metric.id);
+  }
+
+  /// Read an aggregate for a named counter.
+  ///
+  /// # Arguments
+  /// - `name` - Registered counter label.
+  /// - `window` - Reporting interval.
+  ///
+  /// # Returns
+  /// The aggregate or `None` when the interval contains no samples.
+  pub fn counter(
+    &self,
+    name: &str,
+    window: SnapshotWindow,
+  ) -> Option<CounterStatistics> {
+    let metric = self.metric(name)?;
+    let values = match window {
+      SnapshotWindow::Recent => &self.0.recent.counters,
+      SnapshotWindow::Cumulative => &self.0.summary.counters,
+    };
+    let value = values.iter().find(|value| value.metric == metric)?;
+    return Some(CounterStatistics {
+      samples: value.samples,
+      value: value.value,
+    });
+  }
+
+  /// Read timing totals for a named scope.
+  ///
+  /// # Arguments
+  /// - `name` - Scope label.
+  /// - `window` - Reporting interval.
+  ///
+  /// # Returns
+  /// Totals or `None` when no completed scope is available.
+  pub fn scope(
+    &self,
+    name: &str,
+    window: SnapshotWindow,
+  ) -> Option<ScopeStatistics> {
+    let metric = self.metric(name)?;
+    let values = match window {
+      SnapshotWindow::Recent => &self.0.recent.scopes,
+      SnapshotWindow::Cumulative => &self.0.summary.scopes,
+    };
+    let value = values.iter().find(|value| value.metric == metric)?;
+    return Some(ScopeStatistics {
+      count: value.count,
+      inclusive_ns: value.inclusive_ns,
+      self_ns: value.self_ns,
+    });
+  }
+
+  /// Read device timings for a pass independently of host elapsed time.
+  ///
+  /// # Arguments
+  /// - `name` - Pass label.
+  /// - `window` - Reporting interval.
+  ///
+  /// # Returns
+  /// Resolved outcomes or `None` if no result has arrived.
+  pub fn gpu_pass(
+    &self,
+    name: &str,
+    window: SnapshotWindow,
+  ) -> Option<PassStatistics> {
+    let values = match window {
+      SnapshotWindow::Recent => &self.0.recent.gpu,
+      SnapshotWindow::Cumulative => &self.0.summary.gpu,
+    };
+    let value = values.get(name)?;
+    return Some(PassStatistics {
+      measured: value.measured,
+      total_ns: value.total_ns,
+      missing: value.disabled
+        + value.unsupported
+        + value.exhausted
+        + value.invalid
+        + value.lost
+        + value.timed_out,
+    });
+  }
+}
+
+/// Translate the public selection without exposing the recorder crate.
+pub(super) fn source(stream: ProfileStream) -> Stream {
+  return match stream {
+    ProfileStream::Application => Stream::Application,
+    ProfileStream::Runtime => Stream::Runtime,
+    ProfileStream::Gpu => Stream::Gpu,
+  };
+}

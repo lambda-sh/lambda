@@ -21,6 +21,7 @@ pub(super) struct Dictionary {
   labels: BTreeMap<String, usize>,
   rules: BTreeMap<MetricId, Aggregation>,
   counters: BTreeMap<MetricId, (Timestamp, CounterValue)>,
+  recent: BTreeMap<MetricId, (Timestamp, CounterValue)>,
   next: u32,
 }
 
@@ -38,6 +39,7 @@ impl Dictionary {
         .map(|metric| (metric.id, metric.aggregation))
         .collect(),
       counters: BTreeMap::new(),
+      recent: BTreeMap::new(),
       next: 1,
     };
   }
@@ -103,30 +105,36 @@ impl Dictionary {
     let Some(rule) = self.rules.get(&event.metric) else {
       return;
     };
-    let (latest, result) = self.counters.entry(event.metric).or_insert((
-      event.time,
-      CounterValue {
-        metric: event.metric,
-        samples: 0,
-        value: 0.0,
-      },
-    ));
-    result.value = match rule {
-      Aggregation::Last if event.time >= *latest => value,
-      Aggregation::Last => result.value,
-      Aggregation::Maximum if result.samples == 0 => value,
-      Aggregation::Maximum => result.value.max(value),
-      Aggregation::Sum => result.value + value,
-      Aggregation::Count => (result.samples + 1) as f64,
-    };
-    *latest = (*latest).max(event.time);
-    result.samples += 1;
+    for counters in [&mut self.counters, &mut self.recent] {
+      let (latest, result) = counters.entry(event.metric).or_insert((
+        event.time,
+        CounterValue {
+          metric: event.metric,
+          samples: 0,
+          value: 0.0,
+        },
+      ));
+      result.value = match rule {
+        Aggregation::Last if event.time >= *latest => value,
+        Aggregation::Last => result.value,
+        Aggregation::Maximum if result.samples == 0 => value,
+        Aggregation::Maximum => result.value.max(value),
+        Aggregation::Sum => result.value + value,
+        Aggregation::Count => (result.samples + 1) as f64,
+      };
+      *latest = (*latest).max(event.time);
+      result.samples += 1;
+    }
   }
 
   /// Return only measured counters, ordered by session-local identifier.
-  pub(super) fn into_counters(self) -> Vec<CounterValue> {
-    return self
-      .counters
+  pub(super) fn counters(&self) -> Vec<CounterValue> {
+    return self.counters.values().map(|(_, value)| *value).collect();
+  }
+
+  /// Reset only the interval values. Cumulative samples survive publication.
+  pub(super) fn take_recent(&mut self) -> Vec<CounterValue> {
+    return std::mem::take(&mut self.recent)
       .into_values()
       .map(|(_, result)| result)
       .collect();
@@ -160,6 +168,6 @@ mod tests {
     }
     assert_eq!(metrics.len(), 1);
     assert_eq!(metrics[0].aggregation, Aggregation::Last);
-    assert_eq!(dictionary.into_counters()[0].value, 3.0);
+    assert_eq!(dictionary.counters()[0].value, 3.0);
   }
 }

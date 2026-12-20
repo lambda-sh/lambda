@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T01:04:46Z"
-version: "0.1.29"
+last_updated: "2026-12-20T01:10:10Z"
+version: "0.1.30"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "936762ad290cf02e918c04b85faf20dfb1b91ccd"
+repo_commit: "fd430c6063adfca892a51dd59a44709b267fd316"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -204,6 +204,24 @@ runtime thread, including when the runtime returns an error. A retained
 recording remains under application control. Stop it explicitly and call
 `wait()` outside callbacks to obtain the saved path or the write error.
 Direct `run()` callers manage their own completion handles.
+
+With `profiling-core`, call `Profiler::snapshot()` on any clone to read
+a `ProfileSnapshot` without waiting. The worker publishes aggregate
+measurements every 100 ms and after the final device drain. The first
+pending device result can trigger an earlier publication. Session and
+sequence numbers distinguish restarts from skipped updates. A snapshot
+exposes stream coverage, dropped measurements, counters, scope timings,
+and pass totals. Check `gpu_pending()` before treating results as complete.
+Exclusive scope time requires final reconciliation of child timings.
+
+Use `SnapshotWindow::Cumulative` for totals and `SnapshotWindow::Recent`
+for results processed since the previous publication. A late pass counts
+when resolved. Its trace still identifies the originating frame.
+Snapshots retain aggregate data only. The worker copies aggregates on
+publication and keeps one current version. Readers may hold three distinct
+versions across clones. A read can return `None` before publication, during
+replacement, or at this limit. Release an old version and retry on a later
+update. Recording continues while a reader holds a view.
 
 With `profiling-runtime`, pass a clone of the profiler to
 `ApplicationRuntimeBuilder::with_profiler` before starting the runtime.
@@ -458,6 +476,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.30 (2026-12-20) — Describe live snapshots, publication cadence, reader
+  limits, and final timing reconciliation.
 - 0.1.29 (2026-12-20) — Document launch settings, stream selection, storage
   limits, and recording ownership at runtime exit.
 - 0.1.28 (2026-12-20) — Document bounded stack collection, platform coverage,
