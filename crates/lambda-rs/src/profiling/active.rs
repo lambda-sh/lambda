@@ -6,6 +6,8 @@ pub(crate) mod gpu;
 
 #[cfg(feature = "profiling-runtime")]
 mod pacing;
+#[cfg(feature = "profiling-runtime")]
+mod runtime;
 use std::{
   cell::RefCell,
   collections::HashSet,
@@ -122,7 +124,13 @@ pub(super) fn build(
       },
     });
   }
+  #[cfg(feature = "profiling-runtime")]
+  if runtime {
+    runtime::register(&mut config, &names)?;
+  }
   return Ok(Profiler {
+    #[cfg(feature = "profiling-runtime-detail")]
+    runtime_detail: builder.detail.contains(&ProfileStream::Runtime),
     config: config.into(),
     snapshots: lambda_profiler::recording::Snapshots::default(),
     history: history.then_some(limits),
@@ -174,6 +182,8 @@ struct State {
   frame_scope: Option<Token>,
   #[cfg(feature = "profiling-runtime")]
   pacing: pacing::Pacing,
+  #[cfg(feature = "profiling-runtime")]
+  activity: runtime::Activity,
   #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
   next_frame: u64,
   #[cfg(feature = "profiling-gpu")]
@@ -207,6 +217,8 @@ pub(super) fn attach(
     frame_scope: None,
     #[cfg(feature = "profiling-runtime")]
     pacing: pacing::Pacing::default(),
+    #[cfg(feature = "profiling-runtime")]
+    activity: runtime::Activity::default(),
     #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
     next_frame: 1,
     #[cfg(feature = "profiling-gpu")]
@@ -226,6 +238,8 @@ pub(super) fn attach(
 pub(super) fn detach() {
   if let Some(mut state) = CURRENT.take() {
     let time = state.now();
+    #[cfg(feature = "profiling-runtime")]
+    state.flush_dispatch(time);
     state.abandon(0, time);
   }
 }
@@ -445,21 +459,7 @@ impl RuntimeFrame {
         if state.owner.runtime {
           state.frame_scope =
             state.open("runtime.frame_work", Stream::Runtime, None);
-          if let Some(settings) = state.owner.automatic {
-            let start = state
-              .frame_scope
-              .as_ref()
-              .and_then(|_| state.stack.last())
-              .map(|scope| scope.start.0);
-            if let Some(hitch) = state.pacing.begin(
-              FrameId(state.next_frame),
-              start,
-              policy,
-              settings,
-            ) {
-              let _ = state.producer.trigger(hitch);
-            }
-          }
+          state.start_update(policy);
         }
         state.frame = Some(FrameId(state.next_frame));
         state.next_frame += 1;
@@ -475,8 +475,16 @@ impl RuntimeFrame {
   pub(crate) fn suspend(profiler: Option<&Profiler>, suspended: bool) {
     if let Some(profiler) = profiler {
       with_state(|state| {
-        if std::sync::Arc::ptr_eq(&profiler.config, &state.owner.config) {
+        if std::sync::Arc::ptr_eq(&profiler.config, &state.owner.config)
+          && state.owner.runtime
+        {
           state.pacing.suspend(suspended);
+          let label = if suspended {
+            "runtime.suspended"
+          } else {
+            "runtime.resumed"
+          };
+          state.emit(Stream::Runtime, label, state.now(), Payload::Marker);
         }
       });
     }
@@ -513,10 +521,9 @@ impl Drop for RuntimeFrame {
           #[cfg(feature = "profiling-runtime")]
           if let Some(token) = state.frame_scope.take() {
             let end = state.now();
-            if state.owner.automatic.is_some() {
-              state.pacing.complete(end.0);
-            }
+            state.pacing.complete(end.0);
             state.close_at(token, end);
+            state.finish_update(end);
           }
           state.frame = None;
         }
@@ -548,6 +555,65 @@ mod tests {
     let _update = frame.phase(0, "runtime.component.update");
     let _child = profiling::scope!("test.child");
     return Err("deliberate failure");
+  }
+
+  /// Exercise standard and detailed dispatch with the same handler order.
+  /// Use the existing process-exclusive test to avoid competing starts.
+  fn check_dispatch(root: &std::path::Path, detail: bool) {
+    let mut builder = ProfilerBuilder::new().with_output_directory(root);
+    if detail {
+      builder = builder.with_detail(&[ProfileStream::Runtime]);
+    }
+    let profiler = builder.build().unwrap();
+    let recording = profiler.start().unwrap();
+    {
+      let _startup = RuntimeFrame::startup(Some(&profiler));
+    }
+    let event = crate::events::Events::Runtime {
+      event: crate::events::RuntimeEvent::Shutdown,
+      issued_at: std::time::Instant::now(),
+    };
+    {
+      let _dispatch = RuntimeFrame::dispatch(Some(&profiler), &event);
+      for (index, marker) in
+        ["listener.one", "listener.two"].into_iter().enumerate()
+      {
+        #[cfg(feature = "profiling-runtime-detail")]
+        let _listener = RuntimeFrame::operation(
+          Some(&profiler),
+          "runtime.component.event",
+          Some(index),
+        );
+        #[cfg(not(feature = "profiling-runtime-detail"))]
+        let _ = index;
+        profiling::marker!(marker);
+      }
+    }
+    let path = recording.stop().unwrap().wait().unwrap();
+    let trace: Value =
+      serde_json::from_reader(fs::File::open(path.join("trace.json")).unwrap())
+        .unwrap();
+    let events = trace["traceEvents"].as_array().unwrap();
+    let matching =
+      |name: &str| events.iter().filter(|event| event["name"] == name).count();
+    assert_eq!(matching("runtime.startup"), 1);
+    assert_eq!(matching("runtime.dispatch_ns"), 1);
+    assert_eq!(matching("runtime.events"), 1);
+    assert_eq!(matching("runtime.event.runtime"), usize::from(detail));
+    assert_eq!(
+      matching("runtime.component.event"),
+      if detail { 2 } else { 0 }
+    );
+    let markers: Vec<_> = events
+      .iter()
+      .filter(|event| event["ph"] == "I")
+      .map(|event| event["name"].as_str().unwrap())
+      .collect();
+    assert_eq!(markers, ["listener.one", "listener.two"]);
+    assert!(events
+      .iter()
+      .all(|event| event["lambda"]["frame"].is_null()));
+    assert!(trace["lambda"]["gaps"].as_array().unwrap().is_empty());
   }
 
   /// Check attachment identity, unwinding on early return and frame cleanup.
@@ -582,6 +648,10 @@ mod tests {
     {
       let frame = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
       let _render = frame.phase(1, "runtime.component.render");
+      for _ in 0..2 {
+        RuntimeFrame::submitted();
+        RuntimeFrame::presented();
+      }
       profiling::marker!("test.ready");
     }
     profiling::marker!("test.outside");
@@ -603,6 +673,26 @@ mod tests {
     assert_eq!(metadata("test.child")["parent"], update["scope"]);
     assert_eq!(metadata("runtime.component.render")["component"], 2);
     assert_eq!(metadata("test.ready")["frame"], 2);
+    assert_eq!(metadata("runtime.interval_ns")["frame"], 1);
+    for counter in ["runtime.submissions", "runtime.presentations"] {
+      let values: Vec<_> = events
+        .iter()
+        .filter(|event| event["name"] == counter)
+        .map(|event| event["args"]["value"].as_f64().unwrap())
+        .collect();
+      assert_eq!(values, [0.0, 2.0]);
+    }
+    let snapshot = profiler.snapshot().unwrap();
+    let window = profiling::SnapshotWindow::Cumulative;
+    let elapsed = snapshot.interval_ns(window).end;
+    assert_eq!(
+      snapshot.counter("runtime.updates", window).unwrap().value,
+      2.0
+    );
+    assert_eq!(
+      snapshot.presentation_rate(window),
+      Some(2_000_000_000.0 / elapsed as f64)
+    );
     assert!(metadata("test.outside")["frame"].is_null());
     assert!(trace["lambda"]["gaps"].as_array().unwrap().is_empty());
     // Use the same process reservation for the stream matrix so a parallel
@@ -634,6 +724,9 @@ mod tests {
       assert_eq!(trace.contains("runtime.component.update"), !application);
       assert_eq!(trace.contains("runtime.frame_work"), !application);
     }
+    check_dispatch(&root, false);
+    #[cfg(feature = "profiling-runtime-detail")]
+    check_dispatch(&root, true);
     fs::remove_dir_all(root).unwrap();
   }
 }

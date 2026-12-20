@@ -227,6 +227,27 @@ fn exercise(case: &str) {
   fs::remove_dir_all(root).unwrap();
 }
 
+/// Detail requires a compiled and selected standard stream. An empty
+/// second selection restores standard measurements.
+#[test]
+fn detail_selection_checks_the_enabled_streams() {
+  let requested =
+    || ProfilerBuilder::new().with_detail(&[ProfileStream::Runtime]);
+  assert!(requested()
+    .with_streams(&[ProfileStream::Application])
+    .build()
+    .is_err());
+  assert!(requested().with_detail(&[]).build().is_ok());
+  assert_eq!(
+    requested().build().is_ok(),
+    cfg!(feature = "profiling-runtime-detail")
+  );
+  assert!(ProfilerBuilder::new()
+    .with_detail(&[ProfileStream::Application])
+    .build()
+    .is_err());
+}
+
 /// Keep launch configuration independent of the test runner and its siblings.
 #[test]
 fn launch_configuration() {

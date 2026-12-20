@@ -169,6 +169,8 @@ impl CommandEncoder {
       .gpu()
       .platform()
       .submit(std::iter::once(buffer));
+    #[cfg(feature = "profiling-runtime")]
+    crate::profiling::RuntimeFrame::submitted();
     #[cfg(feature = "profiling-gpu")]
     if let Some(submission) = self.submission {
       submission.submit(readback);

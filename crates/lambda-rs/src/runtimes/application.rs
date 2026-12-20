@@ -329,6 +329,8 @@ impl ApplicationRuntime {
     let mut remaining_frames = self.frame_limit;
     #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
     let profiler = self.profiler;
+    #[cfg(feature = "profiling-runtime")]
+    let startup = crate::profiling::RuntimeFrame::startup(profiler.as_ref());
     let name = self.name;
     let event_loop_policy = self.event_loop_policy;
     let frame_warn_threshold: Option<Duration> = match event_loop_policy {
@@ -375,6 +377,8 @@ impl ApplicationRuntime {
     let mut current_frame = Instant::now();
     let mut runtime_result: Box<Result<(), String>> = Box::new(Ok(()));
 
+    #[cfg(feature = "profiling-runtime")]
+    drop(startup);
     event_loop.run_forever_with_policy(
       event_loop_policy,
       move |event, target| {
@@ -588,8 +592,13 @@ impl ApplicationRuntime {
               None
             }
           }
-          // Redraw requests are handled implicitly when AboutToWait fires; ignore explicit requests
-          WinitEvent::NewEvents(_) => None,
+          WinitEvent::NewEvents(cause) => {
+            #[cfg(feature = "profiling-runtime")]
+            crate::profiling::RuntimeFrame::wake(profiler.as_ref(), cause);
+            #[cfg(not(feature = "profiling-runtime"))]
+            let _ = cause;
+            None
+          }
           WinitEvent::DeviceEvent {
             device_id: _,
             event: _,
@@ -604,7 +613,18 @@ impl ApplicationRuntime {
                   "Initializing all of the components for the runtime: {}",
                   name
                 );
-                for component in &mut component_stack {
+                let components = component_stack.iter_mut();
+                #[cfg(feature = "profiling-runtime-detail")]
+                let components = components.enumerate();
+                for component in components {
+                  #[cfg(feature = "profiling-runtime-detail")]
+                  let (index, component) = component;
+                  #[cfg(feature = "profiling-runtime-detail")]
+                  let _attach = crate::profiling::RuntimeFrame::operation(
+                    profiler.as_ref(),
+                    "runtime.component.attach",
+                    Some(index),
+                  );
                   let attach_result = component
                     .on_attach(active_render_context.as_mut().unwrap());
                   if let Err(error) = attach_result {
@@ -618,7 +638,18 @@ impl ApplicationRuntime {
                 None
               }
               RuntimeEvent::Shutdown => {
-                for component in &mut component_stack {
+                let components = component_stack.iter_mut();
+                #[cfg(feature = "profiling-runtime-detail")]
+                let components = components.enumerate();
+                for component in components {
+                  #[cfg(feature = "profiling-runtime-detail")]
+                  let (index, component) = component;
+                  #[cfg(feature = "profiling-runtime-detail")]
+                  let _detach = crate::profiling::RuntimeFrame::operation(
+                    profiler.as_ref(),
+                    "runtime.component.detach",
+                    Some(index),
+                  );
                   let detach_result = component
                     .on_detach(active_render_context.as_mut().unwrap());
                   if let Err(error) = detach_result {
@@ -663,6 +694,9 @@ impl ApplicationRuntime {
         };
 
         if let Some(event) = mapped_event {
+          #[cfg(feature = "profiling-runtime")]
+          let _dispatch =
+            crate::profiling::RuntimeFrame::dispatch(profiler.as_ref(), &event);
           logging::trace!("Sending event: {:?} to all components", event);
 
           let event_mask = event.mask();
@@ -694,11 +728,19 @@ impl ApplicationRuntime {
                 return;
               }
             };
-            let event_result = dispatch_event_to_component(
-              &event,
-              event_mask,
-              component.as_mut(),
-            );
+            let event_result = {
+              #[cfg(feature = "profiling-runtime-detail")]
+              let _listener = crate::profiling::RuntimeFrame::operation(
+                profiler.as_ref(),
+                "runtime.component.event",
+                Some(*component_index),
+              );
+              dispatch_event_to_component(
+                &event,
+                event_mask,
+                component.as_mut(),
+              )
+            };
 
             if let Err(error) = event_result {
               logging::error!("{}", error);

@@ -21,6 +21,10 @@ use crate::FrameId;
 pub enum HitchBasis {
   /// Start-to-start pacing during continuous polling.
   Interval,
+  /// Pacing after subtracting the measured wait for events.
+  ExcludingWait,
+  /// Pacing after subtracting the measured scheduled sleep.
+  ExcludingWaitUntil,
   /// Measured work only while waiting for events between updates.
   ActiveWait,
   /// Measured work only while waiting for a scheduled wakeup.

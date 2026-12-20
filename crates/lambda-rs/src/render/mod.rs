@@ -706,6 +706,8 @@ impl RenderContext {
     encoder.finish(self);
     if let Some(frame) = frame.take() {
       frame.present();
+      #[cfg(feature = "profiling-runtime")]
+      crate::profiling::RuntimeFrame::presented();
     }
     return Ok(());
   }

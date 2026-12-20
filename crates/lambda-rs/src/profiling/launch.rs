@@ -156,6 +156,21 @@ impl ProfilerBuilder {
     return self;
   }
 
+  /// Select additional measurements for specific streams.
+  ///
+  /// Detail is off by default. Runtime detail measures each dispatched
+  /// event and its listener callbacks with `profiling-runtime-detail`.
+  ///
+  /// # Arguments
+  /// - `streams` - Enabled streams with compiled detail support.
+  ///
+  /// # Returns
+  /// The updated builder. An empty list restores standard measurements.
+  pub fn with_detail(mut self, streams: &[ProfileStream]) -> Self {
+    self.detail = streams.to_vec();
+    return self;
+  }
+
   /// Set bounded recording storage before reserving any buffers.
   ///
   /// # Arguments
@@ -210,6 +225,28 @@ impl ProfilerBuilder {
       return Err(ProfilerError::Invalid(format!(
         "LAMBDA_PROFILE mode {mode:?} is unavailable, choose off, manual, rolling or automatic"
       )));
+    }
+    for stream in &self.detail {
+      if !self.selected(*stream) {
+        return Err(ProfilerError::Invalid(format!(
+          "select the {stream:?} stream before requesting detail"
+        )));
+      }
+      match stream {
+        ProfileStream::Runtime
+          if cfg!(feature = "profiling-runtime-detail") => {}
+        ProfileStream::Runtime => {
+          return Err(ProfilerError::Invalid(
+            "enable profiling-runtime-detail for individual runtime operations"
+              .into(),
+          ));
+        }
+        _ => {
+          return Err(ProfilerError::Invalid(format!(
+            "detail is unavailable for {stream:?}"
+          )));
+        }
+      }
     }
     if let Some(selected) = &self.streams {
       if selected.is_empty() {

@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T01:34:52Z"
-version: "0.1.32"
+last_updated: "2026-12-20T01:42:41Z"
+version: "0.1.33"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "7fbdb92d3dbaeea26295a5ecce4b44bec3ef6469"
+repo_commit: "580b4be8e340df1e7bd075118c403ca854a6cca9"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -158,7 +158,7 @@ Usage examples
 Enable `profiling-core` to start a manual recording and use timed scopes,
 counters, and markers. The `profiling` bundle includes `profiling-core`,
 `profiling-runtime`, and `profiling-gpu`. The `profiling-all` bundle
-includes `profiling` and `profiling-allocator`.
+includes `profiling`, `profiling-runtime-detail`, and `profiling-allocator`.
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -247,8 +247,9 @@ let profiler = ProfilerBuilder::new()
   .build()?;
 ```
 
-`Poll` measures consecutive update starts. `Wait` and `WaitUntil` use
-active frame work so intentional sleep cannot trigger a save. The runtime
+`Poll` measures consecutive update starts. `Wait` and `WaitUntil` subtract
+measured idle time. If the wait duration is unavailable or inconsistent,
+Lambda uses active frame work and marks `runtime.wait_unknown`. The runtime
 reuses frame timestamps and queues one fixed-size reason per hitch.
 The worker copies history and retains an active part and at most one
 automatic part being written. Each part bounds observations and reasons
@@ -286,6 +287,27 @@ active work, component updates, and render preparation. Each measured
 phase adds clock reads and a buffered event. A failed update skips
 render preparation. The frame's active work excludes time between updates.
 
+`runtime.startup` measures setup before the event loop. The next update
+closes `runtime.interval_ns` for the preceding frame. The first start,
+the final partial interval, and time across suspension contribute no
+partial samples. The trace marks suspension and resume. Wait durations
+use `runtime.wait_ns` for event-driven sleep, `runtime.deadline_wait_ns`
+for a scheduled wake, and `runtime.cancelled_wait_ns` for an earlier event.
+
+Compare `runtime.updates`, `runtime.submissions`, and
+`runtime.presentations` to distinguish updates without draws from
+multiple surface presentations. Counts include completed operations in
+each update. `ProfileSnapshot::presentation_rate` divides presentations
+by elapsed seconds. It returns no rate for missing or lost runtime data.
+
+Standard recording batches event counts and dispatch time between
+updates as `runtime.events` and `runtime.dispatch_ns`. Individual event
+timings require both `profiling-runtime-detail` and
+`ProfilerBuilder::with_detail(&[ProfileStream::Runtime])`. Detail is off
+by default, even in `profiling-all`. Each event adds a category scope.
+Each listener, attach, or detach callback adds a component scope. Instance
+numbers start at one in component registration order.
+
 To check a manual capture, run the demo for six updates and use the printed
 directory for `<session>`. The demo accepts a positive update count with
 `--frames N`. Omit the argument to close the window manually.
@@ -296,6 +318,17 @@ Use `--smoke` in place of `--capture` to run without recording.
 cargo run -p lambda-demos-minimal --bin minimal \
   --features lambda-rs/profiling-runtime -- --capture --frames 6
 cargo run -p lambda-rs-profiler --example verify_component_trace -- <session>
+```
+
+Compare the two shutdown listeners with and without `--runtime-detail`.
+Both runs preserve listener order. Only the detailed run records separate
+`runtime.component.event` scopes. Both components return empty command
+lists, so each update has zero presentations.
+
+```sh
+cargo run -p lambda-demos-minimal --bin minimal \
+  --features lambda-rs/profiling-runtime-detail -- \
+  --capture --frames 6 --two-components --runtime-detail
 ```
 
 Enable `profiling-gpu` and attach a profiler before device creation to
@@ -532,6 +565,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.33 (2026-12-20) — Describe frame intervals, wait accounting, actual
+  presentations, and opt-in dispatch timings.
 - 0.1.32 (2026-12-20) — Document automatic hitch capture, timing controls,
   runtime costs, and linked trace parts.
 - 0.1.31 (2026-12-20) — Describe rolling launch, bounded history, asynchronous

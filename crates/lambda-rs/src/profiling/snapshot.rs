@@ -152,6 +152,26 @@ impl ProfileSnapshot {
     return start..self.0.summary.elapsed_ns;
   }
 
+  /// Measure actual surface presentations per elapsed second.
+  ///
+  /// # Arguments
+  /// - `window` - Recent publication or complete session.
+  ///
+  /// # Returns
+  /// The presentation rate, including zero for measured updates without
+  /// display work. Returns `None` when elapsed time or measurements are
+  /// missing, or runtime losses could make the rate incomplete.
+  pub fn presentation_rate(&self, window: SnapshotWindow) -> Option<f64> {
+    let interval = self.interval_ns(window);
+    if interval.is_empty() || self.dropped(ProfileStream::Runtime) != 0 {
+      return None;
+    }
+    let count = self.counter("runtime.presentations", window)?.value;
+    return Some(
+      count * 1_000_000_000.0 / (interval.end - interval.start) as f64,
+    );
+  }
+
   /// Inspect coverage from session start through this publication.
   ///
   /// # Arguments

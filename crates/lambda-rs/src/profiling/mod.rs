@@ -136,6 +136,7 @@ pub struct ProfilerBuilder {
   directory: Option<PathBuf>,
   mode: Option<Result<CaptureMode, String>>,
   streams: Option<Vec<ProfileStream>>,
+  detail: Vec<ProfileStream>,
   limits: RecordingLimits,
   history: Option<(std::time::Duration, usize)>,
   hitch_threshold: Option<std::time::Duration>,
@@ -241,6 +242,8 @@ pub struct Profiler {
   application: bool,
   #[cfg(feature = "profiling-runtime")]
   runtime: bool,
+  #[cfg(feature = "profiling-runtime-detail")]
+  runtime_detail: bool,
   #[cfg(feature = "profiling-runtime")]
   automatic: Option<active::HitchPolicy>,
   #[cfg(feature = "profiling-gpu")]

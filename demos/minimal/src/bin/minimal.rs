@@ -8,6 +8,8 @@
 //! `--features lambda-rs/profiling-runtime -- --capture` for a recording.
 //! Add `--fail-first-update` to check recovery. Use `--frames 6` to close
 //! after six updates or close the window manually to finalize the capture.
+//! Add `--runtime-detail` with `lambda-rs/profiling-runtime-detail` to time
+//! individual events. Use `--two-components` to compare component identities.
 
 use std::{
   error::Error,
@@ -18,8 +20,13 @@ use std::{
 
 use lambda::{
   component::Component,
+  events::{
+    EventMask,
+    RuntimeEvent,
+  },
   profiling::{
     self,
+    ProfileStream,
     ProfilerBuilder,
   },
   render::{
@@ -43,6 +50,7 @@ use lambda::{
 struct Simulation {
   fail_first: bool,
   position: u64,
+  listener: bool,
 }
 
 impl Component<ComponentResult, String> for Simulation {
@@ -58,6 +66,21 @@ impl Component<ComponentResult, String> for Simulation {
     _: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
     return Ok(ComponentResult::Success);
+  }
+
+  /// Opt in to the shutdown notification in the two-component scenario.
+  fn event_mask(&self) -> EventMask {
+    if self.listener {
+      return EventMask::RUNTIME;
+    }
+    return EventMask::NONE;
+  }
+
+  fn on_runtime_event(&mut self, event: &RuntimeEvent) -> Result<(), String> {
+    if matches!(event, RuntimeEvent::Shutdown) {
+      profiling::marker!("minimal.first_listener");
+    }
+    return Ok(());
   }
 
   fn on_update(&mut self, _: &Duration) -> Result<ComponentResult, String> {
@@ -80,11 +103,52 @@ impl Component<ComponentResult, String> for Simulation {
   }
 }
 
+/// A second component that listens for shutdown and draws nothing.
+#[derive(Default)]
+struct Observer;
+
+impl Component<ComponentResult, String> for Observer {
+  fn on_attach(
+    &mut self,
+    _: &mut RenderContext,
+  ) -> Result<ComponentResult, String> {
+    return Ok(ComponentResult::Success);
+  }
+
+  fn on_detach(
+    &mut self,
+    _: &mut RenderContext,
+  ) -> Result<ComponentResult, String> {
+    return Ok(ComponentResult::Success);
+  }
+
+  fn event_mask(&self) -> EventMask {
+    return EventMask::RUNTIME;
+  }
+
+  fn on_runtime_event(&mut self, event: &RuntimeEvent) -> Result<(), String> {
+    if matches!(event, RuntimeEvent::Shutdown) {
+      profiling::marker!("minimal.second_listener");
+    }
+    return Ok(());
+  }
+
+  fn on_update(&mut self, _: &Duration) -> Result<ComponentResult, String> {
+    return Ok(ComponentResult::Success);
+  }
+
+  fn on_render(&mut self, _: &mut RenderContext) -> Vec<RenderCommand> {
+    return Vec::new();
+  }
+}
+
 /// Optional controls for repeatable runs of the minimal application.
 #[derive(Default)]
 struct Options {
   capture: bool,
   smoke: bool,
+  detail: bool,
+  two_components: bool,
   fail_first: bool,
   frames: Option<NonZeroU64>,
 }
@@ -98,6 +162,11 @@ impl Options {
     while let Some(argument) = arguments.next() {
       match argument.to_str() {
         Some("--capture") => options.capture = true,
+        Some("--runtime-detail") => {
+          options.capture = true;
+          options.detail = true;
+        }
+        Some("--two-components") => options.two_components = true,
         Some("--smoke") => options.smoke = true,
         Some("--fail-first-update") => options.fail_first = true,
         Some("--frames") => {
@@ -132,7 +201,11 @@ fn main() -> Result<(), Box<dyn Error>> {
   if let Some(frames) = options.frames {
     builder = builder.with_frame_limit(frames);
   }
-  if !options.capture && !options.smoke && !options.fail_first {
+  if !options.capture
+    && !options.smoke
+    && !options.fail_first
+    && !options.two_components
+  {
     start_runtime(builder.build());
     return Ok(());
   }
@@ -140,10 +213,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     .with_event_loop_policy(EventLoopPolicy::WaitUntil { target_fps: 60 })
     .with_component(|builder, mut simulation: Simulation| {
       simulation.fail_first = options.fail_first;
+      simulation.listener = options.two_components;
       return (builder, simulation);
     });
+  if options.two_components {
+    builder =
+      builder.with_component(|runtime, observer: Observer| (runtime, observer));
+  }
   let recording = if options.capture {
-    let profiler = ProfilerBuilder::new().build()?;
+    let mut settings = ProfilerBuilder::new();
+    if options.detail {
+      settings = settings.with_detail(&[ProfileStream::Runtime]);
+    }
+    let profiler = settings.build()?;
     builder = builder.with_profiler(profiler.clone());
     Some(profiler.start()?)
   } else {
@@ -180,6 +262,19 @@ mod tests {
     .unwrap();
     assert_eq!(capture.frames, NonZeroU64::new(6));
     assert!(capture.capture && capture.fail_first);
+  }
+
+  /// Selecting detail requests a capture. A second listener alone does not.
+  #[test]
+  fn runtime_detail_is_explicit() {
+    let detail =
+      Options::parse(["--runtime-detail"].into_iter().map(OsString::from))
+        .unwrap();
+    assert!(detail.capture && detail.detail);
+    let second =
+      Options::parse(["--two-components"].into_iter().map(OsString::from))
+        .unwrap();
+    assert!(second.two_components && !second.capture && !second.detail);
   }
 
   /// Invalid frame limits must never silently start an unlimited run.
