@@ -1,0 +1,4 @@
+interface:
+  display_name: "Long-Lived Docs"
+  short_description: "Maintain Lambda documentation metadata and style"
+  default_prompt: "Use $long-lived-docs-authoring to draft or revise durable Lambda documentation."

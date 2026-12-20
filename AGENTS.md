@@ -74,6 +74,9 @@ focused on higher-level abstractions.
 - Maintain readable spacing in new statements: keep spaces after keywords,
   around operators, and after commas and semicolons instead of tightly packed
   tokens.
+- Use blank lines to group logically related declarations, validation,
+  state changes, and other distinct operations. Apply this convention to
+  implementation code, tests, and examples.
 - Add comprehensive documentation to all code and tests.
 - Add documentation to code that is complex or not immediately clear.
 
@@ -81,6 +84,11 @@ focused on higher-level abstractions.
 
 - All public functions, methods, and types MUST have Rustdoc comments.
 - Non-trivial private helper functions SHOULD have Rustdoc comments.
+- Document new and changed public and private types, including struct
+  fields and enum variants. Explain each field's or variant's purpose,
+  ownership or lifetime constraints, units, and invariants where relevant.
+- Document test intent, including what behavior or regression each test
+  verifies.
 - Rustdoc for new or changed APIs MUST follow this structure:
   - One-line summary sentence describing behavior.
   - Optional paragraph describing nuances, constraints, or invariants.
@@ -118,14 +126,17 @@ focused on higher-level abstractions.
   features they introduce or rely on. The same change MUST also update
   `docs/features.md` with the feature name, owning crate, default state
   (debug or release), summary, and expected runtime cost.
+- In `docs/features.md`, list umbrella features before their constituent
+  granular features. Keep the catalog focused on engine library features.
+  Document demo-only features and forwarding aliases in demo documentation.
 - Do not include performance-impacting features in a crate's `default`
   feature set.
 
 ## Testing Guidelines
 
 Unit tests live alongside the code. Integration test coverage lives under
-`crates/lambda-rs/tests/`, with runnable scenarios defined in
-`crates/lambda-rs/tests/runnables.rs`.
+`crates/lambda-rs/tests/`, with feature-specific test modules registered in
+`crates/lambda-rs/tests/integration.rs`. Runnable demos live under `demos/`.
 
 - Add focused tests for new render paths or platform shims, grouped by
   feature.
@@ -156,16 +167,28 @@ Pull requests MUST:
   options exposed by `lambda-sh/lambda.sh` for consistent builds.
 - Store large assets through `git-lfs` to keep history lean.
 
-## Documentation Skills
+## Repository Skills
 
-Use the repo-local Codex skills for detailed documentation workflows.
+Use the repo-local Codex skills for detailed documentation and development
+workflows appropriate to the requested task.
 
-- Use `.codex/skills/long-lived-docs-authoring/SKILL.md` for specs, roadmaps,
-  guides, plans, and other long-lived Markdown documents.
-- Use `.codex/skills/tutorial-authoring/SKILL.md` for step-by-step tutorials
+- Use `.agents/skills/specification-authoring/SKILL.md` for designing, drafting,
+  or revising technical specifications.
+- Use `.agents/skills/long-lived-docs-authoring/SKILL.md` for metadata, style,
+  and maintenance of specs, roadmaps, guides, and other durable Markdown
+  documents.
+- Use `.agents/skills/tutorial-authoring/SKILL.md` for step-by-step tutorials
   in `docs/tutorials/`.
-- Keep repo-wide policy in this file and keep detailed documentation authoring
-  workflow in those skills.
+- Use `.agents/skills/implementation-planning/SKILL.md` when producing or
+  revising a feature's implementation plan.
+- Use `.agents/skills/feature-implementation/SKILL.md` when implementing a
+  specification or feature plan.
+- Use `.agents/skills/feature-verification/SKILL.md` for designing or running
+  feature tests, measuring coverage, and verifying demos.
+- Use `.agents/skills/pull-request-preparation/SKILL.md` when preparing a pull
+  request for review.
+- Keep repo-wide policy in this file and detailed workflows in the relevant
+  skills.
 
 ## Documentation Requirements
 
