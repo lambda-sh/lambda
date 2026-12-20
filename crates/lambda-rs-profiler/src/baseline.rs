@@ -277,7 +277,21 @@ impl Baseline {
     }
     let mut identities = HashSet::new();
     for measurement in &self.measurements {
-      label(&measurement.key)?;
+      // Only the engine's render scope aggregates own this separator.
+      // Validate the pass name but keep the full key for comparison.
+      let pass = match (measurement.stream, measurement.statistic) {
+        (
+          Stream::Render,
+          Statistic::Inclusive | Statistic::Exclusive | Statistic::Calls,
+        ) => measurement
+          .key
+          .strip_prefix(crate::model::RENDER_PASS_PREFIX),
+        _ => None,
+      };
+      if matches!(pass.map(str::trim), Some("." | "..")) {
+        return Err("render pass name cannot be a path component".into());
+      }
+      label(pass.unwrap_or(&measurement.key))?;
       label(&measurement.unit)?;
       if !identities.insert((&measurement.key, measurement.statistic))
         || measurement.value.is_some_and(|value| !value.is_finite())

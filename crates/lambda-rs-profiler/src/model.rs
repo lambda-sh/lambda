@@ -97,6 +97,9 @@ pub enum Aggregation {
   Maximum,
 }
 
+/// The separator belongs to the engine's key, outside the pass label.
+pub(crate) const RENDER_PASS_PREFIX: &str = "render.pass/";
+
 /// A stable metric definition paired with its recording-local identifier.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MetricDefinition {

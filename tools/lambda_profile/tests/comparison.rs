@@ -146,3 +146,72 @@ fn comparison_across_projects_is_independent_and_strict() {
   run(&second, &["compare", "latest"], 2);
   fs::remove_dir_all(root).unwrap();
 }
+
+/// The renderer prefixes named CPU scopes with render.pass/. Only the
+/// reserved separator can survive export and a strict comparison.
+#[test]
+fn render_pass_keys_survive_without_admitting_paths() {
+  let root = std::env::temp_dir()
+    .join(format!("lambda-pass-baseline-{}", std::process::id()));
+  let mut session = fixture(1, 40, 0.0);
+  session["metadata"]["streams"] = json!(["runtime", "render"]);
+  session["coverage"] = json!([
+    {"stream": "runtime", "start_ns": 0, "end_ns": 100, "status": "complete"},
+    {"stream": "render", "start_ns": 0, "end_ns": 100, "status": "complete"}
+  ]);
+  let keys = ["render.pass/offscreen", "render.pass/surface"];
+  session["metrics"][0]["stream"] = json!("render");
+  session["metrics"][0]["key"] = json!(keys[0]);
+  let mut second = session["metrics"][0].clone();
+  second["key"] = json!(keys[1]);
+  second["id"] = json!(2);
+  session["metrics"].as_array_mut().unwrap().push(second);
+  session["scopes"].as_array_mut().unwrap().push(json!({
+    "metric": 2, "count": 1, "inclusive_ns": 30, "self_ns": 30
+  }));
+  publish(&root, &session);
+  run(&root, &["baseline", "latest", "--out", "passes.json"], 0);
+  let output = run(
+    &root,
+    &["compare", "latest", "passes.json", "--json", "--strict"],
+    0,
+  );
+  let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+  let changes = report["changes"].as_array().unwrap();
+  for key in keys {
+    for statistic in ["calls", "inclusive", "exclusive"] {
+      assert!(changes.iter().any(|row| {
+        return row["key"] == key
+          && row["statistic"] == statistic
+          && row["change"] == 0.0;
+      }));
+    }
+  }
+  for name in [
+    "render.pass/",
+    "render.pass/..",
+    "render.pass//private/file",
+    "render.pass/../file",
+    r"render.pass/C:\private",
+    "other/pass",
+  ] {
+    session["metrics"][0]["key"] = json!(name);
+    publish(&root, &session);
+    run(&root, &["baseline", "latest", "--out", "unsafe.json"], 1);
+    assert!(!root.join("unsafe.json").exists());
+  }
+  // A user counter or an unrelated stream cannot claim this namespace.
+  session["metrics"][0]["key"] = json!(keys[0]);
+  for (index, stream, key) in [
+    (0_usize, "runtime", keys[0]),
+    (1, "render", "render.pass/draws"),
+  ] {
+    let mut invalid = session.clone();
+    invalid["metrics"][index]["stream"] = json!(stream);
+    invalid["metrics"][index]["key"] = json!(key);
+    publish(&root, &invalid);
+    run(&root, &["baseline", "latest", "--out", "unsafe.json"], 1);
+    assert!(!root.join("unsafe.json").exists());
+  }
+  fs::remove_dir_all(root).unwrap();
+}

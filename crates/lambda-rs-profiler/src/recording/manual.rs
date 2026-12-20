@@ -1009,7 +1009,7 @@ impl Sink for Capture {
         let label = if event.metric.len() > 256 {
           String::new()
         } else {
-          format!("render.pass/{}", event.metric)
+          format!("{}{}", crate::model::RENDER_PASS_PREFIX, event.metric)
         };
         let named = Event {
           metric: label.as_str(),
