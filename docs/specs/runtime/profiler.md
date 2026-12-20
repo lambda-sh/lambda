@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-20T03:04:44Z"
-version: "0.1.4"
+last_updated: "2026-12-20T04:40:53Z"
+version: "0.1.5"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c41a169d6c5c71b7b48aa95f30533b68c0789b69"
+repo_commit: "956eb29d2f1068562aa3af04fdc4ca6856f39cfa"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -39,6 +39,8 @@ tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"
     - [Physics](#physics)
     - [Audio](#audio)
     - [GPU Timing](#gpu-timing)
+      - [Native Draw Timing](#native-draw-timing)
+      - [Diagnostic Replay on Apple Silicon](#diagnostic-replay-on-apple-silicon)
   - [Memory Profiling](#memory-profiling)
     - [Resource Accounting](#resource-accounting)
     - [Heap Tracking Setup](#heap-tracking-setup)
@@ -474,6 +476,58 @@ pass.
 4. Without a verified mapping between clocks, expose a GPU duration linked to
    its work. Export it as duration metadata or a labeled measurement without
    inventing a CPU start time. With clock correlation, use distinct GPU tracks.
+
+##### Native Draw Timing
+
+Enable `profiling-gpu-detail` and select
+`ProfilerBuilder::with_detail(&[ProfileStream::Gpu])` before device
+creation. This selects the optional `profile-gpu-draw-timestamps` path.
+Standard GPU recording MUST request only pass timing. Disabling device
+timestamps overrides both requests. The device MUST retain usable pass
+timing when it cannot timestamp commands inside a pass.
+
+Keep `draw_support` separate from each pass result in live statistics,
+summaries, and trace metadata. Omit it when detail was not requested.
+Older recordings without this field provide no evidence of draw support.
+
+- `disabled` means device timestamps were turned off.
+- `unsupported` means the adapter lacks a necessary timestamp capability.
+- `invalid_period` means the clock cannot convert ticks to durations.
+- `available` confirms negotiation only. Count a draw as measured only
+  after receiving a valid pair for that draw.
+- `mixed` identifies a summary combining different capability reports.
+
+On capable devices, bracket each nonempty draw that passes validation,
+including indexed draws. Preserve its one-based order within the pass
+alongside the session, frame, submission, and pass identifiers. A missing
+pair MUST leave the other draw identifiers and the pass measurement intact.
+Keep CPU command timings separate. Never divide a pass duration among
+draws or report a missing duration as zero.
+
+##### Diagnostic Replay on Apple Silicon
+
+A developer who finds a slow pass may want to identify the draw that
+contributes most to its cost. On devices limited to
+[stage boundaries](https://developer.apple.com/documentation/metal/sampling-gpu-data-into-counter-sample-buffers),
+a timestamp can cover work from several draws. Even a
+[Metal 4 timestamp](https://developer.apple.com/documentation/metal/mtl4rendercommandencoder/writetimestamp%28granularity%3Aafter%3Acounterheap%3Aindex%3A%29)
+can include later commands. Check the device capabilities individually.
+
+An offscreen Metal 4 experiment on an M4 Max rotated one full-width draw
+among two narrow draws in an additive pass. All 105 full replays matched
+their reference pixels. Timing each draw alone and measuring the change
+after omitting each draw both identified the larger workload in all 84
+measured trials. The estimates differed because each replay changes the
+work in the pass. This experiment covers a synthetic workload only.
+
+Replay remains an investigation outside the live capture path. Any future
+tool MUST require an explicit request and reproduce the original state,
+resource contents, and dependencies on private targets. Verify the full
+replay before varying it. Reject unsupported state or side effects.
+Label isolated durations and signed omission deltas separately, retain
+the original draw identity, and exclude these estimates from native
+timings, baselines, and automatic triggers. A timing trace alone lacks
+the resources needed for replay.
 
 ### Memory Profiling
 
@@ -1078,6 +1132,11 @@ Run global allocator and environment cases in separate processes.
   encoded counts, exclude failed submissions, and distinguish unavailable
   checks from a clean diagnostic result. Compare standard and diagnostic
   captures of the same valid scene with validation enabled and disabled.
+- **Pass-only and draw-capable devices.** Verify the capability report
+  against the selected device. Compare pass-only captures with detail
+  enabled and disabled. On capable hardware verify distinct timestamp
+  pairs for several draws in one pass. Replay estimates and simulated
+  capabilities cannot satisfy this hardware check.
 - **Delayed results, missing capabilities, pool exhaustion, and stop followed
   by restart.** Measurements remain with the original session or show an
   explicit gap.
@@ -1158,6 +1217,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-20 (v0.1.5) — Separate draw capability from native timing and
+  document the scope and limits of Apple Silicon replay.
 - 2026-12-20 (v0.1.4) — Define CPU queue handoff counts and separate
   opt-in backend error reports from GPU completion.
 - 2026-12-20 (v0.1.3) — Set the default hitch threshold to 50 ms and specify
