@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T04:26:32Z"
-version: "0.1.35"
+last_updated: "2026-12-20T04:44:45Z"
+version: "0.1.36"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "b09123f95e16c54379608242335088a54bed4fa2"
+repo_commit: "f1cbf7189a4348ca25c8c6886585ad00bea1a41f"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -159,7 +159,8 @@ Enable `profiling-core` to start a manual recording and use timed scopes,
 counters, and markers. The `profiling` bundle includes `profiling-core`,
 `profiling-runtime`, `profiling-render`, and `profiling-gpu`. The
 `profiling-all` bundle includes `profiling`, `profiling-runtime-detail`,
-`profiling-render-detail`, `profiling-render-errors`, and `profiling-allocator`.
+`profiling-render-detail`, `profiling-gpu-detail`, `profiling-render-errors`,
+and `profiling-allocator`.
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -418,6 +419,28 @@ support reports unsupported passes. Use `-- --inactive` to prepare a
 device without recording. The optional `--frames N` argument also prints
 update intervals for comparison with a build that omits profiling.
 
+Enable `profiling-gpu-detail` and select
+`ProfilerBuilder::with_detail(&[ProfileStream::Gpu])` to check whether
+the device can measure individual draws. The feature enables
+`profiling-gpu`. The runtime requests the extra capability at device
+creation. To check a device with the same two-pass scene, run
+
+```sh
+cargo run -p lambda-demos-render --bin offscreen_post --features \
+  lambda-rs/profiling-gpu-detail -- --gpu-detail
+```
+
+Read `PassStatistics::draw_support` through `ProfileSnapshot::gpu_pass`,
+or look for `draw_support` alongside each pass in the summary and trace.
+Without a detail request the field is absent. A pass-only device reports
+`unsupported` alongside its measured pass duration. `--no-timestamps`
+reports `disabled`. An unusable clock reports `invalid_period` and a label
+with different reports across devices shows `mixed` in aggregates.
+`available` confirms device support. This stage records capabilities
+only. It allocates no draw query storage and emits no draw durations.
+[Diagnostic replay](specs/runtime/profiler.md#diagnostic-replay-on-apple-silicon)
+remains a separate experiment.
+
 Keep the two-pass demo visible during release comparisons. On macOS,
 prefix the benchmark command with `caffeinate -d` to prevent display
 sleep during the run. Check every run for render errors, including the
@@ -477,7 +500,7 @@ for the complete feature relationships.
 | `profiling-render-errors`     | Check encoding and submission for backend errors via `profile-render-errors`.                       | Error scopes and checks per phase when requested.          |
 | `profiling-render-detail`     | Draw encoding, state, uploads.                                                                      | Events per command and upload.                             |
 | `profiling-gpu`               | Pass timings via `profile-gpu-timestamps`.                                                          | Query pairs, pooled storage, asynchronous readback.        |
-| `profiling-gpu-detail`        | Draw timings via `profile-gpu-draw-timestamps`.                                                     | Additional queries per measured draw.                      |
+| `profiling-gpu-detail`        | Report native draw support via `profile-gpu-draw-timestamps`.                                       | Device negotiation and a capability per pass.              |
 | `profiling-physics`           | Step, body, and collision statistics with `physics-2d`.                                             | Per-step timings and counts.                               |
 | `profiling-physics-detail`    | Substep and spatial query timings.                                                                  | Extra events per substep and query.                        |
 | `profiling-audio`             | Decode, device, callback, and playback statistics for enabled audio paths.                          | Timing and bounded callback summaries.                     |
@@ -554,8 +577,12 @@ Physics
 
 The internal `profile-gpu-timestamps` feature enables `wgpu` and lets the
 engine request pass timestamps with `GpuBuilder::with_pass_timestamps(true)`.
+The `profile-gpu-draw-timestamps` feature enables `profile-gpu-timestamps`.
+With pass timing enabled, `GpuBuilder::with_draw_timestamps(true)`
+requests in-pass support. Inspect `Gpu::draw_timestamps()` separately.
 The `profile-probes` bundle enables `profile-gpu-timestamps`,
-`profile-render-errors`, and `profile-stack-capture`. All four features
+`profile-gpu-draw-timestamps`, `profile-render-errors`, and
+`profile-stack-capture`. All five features
 default to **off in debug and release**. The `profile-render-errors`
 feature requires `wgpu`. Each requested check opens three error scopes
 and polls each result once without waiting for the device.
@@ -601,7 +628,7 @@ waits. Repeat on each newly supported system.
 | ----------------------------- | ----------------------------------------------------- | ----------------------------------------- |
 | `profile-render-errors`       | Check for backend errors during a render phase.       | Three error scopes per checked phase.     |
 | `profile-gpu-timestamps`      | Measure pass durations with optional queries.         | Pooled queries and asynchronous readback. |
-| `profile-gpu-draw-timestamps` | Extend `profile-gpu-timestamps` with in-pass queries. | Extra queries per draw.                   |
+| `profile-gpu-draw-timestamps` | Negotiate optional in-pass timestamp support.         | One device capability check.              |
 | `profile-process-memory`      | Process memory measurement.                           | Platform calls at the sample interval.    |
 | `profile-stack-capture`       | Bounded platform stack walker.                        | Work proportional to sampled stack depth. |
 | `profile-probes`              | Compose available platform probes.                    | Selected constituent costs only.          |
@@ -633,6 +660,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.36 (2026-12-20) — Explain optional GPU draw negotiation and the
+  independent fallback to whole-pass timings.
 - 0.1.35 (2026-12-20) — Document render detail selection, command order,
   pass labels, upload timings, and the instancing demo.
 - 0.1.34 (2026-12-20) — Describe CPU rendering phases, draw counts, and

@@ -61,8 +61,9 @@ profiling-render-detail = ["profiling-render"]
 profiling-render-errors = ["profiling-render", "lambda-rs-platform/profile-render-errors"]
 profiling-allocator = ["profiling-core"]
 profiling-gpu = ["profiling-core", "lambda-rs-platform/profile-gpu-timestamps"]
+profiling-gpu-detail = ["profiling-gpu", "lambda-rs-platform/profile-gpu-draw-timestamps"]
 profiling = ["profiling-core", "profiling-runtime", "profiling-render", "profiling-gpu"]
-profiling-all = ["profiling", "profiling-runtime-detail", "profiling-render-detail", "profiling-render-errors", "profiling-allocator"]
+profiling-all = ["profiling", "profiling-runtime-detail", "profiling-render-detail", "profiling-gpu-detail", "profiling-render-errors", "profiling-allocator"]
 
 # ---------------------------------- AUDIO ------------------------------------
 

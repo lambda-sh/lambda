@@ -227,6 +227,13 @@ impl GpuBuilder {
     return self;
   }
 
+  /// Negotiate draw timing independently of the pass query pool.
+  #[cfg(feature = "profiling-gpu-detail")]
+  pub(crate) fn with_draw_timestamps(mut self, enabled: bool) -> Self {
+    self.inner = self.inner.with_draw_timestamps(enabled);
+    return self;
+  }
+
   /// Force using a fallback/software adapter when available.
   ///
   /// This is useful for CI environments that may provide a virtual adapter but

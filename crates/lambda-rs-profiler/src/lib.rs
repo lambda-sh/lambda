@@ -23,6 +23,7 @@ pub use scopes::{
 };
 pub use summary::{
   CounterValue,
+  DrawSupport,
   GpuTotals,
   Summary,
   SummaryError,

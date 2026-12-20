@@ -86,6 +86,21 @@ pub(crate) fn pending() -> usize {
   .unwrap_or(0);
 }
 
+/// Translate the negotiated capability before handing the submission to
+/// the worker. Pool exhaustion and delayed maps affect only pass results.
+#[cfg(feature = "profiling-gpu-detail")]
+fn draw_support(graphics: &Gpu) -> lambda_profiler::DrawSupport {
+  use lambda_platform::wgpu::gpu::DrawTimestampSupport;
+  use lambda_profiler::DrawSupport;
+
+  return match graphics.draw_timestamps() {
+    DrawTimestampSupport::Disabled => DrawSupport::Disabled,
+    DrawTimestampSupport::Unsupported => DrawSupport::Unsupported,
+    DrawTimestampSupport::InvalidPeriod => DrawSupport::InvalidPeriod,
+    DrawTimestampSupport::Available => DrawSupport::Available,
+  };
+}
+
 /// One encoder's original identifiers and labels, retained across frames.
 pub(crate) struct Submission {
   session: SessionId,
@@ -95,6 +110,8 @@ pub(crate) struct Submission {
   number: u64,
   labels: [Option<Arc<str>>; PASSES],
   count: usize,
+  #[cfg(feature = "profiling-gpu-detail")]
+  draw_support: Option<lambda_profiler::DrawSupport>,
   unavailable: Option<PassResult>,
   readback: Option<Readback>,
 }
@@ -131,6 +148,8 @@ impl Submission {
         number: 0,
         labels: std::array::from_fn(|_| None),
         count: 0,
+        #[cfg(feature = "profiling-gpu-detail")]
+        draw_support: state.owner.gpu_detail.then(|| draw_support(graphics)),
         unavailable,
         readback: None,
       });
@@ -218,6 +237,10 @@ impl Submission {
         submission: self.number,
         pass: index + 1,
         label: label.to_owned(),
+        #[cfg(feature = "profiling-gpu-detail")]
+        draw_support: self.draw_support,
+        #[cfg(not(feature = "profiling-gpu-detail"))]
+        draw_support: None,
         result,
         thread: self.thread,
         submitted: self.submitted,
@@ -285,6 +308,8 @@ mod tests {
       number,
       labels: std::array::from_fn(|_| None),
       count: 0,
+      #[cfg(feature = "profiling-gpu-detail")]
+      draw_support: Some(lambda_profiler::DrawSupport::Unsupported),
       unavailable,
       readback: None,
     };
@@ -313,6 +338,11 @@ mod tests {
       assert_eq!(pass.submission, index as u64 + 1);
       assert_eq!(pass.pass, 1);
       assert_eq!(pass.result, PassResult::Exhausted);
+      #[cfg(feature = "profiling-gpu-detail")]
+      assert_eq!(
+        pass.draw_support,
+        Some(lambda_profiler::DrawSupport::Unsupported)
+      );
     }
     assert!(sender.enqueue(submission(100, None)));
     assert!(!source.poll(false, &mut |pass| results.push(pass)));

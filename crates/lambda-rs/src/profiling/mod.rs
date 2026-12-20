@@ -49,6 +49,7 @@ pub(crate) use active::RuntimeFrame;
 #[cfg(feature = "profiling-core")]
 pub use snapshot::{
   CounterStatistics,
+  GpuDrawSupport,
   PassStatistics,
   ProfileSnapshot,
   ScopeStatistics,
@@ -263,6 +264,8 @@ pub struct Profiler {
   gpu: bool,
   #[cfg(feature = "profiling-gpu")]
   pub(crate) request_timestamps: bool,
+  #[cfg(feature = "profiling-gpu-detail")]
+  pub(crate) gpu_detail: bool,
 }
 
 impl Profiler {

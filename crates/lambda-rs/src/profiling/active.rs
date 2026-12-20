@@ -173,6 +173,8 @@ pub(super) fn build(
     request_timestamps: gpu
       && mode != super::CaptureMode::Off
       && !builder.disable_timestamps,
+    #[cfg(feature = "profiling-gpu-detail")]
+    gpu_detail: builder.detail.contains(&ProfileStream::Gpu),
   });
 }
 

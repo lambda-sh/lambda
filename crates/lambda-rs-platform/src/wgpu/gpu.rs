@@ -88,6 +88,20 @@ pub enum PassTimestampSupport {
   },
 }
 
+/// Negotiated support for timestamps inside a render pass.
+#[cfg(feature = "profile-gpu-draw-timestamps")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DrawTimestampSupport {
+  /// The device was prepared without draw or pass timing.
+  Disabled,
+  /// The adapter lacks pass or in-pass timestamps.
+  Unsupported,
+  /// The shared clock has no usable timestamp period.
+  InvalidPeriod,
+  /// The device can timestamp draws. No measurement is implied.
+  Available,
+}
+
 #[derive(Debug, Clone)]
 /// Builder for a `Gpu` (adapter, device, queue) with feature validation.
 pub struct GpuBuilder {
@@ -97,6 +111,8 @@ pub struct GpuBuilder {
   required_features: Features,
   #[cfg(feature = "profile-gpu-timestamps")]
   pass_timestamps: bool,
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
+  draw_timestamps: bool,
   memory_hints: MemoryHints,
 }
 
@@ -110,6 +126,8 @@ impl GpuBuilder {
       required_features: Features(wgpu::Features::IMMEDIATES),
       #[cfg(feature = "profile-gpu-timestamps")]
       pass_timestamps: false,
+      #[cfg(feature = "profile-gpu-draw-timestamps")]
+      draw_timestamps: false,
       memory_hints: MemoryHints::Performance,
     }
   }
@@ -151,6 +169,20 @@ impl GpuBuilder {
     return self;
   }
 
+  /// Request timestamps inside passes when pass timing is also enabled.
+  ///
+  /// # Arguments
+  /// - `enabled` - Whether to negotiate draw support. Defaults to false.
+  ///
+  /// # Returns
+  /// The builder with the optional request. Disabling pass timing overrides
+  /// this choice regardless of setter order.
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
+  pub fn with_draw_timestamps(mut self, enabled: bool) -> Self {
+    self.draw_timestamps = enabled;
+    return self;
+  }
+
   /// Validate rendering requirements before adding optional device features.
   fn device_features(
     &self,
@@ -167,7 +199,14 @@ impl GpuBuilder {
     if self.pass_timestamps
       && available.contains(wgpu::Features::TIMESTAMP_QUERY)
     {
-      return Ok(required | wgpu::Features::TIMESTAMP_QUERY);
+      let selected = required | wgpu::Features::TIMESTAMP_QUERY;
+      #[cfg(feature = "profile-gpu-draw-timestamps")]
+      if self.draw_timestamps
+        && available.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES)
+      {
+        return Ok(selected | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
+      }
+      return Ok(selected);
     }
     return Ok(required);
   }
@@ -192,6 +231,28 @@ impl GpuBuilder {
     return PassTimestampSupport::Available {
       nanoseconds_per_tick,
     };
+  }
+
+  /// Use the negotiated pass clock for both kinds of query. A missing
+  /// in-pass feature must never invalidate a usable pass clock.
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
+  fn draw_support(
+    &self,
+    selected: wgpu::Features,
+    passes: PassTimestampSupport,
+  ) -> DrawTimestampSupport {
+    if !self.draw_timestamps || passes == PassTimestampSupport::Disabled {
+      return DrawTimestampSupport::Disabled;
+    }
+    if !selected.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES)
+      || passes == PassTimestampSupport::Unsupported
+    {
+      return DrawTimestampSupport::Unsupported;
+    }
+    if passes == PassTimestampSupport::InvalidPeriod {
+      return DrawTimestampSupport::InvalidPeriod;
+    }
+    return DrawTimestampSupport::Available;
   }
 
   /// Provide memory allocation hints for the device.
@@ -248,6 +309,9 @@ impl GpuBuilder {
     return Ok(Gpu {
       #[cfg(feature = "profile-gpu-timestamps")]
       pass_timestamps,
+      #[cfg(feature = "profile-gpu-draw-timestamps")]
+      draw_timestamps: self
+        .draw_support(descriptor.required_features, pass_timestamps),
       #[cfg(feature = "profile-gpu-timestamps")]
       timestamp_pool,
       adapter,
@@ -290,6 +354,8 @@ impl From<wgpu::RequestDeviceError> for GpuBuildError {
 pub struct Gpu {
   #[cfg(feature = "profile-gpu-timestamps")]
   pass_timestamps: PassTimestampSupport,
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
+  draw_timestamps: DrawTimestampSupport,
   #[cfg(feature = "profile-gpu-timestamps")]
   pub(super) timestamp_pool: Option<super::timestamps::Pool>,
   adapter: wgpu::Adapter,
@@ -307,6 +373,15 @@ impl Gpu {
   #[cfg(feature = "profile-gpu-timestamps")]
   pub fn pass_timestamps(&self) -> PassTimestampSupport {
     return self.pass_timestamps;
+  }
+
+  /// Return the device's negotiated in-pass timestamp capability.
+  ///
+  /// # Returns
+  /// The cached capability, independent of pass query pool occupancy.
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
+  pub fn draw_timestamps(&self) -> DrawTimestampSupport {
+    return self.draw_timestamps;
   }
 
   /// Whether the provided texture format supports the sample count for render attachments.

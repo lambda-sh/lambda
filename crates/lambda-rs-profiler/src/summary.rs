@@ -90,9 +90,28 @@ pub struct CounterValue {
   pub value: f64,
 }
 
+/// Device capability reported independently of any draw measurements.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawSupport {
+  /// Device timestamps were explicitly disabled.
+  Disabled,
+  /// The adapter cannot measure work inside a pass.
+  Unsupported,
+  /// The timestamp clock has no usable conversion factor.
+  InvalidPeriod,
+  /// The feature was negotiated. Individual timings require valid pairs.
+  Available,
+  /// The same label received different capability reports.
+  Mixed,
+}
+
 /// Final pass totals grouped by render pass label.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GpuTotals {
+  /// Negotiated capability when requested. Older sessions omit this field.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub draw_support: Option<DrawSupport>,
   /// Number of valid durations.
   pub measured: u64,
   /// Sum of valid durations, independent of host frame time.

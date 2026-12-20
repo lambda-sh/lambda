@@ -242,6 +242,19 @@ fn detail_selection_checks_the_enabled_streams() {
     requested().build().is_ok(),
     cfg!(feature = "profiling-runtime-detail")
   );
+  let draws = || ProfilerBuilder::new().with_detail(&[ProfileStream::Gpu]);
+  assert_eq!(
+    draws().build().is_ok(),
+    cfg!(feature = "profiling-gpu-detail")
+  );
+  assert!(draws()
+    .with_streams(&[ProfileStream::Application])
+    .build()
+    .is_err());
+  assert_eq!(
+    draws().with_gpu_timestamps(false).build().is_ok(),
+    cfg!(feature = "profiling-gpu-detail")
+  );
   let render = || ProfilerBuilder::new().with_detail(&[ProfileStream::Render]);
   assert_eq!(
     render().build().is_ok(),

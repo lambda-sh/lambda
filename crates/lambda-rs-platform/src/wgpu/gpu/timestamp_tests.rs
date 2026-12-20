@@ -41,6 +41,90 @@ fn supported_pass_timestamps_keep_the_queue_period() {
   );
 }
 
+/// Vary the two capabilities independently. Encoder timestamps alone
+/// cannot bracket an individual draw. A pass-only request must never ask
+/// the device for a stronger feature, even in a full build.
+#[cfg(feature = "profile-gpu-draw-timestamps")]
+#[test]
+fn draw_timing_negotiates_only_supported_features() {
+  let required = wgpu::Features::IMMEDIATES;
+  let passes = wgpu::Features::TIMESTAMP_QUERY;
+  let draws = wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+  let encoders = wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+  for (available, expected, support) in [
+    (required, required, DrawTimestampSupport::Unsupported),
+    (
+      required | draws,
+      required,
+      DrawTimestampSupport::Unsupported,
+    ),
+    (
+      required | passes | encoders,
+      required | passes,
+      DrawTimestampSupport::Unsupported,
+    ),
+    (
+      required | passes | encoders | draws,
+      required | passes | draws,
+      DrawTimestampSupport::Available,
+    ),
+  ] {
+    let builder = GpuBuilder::new()
+      .with_pass_timestamps(true)
+      .with_draw_timestamps(true);
+    let selected = builder.device_features(available).unwrap();
+    assert_eq!(selected, expected);
+    let clock = builder.timestamp_support(selected, || 2.5);
+    assert_eq!(builder.draw_support(selected, clock), support);
+    if selected.contains(passes) {
+      assert_eq!(
+        clock,
+        PassTimestampSupport::Available {
+          nanoseconds_per_tick: 2.5
+        }
+      );
+    } else {
+      assert_eq!(clock, PassTimestampSupport::Unsupported);
+    }
+  }
+}
+
+/// Disabling the clock takes precedence over a draw request. A faulty
+/// clock and a missing required rendering feature remain distinct errors.
+#[cfg(feature = "profile-gpu-draw-timestamps")]
+#[test]
+fn draw_support_preserves_opt_out_and_invalid_periods() {
+  let available = wgpu::Features::IMMEDIATES
+    | wgpu::Features::TIMESTAMP_QUERY
+    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+  let builder = GpuBuilder::new().with_draw_timestamps(true);
+  let selected = builder.device_features(available).unwrap();
+  assert_eq!(selected, wgpu::Features::IMMEDIATES);
+  let disabled = builder.timestamp_support(selected, || unreachable!());
+  assert_eq!(
+    builder.draw_support(selected, disabled),
+    DrawTimestampSupport::Disabled
+  );
+  let builder = builder.with_pass_timestamps(true);
+  assert!(matches!(
+    builder.device_features(wgpu::Features::TIMESTAMP_QUERY),
+    Err(GpuBuildError::MissingFeatures { .. })
+  ));
+  let selected = builder.device_features(available).unwrap();
+  let invalid = builder.timestamp_support(selected, || f32::NAN);
+  assert_eq!(
+    builder.draw_support(selected, invalid),
+    DrawTimestampSupport::InvalidPeriod
+  );
+  let standard = builder.with_draw_timestamps(false);
+  let selected = standard.device_features(available).unwrap();
+  assert!(!selected.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES));
+  assert_eq!(
+    standard.draw_support(selected, invalid),
+    DrawTimestampSupport::Disabled
+  );
+}
+
 /// An unsupported optional probe must leave the render request intact.
 #[test]
 fn absent_timestamps_preserve_rendering_features() {
@@ -108,11 +192,16 @@ fn unusable_periods_are_explicit() {
 #[test]
 fn real_adapter_reports_pass_timestamps_and_renders() {
   let instance = InstanceBuilder::new().build();
-  for requested in [false, true] {
-    let graphics = match GpuBuilder::new()
-      .with_pass_timestamps(requested)
-      .build(&instance, None)
-    {
+  for (requested, _detail) in [
+    (false, false),
+    (true, false),
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    (true, true),
+  ] {
+    let builder = GpuBuilder::new().with_pass_timestamps(requested);
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    let builder = builder.with_draw_timestamps(_detail);
+    let graphics = match builder.build(&instance, None) {
       Ok(graphics) => graphics,
       Err(GpuBuildError::AdapterUnavailable)
         if !matches!(
@@ -155,6 +244,25 @@ fn real_adapter_reports_pass_timestamps_and_renders() {
       );
     }
 
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    {
+      let inside = wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
+      let capable = supported && graphics.adapter().features().contains(inside);
+      assert_eq!(
+        graphics.device().features().contains(inside),
+        _detail && capable
+      );
+      let expected = if !_detail {
+        DrawTimestampSupport::Disabled
+      } else if capable {
+        DrawTimestampSupport::Available
+      } else {
+        DrawTimestampSupport::Unsupported
+      };
+      assert_eq!(graphics.draw_timestamps(), expected);
+      eprintln!("draw request={_detail} capability={expected:?}");
+    }
+
     let target = ColorAttachmentTextureBuilder::new(TextureFormat::RGBA8_UNORM)
       .with_size(4, 4)
       .build(&graphics);
@@ -188,7 +296,7 @@ fn real_adapter_reports_pass_timestamps_and_renders() {
     assert_eq!(readback.is_some(), available);
     if let Some(mut readback) = readback {
       // A tiny clear may fall below the clock resolution. The full
-      // two-pass demo separately verifies positive draw durations.
+      // two-pass demo separately verifies positive pass durations.
       let durations = completed(&mut readback);
       assert!(durations[1..].iter().all(Option::is_none));
       drop(readback);

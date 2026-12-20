@@ -362,6 +362,12 @@ impl ApplicationRuntime {
         .as_ref()
         .is_some_and(|handle| handle.request_timestamps),
     );
+    #[cfg(feature = "profiling-gpu-detail")]
+    let renderer = renderer.with_draw_timestamps(
+      profiler
+        .as_ref()
+        .is_some_and(|handle| handle.gpu_detail && handle.request_timestamps),
+    );
     let render_context = match renderer.build(&window) {
       Ok(ctx) => ctx,
       Err(err) => {

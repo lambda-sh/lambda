@@ -3,6 +3,8 @@
 //! Render to an offscreen target, then sample it to the surface.
 //!
 //! Enable `lambda-rs/profiling-gpu` for a 60-frame manual recording.
+//! Add `lambda-rs/profiling-gpu-detail` and pass `--gpu-detail` to report
+//! draw timing support alongside the measured passes.
 //! Use `--no-timestamps` to exercise a device without negotiated queries,
 //! or `--inactive` to prepare the device without recording. Supply
 //! `--frames N` for a bounded run with independent frame interval output.
@@ -23,6 +25,7 @@ use lambda::{
   },
   logging,
   profiling::{
+    ProfileStream,
     ProfilerBuilder,
     GPU_TIMING_COMPILED,
   },
@@ -528,12 +531,14 @@ fn main() -> Result<(), Box<dyn Error>> {
   let mut frames: Option<NonZeroU64> = None;
   let mut inactive = false;
   let mut timestamps = true;
+  let mut detail = false;
   while let Some(argument) = arguments.next() {
     match argument.as_str() {
       "--frames" if frames.is_none() => {
         frames = Some(arguments.next().ok_or("missing frame count")?.parse()?);
       }
       "--inactive" if GPU_TIMING_COMPILED => inactive = true,
+      "--gpu-detail" if GPU_TIMING_COMPILED => detail = true,
       "--no-timestamps" if GPU_TIMING_COMPILED => timestamps = false,
       _ => {
         return Err(format!("unknown or unavailable option {argument}").into())
@@ -562,6 +567,7 @@ fn main() -> Result<(), Box<dyn Error>> {
   if GPU_TIMING_COMPILED {
     let profiler = ProfilerBuilder::new()
       .with_gpu_timestamps(timestamps)
+      .with_detail(if detail { &[ProfileStream::Gpu] } else { &[] })
       .build()?;
     builder = builder.with_profiler(profiler.clone());
     frames = frames.or(NonZeroU64::new(60));

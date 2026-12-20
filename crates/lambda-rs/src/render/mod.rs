@@ -113,6 +113,8 @@ pub struct RenderContextBuilder {
   present_mode: Option<PresentMode>,
   #[cfg(feature = "profiling-gpu")]
   pass_timestamps: bool,
+  #[cfg(feature = "profiling-gpu-detail")]
+  draw_timestamps: bool,
 }
 
 impl RenderContextBuilder {
@@ -124,6 +126,8 @@ impl RenderContextBuilder {
       present_mode: None,
       #[cfg(feature = "profiling-gpu")]
       pass_timestamps: false,
+      #[cfg(feature = "profiling-gpu-detail")]
+      draw_timestamps: false,
     }
   }
 
@@ -131,6 +135,13 @@ impl RenderContextBuilder {
   #[cfg(feature = "profiling-gpu")]
   pub(crate) fn with_pass_timestamps(mut self, enabled: bool) -> Self {
     self.pass_timestamps = enabled;
+    return self;
+  }
+
+  /// Prepare optional in-pass timing before creating the runtime device.
+  #[cfg(feature = "profiling-gpu-detail")]
+  pub(crate) fn with_draw_timestamps(mut self, enabled: bool) -> Self {
+    self.draw_timestamps = enabled;
     return self;
   }
 
@@ -193,6 +204,8 @@ impl RenderContextBuilder {
     let builder = gpu::GpuBuilder::new();
     #[cfg(feature = "profiling-gpu")]
     let builder = builder.with_pass_timestamps(self.pass_timestamps);
+    #[cfg(feature = "profiling-gpu-detail")]
+    let builder = builder.with_draw_timestamps(self.draw_timestamps);
     let gpu = builder
       .with_label(&format!("{} Device", name))
       .build(&instance, Some(&surface))

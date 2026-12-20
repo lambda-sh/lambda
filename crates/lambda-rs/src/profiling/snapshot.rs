@@ -73,9 +73,26 @@ pub struct ScopeStatistics {
   pub self_ns: Option<u64>,
 }
 
+/// Native draw timing support for the devices that submitted a pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuDrawSupport {
+  /// Device timing was disabled.
+  Disabled,
+  /// The adapter lacks the required timestamp features.
+  Unsupported,
+  /// The queue clock cannot convert timestamp differences to durations.
+  InvalidPeriod,
+  /// Draw timing is supported. This alone does not establish a measurement.
+  Available,
+  /// Devices reported different capabilities for the same pass label.
+  Mixed,
+}
+
 /// Device results for one named pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PassStatistics {
+  /// Draw timing capability, or `None` without a detail request.
+  pub draw_support: Option<GpuDrawSupport>,
   /// Number of valid durations.
   pub measured: u64,
   /// Sum of valid durations. Missing durations contribute no samples.
@@ -302,7 +319,15 @@ impl ProfileSnapshot {
       SnapshotWindow::Cumulative => &self.0.summary.gpu,
     };
     let value = values.get(name)?;
+    use lambda_profiler::DrawSupport;
     return Some(PassStatistics {
+      draw_support: value.draw_support.map(|support| match support {
+        DrawSupport::Disabled => GpuDrawSupport::Disabled,
+        DrawSupport::Unsupported => GpuDrawSupport::Unsupported,
+        DrawSupport::InvalidPeriod => GpuDrawSupport::InvalidPeriod,
+        DrawSupport::Available => GpuDrawSupport::Available,
+        DrawSupport::Mixed => GpuDrawSupport::Mixed,
+      }),
       measured: value.measured,
       total_ns: value.total_ns,
       missing: value.disabled

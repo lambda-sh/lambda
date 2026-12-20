@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::{
+  DrawSupport,
   FrameId,
   GpuTotals,
   SessionId,
@@ -48,6 +49,9 @@ pub struct GpuPass {
   pub pass: usize,
   /// Owned display name resolved on the worker.
   pub label: String,
+  /// Original device capability when the session requested GPU detail.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub draw_support: Option<DrawSupport>,
   /// Terminal status and duration when available.
   #[serde(flatten)]
   pub result: PassResult,
@@ -68,6 +72,12 @@ impl GpuPass {
     } else {
       values.entry(self.label.clone()).or_default()
     };
+    if let Some(report) = self.draw_support {
+      totals.draw_support = Some(match totals.draw_support {
+        Some(previous) if previous != report => DrawSupport::Mixed,
+        _ => report,
+      });
+    }
     match self.result {
       PassResult::Measured { duration_ns } => {
         totals.measured += 1;
@@ -94,4 +104,34 @@ pub trait GpuSource: Send {
   /// # Returns
   /// True while unresolved submissions remain.
   fn poll(&mut self, expire: bool, receive: &mut dyn FnMut(GpuPass)) -> bool;
+}
+
+/// A shared label may appear on several devices. Never replace the first
+/// device's capability with the last one or alter valid pass measurements.
+#[test]
+fn different_draw_capabilities_preserve_pass_totals() {
+  let mut values = BTreeMap::new();
+  for support in [
+    DrawSupport::Available,
+    DrawSupport::Unsupported,
+    DrawSupport::Available,
+  ] {
+    let pass = GpuPass {
+      session: SessionId(1),
+      frame: FrameId(1),
+      submission: 1,
+      pass: 1,
+      label: "shared".into(),
+      draw_support: Some(support),
+      result: PassResult::Measured { duration_ns: 50 },
+      thread: ThreadId(1),
+      submitted: Timestamp(10),
+    };
+    pass.accumulate(&mut values);
+  }
+  let totals = &values["shared"];
+  assert_eq!(totals.draw_support, Some(DrawSupport::Mixed));
+  assert_eq!(totals.measured, 3);
+  assert_eq!(totals.total_ns, 150);
+  assert_eq!(totals.unsupported, 0);
 }

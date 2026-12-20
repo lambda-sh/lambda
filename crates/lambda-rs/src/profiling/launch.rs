@@ -163,7 +163,9 @@ impl ProfilerBuilder {
   /// Detail is off by default. Runtime detail measures each dispatched
   /// event and its listener callbacks with `profiling-runtime-detail`.
   /// Render detail times individual commands and resource uploads with
-  /// `profiling-render-detail`. Each selection requires its standard stream.
+  /// `profiling-render-detail`. GPU detail negotiates in-pass timestamps
+  /// with `profiling-gpu-detail` and reports device support separately
+  /// from measured passes. Each selection requires its standard stream.
   ///
   /// # Arguments
   /// - `streams` - Enabled streams with compiled detail support.
@@ -261,6 +263,12 @@ impl ProfilerBuilder {
         )));
       }
       match stream {
+        ProfileStream::Gpu if cfg!(feature = "profiling-gpu-detail") => {}
+        ProfileStream::Gpu => {
+          return Err(ProfilerError::Invalid(
+            "enable profiling-gpu-detail to request GPU draw timing".into(),
+          ));
+        }
         ProfileStream::Render if cfg!(feature = "profiling-render-detail") => {}
         ProfileStream::Render => {
           return Err(ProfilerError::Invalid(
