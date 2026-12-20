@@ -7,15 +7,8 @@ use std::{
   alloc::{
     GlobalAlloc,
     Layout,
-    System,
   },
-  cell::Cell,
   fs,
-  ptr,
-  sync::atomic::{
-    AtomicBool,
-    Ordering,
-  },
   time::{
     Duration,
     Instant,
@@ -30,53 +23,11 @@ use lambda::profiling::{
 };
 use serde_json::Value;
 
-static REJECT: AtomicBool = AtomicBool::new(false);
-thread_local! {
-  static NESTED: Cell<bool> = const { Cell::new(false) };
-}
-
-struct Controlled;
-
-// SAFETY: System owns all successful allocations. A forced failure leaves
-// the caller's original allocation and contents intact.
-unsafe impl GlobalAlloc for Controlled {
-  unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-    if NESTED.try_with(|flag| flag.replace(false)).unwrap_or(false) {
-      // SAFETY: The nested request uses the same valid layout. It is
-      // released exactly once and never returned to the caller.
-      unsafe {
-        let nested = INSTALLED.alloc_zeroed(layout);
-        if !nested.is_null() {
-          INSTALLED.dealloc(nested, layout);
-        }
-      }
-    }
-    if REJECT.load(Ordering::Relaxed) && layout.size() == 513 {
-      return ptr::null_mut();
-    }
-    return unsafe { System.alloc(layout) };
-  }
-
-  unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-    return unsafe { System.alloc_zeroed(layout) };
-  }
-
-  unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-    unsafe { System.dealloc(pointer, layout) };
-  }
-
-  unsafe fn realloc(
-    &self,
-    pointer: *mut u8,
-    layout: Layout,
-    size: usize,
-  ) -> *mut u8 {
-    if REJECT.load(Ordering::Relaxed) && size == 513 {
-      return ptr::null_mut();
-    }
-    return unsafe { System.realloc(pointer, layout, size) };
-  }
-}
+mod controlled;
+use controlled::{
+  Controlled,
+  Earlier,
+};
 
 #[global_allocator]
 static INSTALLED: ProfilingAllocator<Controlled> =
@@ -93,33 +44,9 @@ fn main() {
     .with_streams(&[ProfileStream::Allocations])
     .build()
     .unwrap();
-  let layout = |bytes| Layout::from_size_align(bytes, 16).unwrap();
-  // SAFETY: Each request has a valid layout. The old pointer remains live
-  // after failed reallocation and is consumed by successful replacement.
-  let earlier = unsafe { INSTALLED.alloc(layout(20_000_000)) };
-  assert!(!earlier.is_null());
+  let earlier = Earlier::new();
   let recording = profiler.start().unwrap();
-  unsafe {
-    let original = INSTALLED.alloc(layout(10_000_000));
-    assert!(!original.is_null());
-    original.write(0x5a);
-    REJECT.store(true, Ordering::Relaxed);
-    assert!(INSTALLED.alloc(layout(513)).is_null());
-    assert!(INSTALLED
-      .realloc(original, layout(10_000_000), 513)
-      .is_null());
-    REJECT.store(false, Ordering::Relaxed);
-    assert_eq!(original.read(), 0x5a);
-    let grown = INSTALLED.realloc(original, layout(10_000_000), 40_000_000);
-    assert!(!grown.is_null());
-    assert_eq!(grown.read(), 0x5a);
-    let zeroed = INSTALLED.alloc_zeroed(layout(30_000_000));
-    assert!(!zeroed.is_null());
-    assert_eq!(zeroed.read(), 0);
-    INSTALLED.dealloc(earlier, layout(20_000_000));
-    INSTALLED.dealloc(grown, layout(40_000_000));
-    INSTALLED.dealloc(zeroed, layout(30_000_000));
-  }
+  earlier.exercise();
   let expected = AllocationTotals {
     allocations: 3,
     zeroed_allocations: 1,
@@ -130,6 +57,7 @@ fn main() {
     net_bytes: -20_000_000,
     starting_bytes: None,
     ending_bytes: None,
+    startup_incomplete: false,
     skipped: 0,
   };
   let deadline = Instant::now() + Duration::from_secs(5);
@@ -197,13 +125,7 @@ fn main() {
   );
 
   let recursive = profiler.start().unwrap();
-  NESTED.set(true);
-  // SAFETY: Release the non-null allocation with its original layout.
-  unsafe {
-    let pointer = INSTALLED.alloc(layout(512));
-    assert!(!pointer.is_null());
-    INSTALLED.dealloc(pointer, layout(512));
-  }
+  controlled::reenter();
   recursive.stop().unwrap().wait().unwrap();
   let view = profiler.snapshot().unwrap();
   let totals = view.allocation_totals().unwrap().unwrap();

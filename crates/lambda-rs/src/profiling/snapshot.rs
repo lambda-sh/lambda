@@ -121,10 +121,13 @@ pub struct AllocationTotals {
   pub freed_bytes: u64,
   /// Signed difference between allocated and freed bytes.
   pub net_bytes: i64,
-  /// Live requested bytes at start, unknown on demand.
+  /// Requested bytes before recording setup, unknown on demand.
   pub starting_bytes: Option<u64>,
-  /// Live requested bytes at publication, unknown on demand.
+  /// Opening balance plus measured net bytes, excluding recorder setup.
   pub ending_bytes: Option<u64>,
+  /// True if missing startup activity makes both absolute balances unknown.
+  /// False with absent balances means startup accounting was disabled.
+  pub startup_incomplete: bool,
   /// Operations bypassed during recursion or unavailable thread state.
   pub skipped: u64,
 }
@@ -206,6 +209,7 @@ impl ProfileSnapshot {
         net_bytes: totals.net_bytes,
         starting_bytes: totals.starting_bytes,
         ending_bytes: totals.ending_bytes,
+        startup_incomplete: totals.startup_incomplete,
         skipped: totals.skipped,
       })),
     };

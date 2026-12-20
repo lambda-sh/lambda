@@ -12,12 +12,30 @@ use std::{
   },
 };
 
-#[cfg(not(feature = "profiling-allocations"))]
+#[cfg(not(any(
+  feature = "profiling-allocations",
+  feature = "profiling-heap-baseline"
+)))]
 use super::ManualSession;
+#[cfg(feature = "profiling-heap-baseline")]
+mod startup;
+#[cfg(feature = "profiling-heap-baseline")]
+pub use startup::StartupHeap;
 #[cfg(feature = "profiling-allocations")]
 pub(super) mod totals;
-#[cfg(feature = "profiling-allocations")]
-use totals::Change;
+#[cfg(any(
+  feature = "profiling-allocations",
+  feature = "profiling-heap-baseline"
+))]
+/// One change per successful operation or missed observation.
+#[derive(Clone, Copy)]
+enum Change {
+  Allocate(usize),
+  Zeroed(usize),
+  Replace(usize, usize),
+  Free(usize),
+  Skipped,
+}
 
 thread_local! {
   // Constant initialization and no destructor keep this available during
@@ -41,6 +59,8 @@ thread_local! {
 pub struct ProfilingAllocator<Allocator> {
   inner: Allocator,
   bypassed: AtomicUsize,
+  #[cfg(feature = "profiling-heap-baseline")]
+  startup: bool,
 }
 
 impl<Allocator> ProfilingAllocator<Allocator> {
@@ -55,37 +75,96 @@ impl<Allocator> ProfilingAllocator<Allocator> {
     return Self {
       inner,
       bypassed: AtomicUsize::new(0),
+      #[cfg(feature = "profiling-heap-baseline")]
+      startup: false,
     };
   }
 
-  /// Bypass observation while idle. Compute a change only on successful
+  /// Count requested live bytes starting with the first wrapped operation.
+  ///
+  /// Install this wrapper once as the application's global allocator. Every
+  /// successful operation updates the process balance between sessions too.
+  /// This does not enable a recording or collect allocation sites.
+  ///
+  /// # Returns
+  /// The wrapper configured for startup accounting in a static initializer.
+  #[cfg(feature = "profiling-heap-baseline")]
+  pub const fn with_startup_accounting(mut self) -> Self {
+    self.startup = true;
+    return self;
+  }
+
+  /// Read process-wide requested bytes independently of any recording.
+  ///
+  /// # Returns
+  /// The current balance, including runtime and profiler storage, or the
+  /// reason a complete count is unavailable. A skipped request permanently
+  /// invalidates startup coverage for this process.
+  #[cfg(feature = "profiling-heap-baseline")]
+  pub fn startup_heap(&self) -> StartupHeap {
+    if !self.startup {
+      return StartupHeap::Disabled;
+    }
+    return match startup::STARTUP.read() {
+      StartupHeap::Disabled => StartupHeap::Live(0),
+      status => status,
+    };
+  }
+
+  /// Bypass observation when no probe is active. Count only successful
   /// outer calls and keep all profiling work inside the reentry guard.
   #[inline]
   fn forward<ResultValue>(
     &self,
     operation: impl FnOnce(&Allocator) -> ResultValue,
-    #[cfg(feature = "profiling-allocations")] change: impl FnOnce(
-      &ResultValue,
-    )
-      -> Option<Change>,
+    #[cfg(any(
+      feature = "profiling-allocations",
+      feature = "profiling-heap-baseline"
+    ))]
+    change: impl FnOnce(&ResultValue) -> Option<Change>,
   ) -> ResultValue {
-    #[cfg(feature = "profiling-allocations")]
+    #[cfg(any(
+      feature = "profiling-allocations",
+      feature = "profiling-heap-baseline"
+    ))]
     {
+      #[cfg(feature = "profiling-allocations")]
       let ticket = totals::begin();
-      if ticket == 0 {
+      #[cfg(feature = "profiling-allocations")]
+      let recording = ticket != 0;
+      #[cfg(not(feature = "profiling-allocations"))]
+      let recording = false;
+      #[cfg(feature = "profiling-heap-baseline")]
+      let startup = self.startup;
+      #[cfg(not(feature = "profiling-heap-baseline"))]
+      let startup = false;
+      if !recording && !startup {
         return operation(&self.inner);
       }
       return self.guarded(|inner, entered| {
         let result = operation(inner);
-        if !entered {
-          totals::finish(ticket, Change::Skipped);
-        } else if let Some(change) = change(&result) {
-          totals::finish(ticket, change);
+        let observed = if entered {
+          change(&result)
+        } else {
+          Some(Change::Skipped)
+        };
+        if let Some(observed) = observed {
+          #[cfg(feature = "profiling-heap-baseline")]
+          if startup {
+            startup::STARTUP.apply(observed);
+          }
+          #[cfg(feature = "profiling-allocations")]
+          if recording {
+            totals::finish(ticket, observed);
+          }
         }
         return result;
       });
     }
-    #[cfg(not(feature = "profiling-allocations"))]
+    #[cfg(not(any(
+      feature = "profiling-allocations",
+      feature = "profiling-heap-baseline"
+    )))]
     {
       if !ManualSession::is_reserved() {
         return operation(&self.inner);
@@ -127,7 +206,10 @@ unsafe impl<Allocator: GlobalAlloc> GlobalAlloc
     // SAFETY: The caller supplies the original nonzero layout.
     return self.forward(
       |inner| unsafe { inner.alloc(layout) },
-      #[cfg(feature = "profiling-allocations")]
+      #[cfg(any(
+        feature = "profiling-allocations",
+        feature = "profiling-heap-baseline"
+      ))]
       |pointer| (!pointer.is_null()).then_some(Change::Allocate(layout.size())),
     );
   }
@@ -136,7 +218,10 @@ unsafe impl<Allocator: GlobalAlloc> GlobalAlloc
     // SAFETY: Preserve the allocator's zeroing implementation and layout.
     return self.forward(
       |inner| unsafe { inner.alloc_zeroed(layout) },
-      #[cfg(feature = "profiling-allocations")]
+      #[cfg(any(
+        feature = "profiling-allocations",
+        feature = "profiling-heap-baseline"
+      ))]
       |pointer| (!pointer.is_null()).then_some(Change::Zeroed(layout.size())),
     );
   }
@@ -151,7 +236,10 @@ unsafe impl<Allocator: GlobalAlloc> GlobalAlloc
     // A null return leaves the original storage untouched.
     return self.forward(
       |inner| unsafe { inner.realloc(pointer, layout, size) },
-      #[cfg(feature = "profiling-allocations")]
+      #[cfg(any(
+        feature = "profiling-allocations",
+        feature = "profiling-heap-baseline"
+      ))]
       |result| {
         (!result.is_null()).then_some(Change::Replace(layout.size(), size))
       },
@@ -162,7 +250,10 @@ unsafe impl<Allocator: GlobalAlloc> GlobalAlloc
     // SAFETY: The caller provides a live pointer and its original layout.
     self.forward(
       |inner| unsafe { inner.dealloc(pointer, layout) },
-      #[cfg(feature = "profiling-allocations")]
+      #[cfg(any(
+        feature = "profiling-allocations",
+        feature = "profiling-heap-baseline"
+      ))]
       |_| Some(Change::Free(layout.size())),
     );
   }

@@ -27,6 +27,8 @@ mod active;
 mod allocator;
 #[cfg(feature = "profiling-allocator")]
 pub use allocator::ProfilingAllocator;
+#[cfg(feature = "profiling-heap-baseline")]
+pub use allocator::StartupHeap;
 mod launch;
 pub use launch::{
   CaptureMode,
@@ -366,6 +368,16 @@ impl Profiler {
           "profiling is off, select manual to start a recording".into(),
         ));
       }
+      // Take the opening balance before preparing recorder-owned storage.
+      #[cfg(feature = "profiling-allocations")]
+      let (heap_ticket, heap) = if self.allocation_totals {
+        let (ticket, source) = allocator::totals::prepare()?;
+        (ticket, Some(source))
+      } else {
+        (0, None)
+      };
+      #[cfg(not(feature = "profiling-allocations"))]
+      let heap = None;
       let clock = lambda_platform::time::nanosecond_clock();
       #[cfg(feature = "profiling-gpu")]
       let (sender, source) = self.gpu.then(gpu::channel).unzip();
@@ -425,15 +437,6 @@ impl Profiler {
       });
       #[cfg(not(feature = "profiling-resources"))]
       let process = None;
-      #[cfg(feature = "profiling-allocations")]
-      let (heap_ticket, heap) = if self.allocation_totals {
-        let (ticket, source) = allocator::totals::prepare()?;
-        (ticket, Some(source))
-      } else {
-        (0, None)
-      };
-      #[cfg(not(feature = "profiling-allocations"))]
-      let heap = None;
       let session = ManualSession::start_with_samples(
         (*self.config).clone(),
         clock,

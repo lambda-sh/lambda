@@ -38,8 +38,12 @@ pub struct HeapTotals {
   pub net_bytes: i64,
   /// Live requested storage at start, unknown for on-demand accounting.
   pub starting_bytes: Option<u64>,
-  /// Live requested storage at publication, unknown without a baseline.
+  /// Opening balance plus measured net bytes, unknown without a baseline.
   pub ending_bytes: Option<u64>,
+  /// A gap prevents use of the absolute balance. Older on-demand files
+  /// omit this field and have no absolute balances.
+  #[serde(default)]
+  pub startup_incomplete: bool,
   /// Operations bypassed because observation was unsafe.
   pub skipped: u64,
 }
@@ -56,7 +60,11 @@ impl HeapTotals {
         .is_some_and(|requests| requests <= self.allocations)
       && match (self.starting_bytes, self.ending_bytes) {
         (None, None) => true,
-        (Some(start), Some(end)) => i128::from(start) + net == i128::from(end),
+        (Some(start), Some(end)) => {
+          !self.startup_incomplete
+            && self.skipped == 0
+            && i128::from(start) + net == i128::from(end)
+        }
         _ => false,
       };
   }
@@ -65,6 +73,32 @@ impl HeapTotals {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// Only complete startup coverage permits a known absolute balance.
+  #[test]
+  fn validate_startup_balances_and_older_reports() {
+    let mut totals = HeapTotals {
+      starting_bytes: Some(500_000_000),
+      ending_bytes: Some(480_000_000),
+      allocated_bytes: 80_000_000,
+      freed_bytes: 100_000_000,
+      net_bytes: -20_000_000,
+      ..HeapTotals::default()
+    };
+    assert!(totals.valid());
+    totals.skipped = 1;
+    assert!(!totals.valid());
+    totals.skipped = 0;
+    totals.startup_incomplete = true;
+    assert!(!totals.valid());
+    totals.starting_bytes = None;
+    totals.ending_bytes = None;
+    assert!(totals.valid());
+    let mut older = serde_json::to_value(totals).unwrap();
+    older.as_object_mut().unwrap().remove("startup_incomplete");
+    let decoded: HeapTotals = serde_json::from_value(older).unwrap();
+    assert!(decoded.valid() && !decoded.startup_incomplete);
+  }
 
   /// A release from before recording may make the delta negative.
   #[test]

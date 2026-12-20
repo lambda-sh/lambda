@@ -21,6 +21,12 @@ use lambda_profiler::{
   HeapTotals,
 };
 
+#[cfg(feature = "profiling-heap-baseline")]
+use super::startup::{
+  StartupHeap,
+  STARTUP,
+};
+use super::Change;
 use crate::profiling::ProfilerError;
 
 const BANK_COUNT: usize = 4;
@@ -28,16 +34,6 @@ static BANKS: [Bank; BANK_COUNT] = [const { Bank::new() }; BANK_COUNT];
 static OBSERVED: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
-
-/// One change per successful outer operation.
-#[derive(Clone, Copy)]
-pub(super) enum Change {
-  Allocate(usize),
-  Zeroed(usize),
-  Replace(usize, usize),
-  Free(usize),
-  Skipped,
-}
 
 /// Fixed storage outlives delayed requests and overlapping finalizers.
 struct Bank {
@@ -193,7 +189,7 @@ pub(super) fn finish(ticket: u64, change: Change) {
 pub(in crate::profiling) fn prepare(
 ) -> Result<(u64, Box<dyn HeapSource>), ProfilerError> {
   if !OBSERVED.load(Acquire) {
-    return Ok((0, Box::new(Source(None))));
+    return Ok((0, Box::new(Source::new(None))));
   }
   let generation = GENERATION
     .fetch_update(Relaxed, Relaxed, |current| {
@@ -210,7 +206,8 @@ pub(in crate::profiling) fn prepare(
     {
       bank.reset();
       let ticket = generation * BANK_COUNT as u64 + index as u64;
-      return Ok((ticket, Box::new(Source(Some(bank)))));
+      let source = Source::new(Some(bank));
+      return Ok((ticket, Box::new(source)));
     }
   }
   return Err(ProfilerError::Recording(
@@ -229,20 +226,42 @@ pub(in crate::profiling) fn deactivate() {
 }
 
 /// The worker releases this lease after reading the final counts.
-struct Source(Option<&'static Bank>);
+struct Source {
+  bank: Option<&'static Bank>,
+  #[cfg(feature = "profiling-heap-baseline")]
+  opening: StartupHeap,
+}
+
+impl Source {
+  /// Retain the opening balance through asynchronous finalization. A
+  /// later recording or an intervening free cannot alter this snapshot.
+  fn new(bank: Option<&'static Bank>) -> Self {
+    return Self {
+      bank,
+      #[cfg(feature = "profiling-heap-baseline")]
+      opening: STARTUP.read(),
+    };
+  }
+}
 
 impl HeapSource for Source {
   fn read(&self) -> Option<HeapReport> {
-    return match self.0 {
-      None => Some(HeapReport::MissingAllocator),
-      Some(bank) => bank.snapshot(),
+    let Some(bank) = self.bank else {
+      return Some(HeapReport::MissingAllocator);
     };
+    let report = bank.snapshot()?;
+    #[cfg(feature = "profiling-heap-baseline")]
+    if let HeapReport::Measured(mut totals) = report {
+      self.opening.include(&mut totals);
+      return Some(HeapReport::Measured(totals));
+    }
+    return Some(report);
   }
 }
 
 impl Drop for Source {
   fn drop(&mut self) {
-    if let Some(bank) = self.0 {
+    if let Some(bank) = self.bank {
       bank.leased.store(false, Release);
     }
   }

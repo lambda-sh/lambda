@@ -684,7 +684,8 @@ impl Capture {
       return true;
     }
     if let crate::HeapReport::Measured(totals) = report {
-      if totals != crate::HeapTotals::default() {
+      // A known starting balance alone is not an allocation event.
+      if totals.allocations != 0 || totals.frees != 0 || totals.skipped != 0 {
         let time = self.stopped.get().map_or_else(
           || self.clock.elapsed_ns(),
           |stop| stop.elapsed.saturating_sub(1),
