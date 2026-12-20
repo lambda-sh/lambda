@@ -49,6 +49,12 @@ const VERSION: u32 = 1;
   Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 pub struct SegmentStatistics {
+  /// Optional combined byte ceiling for completed segment files.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub byte_limit: Option<u64>,
+  /// Accepted records left unwritten after the first storage failure.
+  #[serde(default)]
+  pub unsaved: u64,
   /// Maximum records in one batch.
   pub capacity: usize,
   /// Maximum number of waiting batches.
@@ -323,6 +329,10 @@ impl Segment {
       offset = 8;
       let header_bytes = small(&mut input)? as usize;
       let body_bytes = small(&mut input)? as usize;
+      // Limit each variable-sized section before invoking a decoder.
+      if header_bytes > 24 * 1024 * 1024 || body_bytes > MAX_RECORDS * 4100 {
+        return Err(invalid("segment section exceeds size limit"));
+      }
       let dictionary = block(&mut input, header_bytes)?;
       let mut body = block(&mut input, body_bytes)?;
       offset = data.len() - input.len();
@@ -333,6 +343,11 @@ impl Segment {
       offset = 16;
       let header: SegmentHeader = serde_json::from_slice(dictionary)?;
       if header.number == 0
+        || header.number > crate::session::INDEX_LIMIT as u64
+        || header
+          .threads
+          .values()
+          .any(|name| name.trim().is_empty() || name.len() > 256)
         || !(1..=MAX_RECORDS).contains(&header.count)
         || header.time_unit != "ns"
         || header.metrics.len() > header.count
@@ -346,8 +361,10 @@ impl Segment {
       }
       let mut metrics = BTreeMap::new();
       for metric in &header.metrics {
-        if metric.key.is_empty()
-          || metric.unit.is_empty()
+        if metric.key.trim().is_empty()
+          || metric.key.len() > 256
+          || metric.unit.trim().is_empty()
+          || metric.unit.len() > 256
           || metrics.insert(metric.id, metric).is_some()
         {
           return Err(invalid("invalid segment dictionary"));
@@ -357,6 +374,9 @@ impl Segment {
       for _ in 0..header.count {
         offset = 16 + header_bytes + body_bytes - body.len();
         let length = small(&mut body)? as usize;
+        if length > 4096 {
+          return Err(invalid("record exceeds 4096 bytes"));
+        }
         records.push(decode_record(
           block(&mut body, length)?,
           &metrics,

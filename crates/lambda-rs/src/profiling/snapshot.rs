@@ -65,6 +65,8 @@ pub struct ContinuousOutput {
   pub records: u64,
   /// Total segment bytes, including headers and integrity checks.
   pub bytes: u64,
+  /// Records the disk worker could not save after a storage error.
+  pub unsaved: u64,
   /// Observations rejected at the writer queue.
   pub dropped: u64,
 }
@@ -545,6 +547,7 @@ impl ProfileSnapshot {
       records: totals.written,
       bytes: totals.bytes,
       dropped: totals.dropped,
+      unsaved: totals.unsaved,
     });
   }
 

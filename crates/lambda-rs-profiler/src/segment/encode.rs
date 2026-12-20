@@ -6,24 +6,27 @@ use super::{
   invalid,
   io,
   Payload,
-  Segment,
+  SegmentHeader,
   SegmentRecord,
   MAGIC,
   MAX_BYTES,
   VERSION,
 };
 
-impl Segment {
+impl SegmentHeader {
   /// Encode a bounded batch and protect its entire contents with one
   /// checksum. Lengths exclude their own four-byte prefix.
-  pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+  pub(crate) fn encode(
+    &self,
+    records: &[SegmentRecord],
+  ) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&VERSION.to_le_bytes());
     bytes.extend_from_slice(&[0; 8]);
-    serde_json::to_writer(&mut bytes, &self.header)?;
+    serde_json::to_writer(&mut bytes, self)?;
     let body = bytes.len();
-    for record in &self.records {
+    for record in records {
       let position = bytes.len();
       bytes.extend_from_slice(&[0; 4]);
       record.encode(&mut bytes)?;

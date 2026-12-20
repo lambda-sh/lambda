@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-20T22:19:21Z"
-version: "0.1.7"
+last_updated: "2026-12-20T22:49:30Z"
+version: "0.1.8"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "3b211c502cf720d100affaadd3f4ddb41dda1ca0"
+repo_commit: "7e02e5b1370f33db18d0f3b3709f4ee36f890382"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -769,6 +769,20 @@ supported. Readers MUST bound decoded lengths and validate versions, ranges,
 and integrity before use. Recover completed segments after an interrupted
 write. Identify corrupt or unsupported data by file and offset when known.
 
+Continuous sessions publish a checkpoint after each power of two completed
+segments and a final index on stop. This bounds total index rewriting while
+preserving recent recovery points. A recovery scan MUST validate files beyond
+the last checkpoint, skip partial files, and report missing record ranges.
+Use the session, sequence number, and original record ordinal to reject
+duplicates. Preserve terminal GPU results even when their submission
+timestamps precede the current segment.
+
+`ProfilerBuilder::with_segment_byte_limit` caps completed segment bytes.
+Reserve space separately for metadata. Without a byte cap the index still
+limits a session to 65,536 segments. Stop writing detail before exceeding
+either bound. Keep aggregate measurements available in the final snapshot
+and distinguish unsaved records from queue drops.
+
 ### Offline Analysis
 
 The CLI operates on saved sessions. The running application owns capture
@@ -1239,6 +1253,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-20 (v0.1.8) — Specify continuous storage limits, checkpoints,
+  and recovery of verified segments after interruptions.
 - 2026-12-20 (v0.1.7) — Bound compacted frame percentile error to 0.2% and
   require exact peaks, complete-trace recomputation, and release benchmarks.
 - 2026-12-20 (v0.1.6) — Document allocator diagnostics and verify independent

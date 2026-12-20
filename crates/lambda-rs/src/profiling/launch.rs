@@ -227,6 +227,22 @@ impl ProfilerBuilder {
     return self;
   }
 
+  /// Limit the combined size of a continuous recording's segment files.
+  ///
+  /// The writer stops before the first segment that would exceed this
+  /// limit. Completion reports the last saved range. The summary and index
+  /// use additional space. By default only the segment count is capped.
+  ///
+  /// # Arguments
+  /// - `bytes` - Positive budget including headers and checksums.
+  ///
+  /// # Returns
+  /// The updated builder. Select [`CaptureMode::Continuous`] before building.
+  pub fn with_segment_byte_limit(mut self, bytes: u64) -> Self {
+    self.segment_byte_limit = Some(bytes);
+    return self;
+  }
+
   /// Set the retained time and storage budget for rolling or automatic capture.
   ///
   /// # Arguments
@@ -322,7 +338,7 @@ impl ProfilerBuilder {
       Some(Ok(mode)) => *mode,
       Some(Err(reason)) => {
         return Err(ProfilerError::Invalid(format!(
-          "{reason}, choose off, manual, rolling or automatic"
+          "{reason}, choose off, manual, rolling, automatic or continuous"
         )));
       }
     };

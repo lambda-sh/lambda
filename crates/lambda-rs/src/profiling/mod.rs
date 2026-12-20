@@ -44,6 +44,7 @@ pub use history::{
   FramePeak,
   FramePercentile,
   FrameTrend,
+  RecoveredSession,
   SessionReader,
 };
 mod launch;
@@ -215,6 +216,7 @@ pub struct ProfilerBuilder {
   allocation_stacks: Option<AllocationStackPolicy>,
   render_errors: bool,
   limits: RecordingLimits,
+  segment_byte_limit: Option<u64>,
   history: Option<(std::time::Duration, usize)>,
   process_interval: Option<std::time::Duration>,
   hitch_threshold: Option<std::time::Duration>,

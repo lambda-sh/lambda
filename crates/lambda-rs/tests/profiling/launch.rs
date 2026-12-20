@@ -169,6 +169,29 @@ fn exercise(case: &str) {
     "continuous" => invalid_settings(&root, "profiling-continuous"),
     #[cfg(feature = "profiling-continuous")]
     "continuous" => {
+      assert!(ProfilerBuilder::from_env()
+        .with_segment_byte_limit(0)
+        .build()
+        .is_err());
+      assert!(ProfilerBuilder::new()
+        .with_segment_byte_limit(1)
+        .build()
+        .is_err());
+      let limited = ProfilerBuilder::from_env()
+        .with_streams(&[ProfileStream::Application])
+        .with_segment_byte_limit(1)
+        .build()
+        .unwrap();
+      let recording = limited.start().unwrap();
+      profiling::marker!("limited");
+      let message = recording.stop().unwrap().wait().unwrap_err().to_string();
+      assert!(
+        message.contains("segment byte limit 1")
+          && message.contains("No segment saved")
+      );
+      let view = limited.snapshot().unwrap();
+      assert_eq!(view.dropped(ProfileStream::Application), 1);
+      assert_eq!(view.continuous_output().unwrap().unsaved, 1);
       let profiler = ProfilerBuilder::from_env()
         .with_streams(&[ProfileStream::Application])
         .with_limits(RecordingLimits {
@@ -194,6 +217,11 @@ fn exercise(case: &str) {
       );
       assert_eq!((output.segments, output.records, output.dropped), (4, 7, 0));
       assert!(output.bytes > 0);
+      let recovery = profiling::SessionReader::recover(&directory).unwrap();
+      assert_eq!(recovery.session_id(), reader.snapshot().session_id());
+      assert_eq!(recovery.issues().count(), 0);
+      assert!(recovery.last_saved().is_some());
+      assert!(!recovery.frame(1).unwrap().detail_available);
       assert_eq!(
         reader
           .snapshot()

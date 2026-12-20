@@ -164,20 +164,29 @@ pub(super) fn save_summary(
   if directory.join("summary.json").exists() {
     return Err(SessionError::Invalid("session summary already exists"));
   }
-  let index = crate::SessionIndex {
-    version: 1,
-    session: summary.session,
-    captures,
-  };
-  publish(&directory.join("index.json"), |writer| {
-    serde_json::to_writer(writer, &index)?;
-    return Ok(());
-  })?;
+  save_index(&directory, summary.session, captures)?;
   publish(&directory.join("summary.json"), |writer| {
     serde_json::to_writer(&mut *writer, &summary)?;
     return writer.write_all(b"\n");
   })?;
   return Ok(directory);
+}
+
+/// Publish an index only after all referenced files are complete.
+pub(super) fn save_index(
+  directory: &Path,
+  session: crate::SessionId,
+  captures: Vec<crate::CaptureEntry>,
+) -> Result<(), SessionError> {
+  let index = crate::SessionIndex {
+    version: 1,
+    session,
+    captures,
+  };
+  return publish(&directory.join("index.json"), |writer| {
+    serde_json::to_writer(writer, &index)?;
+    return Ok(());
+  });
 }
 
 /// Write one trace to a new directory without replacing an older save.
@@ -399,4 +408,41 @@ pub(super) fn publish(
   drop(writer);
   fs::rename(temporary, path).map_err(failure)?;
   return Ok(());
+}
+
+/// Simulate a full disk after a prefix has reached the temporary file.
+/// The prior checkpoint must stay readable and no partial segment may
+/// become visible under its final name.
+#[test]
+fn full_disk_cannot_replace_a_complete_file() {
+  let root =
+    std::env::temp_dir().join(format!("lambda-full-{}", std::process::id()));
+  fs::create_dir_all(&root).unwrap();
+  let index = root.join("index.json");
+  publish(&index, |writer| writer.write_all(b"previous checkpoint")).unwrap();
+  let segment = root.join("1.lps");
+  for path in [&index, &segment] {
+    let error = publish(path, |writer| {
+      writer.write_all(b"prefix")?;
+      writer.flush()?;
+      return Err(io::Error::from(io::ErrorKind::StorageFull));
+    })
+    .unwrap_err();
+    let SessionError::Storage {
+      path: failed,
+      cause,
+    } = error
+    else {
+      panic!("expected storage error")
+    };
+    assert_eq!(failed, *path);
+    assert_eq!(cause.kind(), io::ErrorKind::StorageFull);
+    assert_eq!(
+      fs::read(path.with_added_extension("partial")).unwrap(),
+      b"prefix"
+    );
+    assert_eq!(fs::read(&index).unwrap(), b"previous checkpoint");
+    assert!(!segment.exists());
+  }
+  fs::remove_dir_all(root).unwrap();
 }

@@ -149,6 +149,7 @@ pub(super) fn build(
   let automatic_mode = mode == super::CaptureMode::Automatic;
   let mut config = ManualConfig {
     continuous: mode == super::CaptureMode::Continuous,
+    segment_byte_limit: builder.segment_byte_limit,
     metadata: lambda_profiler::SessionMetadata {
       build: context.build.clone(),
       workload: context.workload.clone(),

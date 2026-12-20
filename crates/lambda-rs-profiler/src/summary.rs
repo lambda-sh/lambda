@@ -278,6 +278,19 @@ impl Summary {
 
   /// Check dictionary uniqueness and all references before aggregation.
   pub(crate) fn validate(&self) -> Result<(), SummaryError> {
+    if self.capture_count > crate::session::INDEX_LIMIT
+      || self.continuous.is_some_and(|statistics| {
+        !(1..=crate::segment::MAX_RECORDS).contains(&statistics.capacity)
+          || statistics.queue_capacity == 0
+          || statistics
+            .byte_limit
+            .is_some_and(|limit| limit == 0 || statistics.bytes > limit)
+      })
+    {
+      return Err(SummaryError::Invalid(
+        "invalid continuous capacity or byte limit".into(),
+      ));
+    }
     if !self.frames.valid(self.elapsed_ns) {
       return Err(SummaryError::Invalid(
         "invalid frame trend range or distribution".into(),

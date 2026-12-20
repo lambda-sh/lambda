@@ -19,6 +19,16 @@ use crate::{
 };
 
 impl GpuPass {
+  /// Missing device results already count as a gap before writing to disk.
+  pub(super) fn missing(&self) -> bool {
+    return !matches!(
+      self.result,
+      PassResult::Measured { .. }
+        | PassResult::Disabled
+        | PassResult::Unsupported
+    );
+  }
+
   /// Apply identical measurement and failure rules to a live interval
   /// and to the complete session.
   pub(super) fn accumulate(&self, values: &mut BTreeMap<String, GpuTotals>) {

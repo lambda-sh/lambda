@@ -44,7 +44,6 @@ use super::{
   GpuPass,
   GpuSource,
   Observation,
-  PassResult,
   Producer,
   Recorder,
   RecorderError,
@@ -76,6 +75,8 @@ pub struct ManualConfig {
   /// Stream successive segments instead of retaining one manual capture.
   /// Requires the `segments` feature and excludes rolling history.
   pub continuous: bool,
+  /// Maximum total published segment bytes, including headers and checksums.
+  pub segment_byte_limit: Option<u64>,
   /// Maximum detailed events in a manual capture or continuous batch.
   pub max_events: usize,
   /// Optional application identity and detail settings. Effective limits,
@@ -93,6 +94,7 @@ impl Default for ManualConfig {
       capacity: 1024,
       max_events: 65_536,
       continuous: false,
+      segment_byte_limit: None,
       metadata: crate::SessionMetadata::default(),
       metrics: Vec::new(),
     };
@@ -108,6 +110,13 @@ impl ManualConfig {
   /// # Errors
   /// Reports the invalid field and its supported range.
   pub fn validate_limits(&self) -> Result<(), SessionError> {
+    if self.segment_byte_limit.is_some()
+      && (!self.continuous || self.segment_byte_limit == Some(0))
+    {
+      return Err(SessionError::Invalid(
+        "segment byte limit requires continuous mode and a positive byte count",
+      ));
+    }
     if !(1..=4096).contains(&self.threads) {
       return Err(SessionError::Invalid("threads must be between 1 and 4096"));
     }
@@ -137,6 +146,13 @@ pub enum SessionError {
   Busy,
   /// The supplied configuration exceeds a recording limit.
   Invalid(&'static str),
+  /// A segment, checkpoint or summary could not be published.
+  Continuous {
+    /// Original failure including the artifact location.
+    cause: Box<SessionError>,
+    /// Half-open nanosecond range of the last published file.
+    last_saved: Option<(u64, u64)>,
+  },
   /// Registration, worker startup or draining failed.
   Recorder(RecorderError),
   /// A measurement cannot be represented in the summary.
@@ -156,6 +172,17 @@ impl fmt::Display for SessionError {
       Self::Busy => formatter
         .write_str("a recording is active, reuse its handle or stop it first"),
       Self::Invalid(reason) => formatter.write_str(reason),
+      Self::Continuous { cause, last_saved } => {
+        write!(formatter, "{cause}. ")?;
+        if let Some((start, end)) = last_saved {
+          write!(formatter, "Last saved range [{start}, {end}) ns. ")?;
+        } else {
+          formatter.write_str("No segment saved. ")?;
+        }
+        formatter.write_str(
+          "Check the byte limit, free space or choose a writable directory.",
+        )
+      }
       Self::Recorder(error) => error.fmt(formatter),
       Self::Summary(error) => error.fmt(formatter),
       Self::Storage { path, cause } => write!(
@@ -171,6 +198,7 @@ impl Error for SessionError {
   fn source(&self) -> Option<&(dyn Error + 'static)> {
     return match self {
       Self::Storage { cause, .. } => Some(cause),
+      Self::Continuous { cause, .. } => Some(cause.as_ref()),
       Self::Recorder(error) => Some(error),
       Self::Summary(error) => Some(error),
       _ => None,
@@ -520,6 +548,7 @@ impl ManualSession {
         names.clone(),
         &mut summary,
         config.max_events,
+        config.segment_byte_limit,
         prepare_heap,
       )?)
     } else {
@@ -731,12 +760,7 @@ impl Capture {
       let stream = match lost {
         crate::SegmentRecord::Host(_, event) => event.stream,
         crate::SegmentRecord::Device(pass) => {
-          if !matches!(
-            pass.result,
-            PassResult::Measured { .. }
-              | PassResult::Disabled
-              | PassResult::Unsupported
-          ) {
+          if pass.missing() {
             // Missing results have already been counted when observed.
             continue;
           }
@@ -774,12 +798,7 @@ impl Capture {
     if let Some(publisher) = &mut self.publisher {
       publisher.pass(&pass);
     }
-    let missing = !matches!(
-      pass.result,
-      PassResult::Measured { .. }
-        | PassResult::Disabled
-        | PassResult::Unsupported
-    );
+    let missing = pass.missing();
     #[cfg(feature = "segments")]
     if self.continuous.is_some() {
       if missing {
@@ -1143,11 +1162,14 @@ impl Sink for Capture {
       .unwrap_or_else(|| self.clock.elapsed_ns());
     #[cfg(feature = "segments")]
     let continuous = self.continuous.take().map(|writer| {
-      let captures = writer.finish(&mut self.summary)?;
-      for entry in &captures {
+      let catalog = writer.finish(&mut self.summary)?;
+      for entry in &catalog.entries {
         self.summary.elapsed_ns = self.summary.elapsed_ns.max(entry.end_ns);
       }
-      return Ok::<_, SessionError>(captures);
+      for gap in catalog.losses.into_values() {
+        self.loss(gap);
+      }
+      return Ok::<_, SessionError>((catalog.entries, catalog.error));
     });
     let enabled = self
       .publisher
@@ -1156,8 +1178,10 @@ impl Sink for Capture {
     let result = trace::finalize(&mut self.summary, &self.events, enabled)
       .and_then(|()| {
         #[cfg(feature = "segments")]
-        if let Some(captures) = continuous {
-          let captures = captures?;
+        if let Some(outcome) = continuous {
+          let (captures, error) = outcome?;
+          let last_saved =
+            captures.last().map(|entry| (entry.start_ns, entry.end_ns));
           self.summary.capture_count = captures.len();
           if let Some(publisher) = &mut self.publisher {
             self.summary.scopes = publisher.scope_totals();
@@ -1168,7 +1192,18 @@ impl Sink for Capture {
               true,
             );
           }
-          return trace::save_summary(&self.directory, &self.summary, captures);
+          // Always publish the final snapshot before a best-effort disk
+          // summary. Preserve the first failing path even if that fails too.
+          let publication =
+            trace::save_summary(&self.directory, &self.summary, captures);
+          let failure = |cause| SessionError::Continuous {
+            cause: Box::new(cause),
+            last_saved,
+          };
+          if let Some(cause) = error {
+            return Err(failure(cause));
+          }
+          return publication.map_err(failure);
         }
         if let Some(history) = &mut self.history {
           history.poll(

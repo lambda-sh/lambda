@@ -268,52 +268,124 @@ impl SessionReader {
         lambda_profiler::FrameId(frame),
       )
       .map_err(failure)?;
-    let detail_available = detail.available();
-    let mut events = Vec::new();
-    for entry in detail.events {
-      let links = &entry["lambda"];
-      let time_ns = links["start_ns"]
-        .as_u64()
-        .or_else(|| links["end_ns"].as_u64())
-        .unwrap_or_else(|| {
-          (entry["ts"].as_f64().unwrap_or_default() * 1000.0).round() as u64
-        });
-      let duration_ns = if let Some(start) = links["start_ns"].as_u64() {
-        links["end_ns"]
-          .as_u64()
-          .and_then(|end| end.checked_sub(start))
-      } else {
-        entry["dur"]
-          .as_f64()
-          .map(|duration| (duration * 1000.0).round() as u64)
-      };
-      events.push(FrameEvent {
-        name: entry["name"].as_str().unwrap_or_default().into(),
-        thread: entry["tid"].as_u64().unwrap_or_default(),
-        component: links["component"].as_u64(),
-        time_ns,
-        duration_ns,
-        value: entry["args"]["value"].as_f64(),
+    return Ok(inspection(detail));
+  }
+
+  /// Recover verified continuous segments after an interrupted recording.
+  ///
+  /// # Arguments
+  /// - `directory` - Path to the session, even if its index is stale.
+  ///
+  /// # Returns
+  /// A read-only view of the surviving detail with explicit diagnostics.
+  ///
+  /// # Errors
+  /// Reports an unreadable directory or an unidentified recording.
+  pub fn recover(
+    directory: impl AsRef<Path>,
+  ) -> Result<RecoveredSession, ProfilerError> {
+    return lambda_profiler::SessionReader::recover(directory)
+      .map(RecoveredSession)
+      .map_err(failure);
+  }
+}
+
+/// A partial recording. Recovery never overwrites the original files.
+pub struct RecoveredSession(lambda_profiler::RecoveredSession);
+
+impl RecoveredSession {
+  /// Identify the session shared by all recovered segments.
+  ///
+  /// # Returns
+  /// The original session identifier.
+  pub fn session_id(&self) -> u64 {
+    return self.0.index().session.0;
+  }
+
+  /// Inspect the last verified segment in file order.
+  ///
+  /// # Returns
+  /// Its half-open nanosecond range or `None` when no segment survived.
+  pub fn last_saved(&self) -> Option<std::ops::Range<u64>> {
+    return self.0.last_saved();
+  }
+
+  /// List gaps and skipped files.
+  ///
+  /// # Returns
+  /// Readable diagnostics including paths and known offsets.
+  pub fn issues(&self) -> impl Iterator<Item = String> + '_ {
+    return self.0.issues().iter().map(ToString::to_string);
+  }
+
+  /// Inspect the surviving detail for an update.
+  ///
+  /// # Arguments
+  /// - `frame` - Original frame number within this recording.
+  ///
+  /// # Returns
+  /// The available observations. Consult [`Self::issues`] for gaps.
+  ///
+  /// # Errors
+  /// Reports an unreadable or changed file.
+  pub fn frame(&self, frame: u64) -> Result<FrameInspection, ProfilerError> {
+    return self
+      .0
+      .frame(lambda_profiler::FrameId(frame))
+      .map(inspection)
+      .map_err(failure);
+  }
+}
+
+/// Keep the public representation consistent across finalized and recovered files.
+fn inspection(detail: lambda_profiler::FrameDetail) -> FrameInspection {
+  let session = detail.session.0;
+  let frame = detail.frame.0;
+  let detail_available = detail.available();
+  let mut events = Vec::new();
+  for entry in detail.events {
+    let links = &entry["lambda"];
+    let time_ns = links["start_ns"]
+      .as_u64()
+      .or_else(|| links["end_ns"].as_u64())
+      .unwrap_or_else(|| {
+        (entry["ts"].as_f64().unwrap_or_default() * 1000.0).round() as u64
       });
-    }
-    let passes = detail
-      .passes
-      .iter()
-      .map(|entry| FramePass {
-        label: entry["label"].as_str().unwrap_or_default().into(),
-        submission: entry["submission"].as_u64().unwrap_or_default(),
-        pass: entry["pass"].as_u64().unwrap_or_default(),
-        status: entry["status"].as_str().unwrap_or_default().into(),
-        duration_ns: entry["duration_ns"].as_u64(),
-      })
-      .collect();
-    return Ok(FrameInspection {
-      session,
-      frame,
-      peak: detail.peak.map(peak),
-      detail_available,
-      events,
-      passes,
+    let duration_ns = if let Some(start) = links["start_ns"].as_u64() {
+      links["end_ns"]
+        .as_u64()
+        .and_then(|end| end.checked_sub(start))
+    } else {
+      entry["dur"]
+        .as_f64()
+        .map(|duration| (duration * 1000.0).round() as u64)
+    };
+    events.push(FrameEvent {
+      name: entry["name"].as_str().unwrap_or_default().into(),
+      thread: entry["tid"].as_u64().unwrap_or_default(),
+      component: links["component"].as_u64(),
+      time_ns,
+      duration_ns,
+      value: entry["args"]["value"].as_f64(),
     });
   }
+  let passes = detail
+    .passes
+    .iter()
+    .map(|entry| FramePass {
+      label: entry["label"].as_str().unwrap_or_default().into(),
+      submission: entry["submission"].as_u64().unwrap_or_default(),
+      pass: entry["pass"].as_u64().unwrap_or_default(),
+      status: entry["status"].as_str().unwrap_or_default().into(),
+      duration_ns: entry["duration_ns"].as_u64(),
+    })
+    .collect();
+  return FrameInspection {
+    session,
+    frame,
+    peak: detail.peak.map(peak),
+    detail_available,
+    events,
+    passes,
+  };
 }

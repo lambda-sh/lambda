@@ -30,7 +30,7 @@ use crate::{
 };
 
 pub(crate) const INDEX_LIMIT: usize = 65_536;
-const INDEX_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const INDEX_BYTES: u64 = 16 * 1024 * 1024;
 const TRACE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// One finalized capture relative to the session directory.
@@ -222,8 +222,16 @@ impl SessionReader {
       if index.session != summary.session
         || index.captures.len() > INDEX_LIMIT
         || index.captures.len() != summary.capture_count
-        || index.captures.iter().any(|entry| {
-          !entry.valid(summary.elapsed_ns) || !seen.insert(&entry.path)
+        || index.captures.iter().enumerate().any(|(position, entry)| {
+          let expected = if summary.continuous.is_some() {
+            entry.path == format!("segments/{}.lps", position + 1)
+              && entry.complete
+          } else {
+            !entry.path.ends_with(".lps")
+          };
+          !expected
+            || !entry.valid(summary.elapsed_ns)
+            || !seen.insert(&entry.path)
         })
       {
         return Err(ReadError::new(
@@ -278,15 +286,22 @@ impl SessionReader {
 
   /// Decode only a capture from this reader's validated index.
   fn trace(&self, entry: &CaptureEntry) -> Result<Option<Value>, ReadError> {
-    let path = self.root.join(&entry.path);
+    return Self::read_trace(&self.root, self.summary.session, entry);
+  }
+
+  /// Verify the file against the original or reconstructed inventory.
+  fn read_trace(
+    root: &Path,
+    session: SessionId,
+    entry: &CaptureEntry,
+  ) -> Result<Option<Value>, ReadError> {
+    let path = root.join(&entry.path);
     if entry.path.ends_with(".lps") {
       let Some(data) = bytes(&path, crate::segment::MAX_BYTES)? else {
         return Ok(None);
       };
       let segment = crate::Segment::decode(&path, &data)?;
-      if segment.header.session != self.summary.session
-        || segment.header.entry() != *entry
-      {
+      if segment.header.session != session || segment.header.entry() != *entry {
         return Err(ReadError::new(
           &path,
           "segment and session index disagree",
@@ -306,14 +321,12 @@ impl SessionReader {
         format!("unsupported trace version {}", metadata["version"]),
       ));
     }
-    if metadata["session"] != self.summary.session.0
+    if metadata["session"] != session.0
       || metadata["time_unit"] != "ns"
       || !trace["traceEvents"].is_array()
       || metadata.get("gpu_passes").is_some_and(|passes| {
         passes.as_array().is_none_or(|values| {
-          values
-            .iter()
-            .any(|pass| pass["session"] != self.summary.session.0)
+          values.iter().any(|pass| pass["session"] != session.0)
         })
       })
     {
@@ -390,6 +403,18 @@ impl SessionReader {
       .buckets()
       .map(|bucket| bucket.peak)
       .find(|peak| peak.frame == frame);
+    return Self::inspect(&self.root, &self.index, frame, peak);
+  }
+
+  /// Share ordering and identity rules with explicit recovery. A missing
+  /// summary never supplies a synthetic peak.
+  pub(crate) fn inspect(
+    root: &Path,
+    index: &SessionIndex,
+    frame: FrameId,
+    peak: Option<FramePeak>,
+  ) -> Result<FrameDetail, ReadError> {
+    let session = index.session;
     let mut detail = FrameDetail {
       session,
       frame,
@@ -399,13 +424,8 @@ impl SessionReader {
     };
     let mut seen = BTreeSet::new();
     let mut device = BTreeSet::new();
-    for entry in self
-      .index
-      .captures
-      .iter()
-      .filter(|entry| entry.includes(frame))
-    {
-      let Some(trace) = self.trace(entry)? else {
+    for entry in index.captures.iter().filter(|entry| entry.includes(frame)) {
+      let Some(trace) = Self::read_trace(root, session, entry)? else {
         continue;
       };
       // Count identical occurrences separately within a capture while

@@ -7,7 +7,10 @@ use std::{
     BTreeSet,
   },
   fs,
-  io::Write,
+  io::{
+    self,
+    Write,
+  },
   path::Path,
   sync::mpsc::{
     sync_channel,
@@ -32,15 +35,17 @@ use crate::{
   },
   session::INDEX_LIMIT,
   CaptureEntry,
+  Gap,
   MetricDefinition,
   MetricId,
   MetricKind,
-  Segment,
   SegmentHeader,
   SegmentRecord,
   SegmentStatistics,
   SessionId,
+  Stream,
   Summary,
+  ThreadId,
 };
 
 const WAITING: usize = 4;
@@ -53,8 +58,12 @@ struct Batch {
 }
 
 #[derive(Default)]
-struct Catalog {
-  entries: Vec<CaptureEntry>,
+pub(super) struct Catalog {
+  pub(super) entries: Vec<CaptureEntry>,
+  pub(super) error: Option<SessionError>,
+  pub(super) losses: BTreeMap<(ThreadId, u8), Gap>,
+  byte_limit: Option<u64>,
+  unsaved: u64,
   written: u64,
   bytes: u64,
 }
@@ -65,7 +74,7 @@ pub(super) struct Continuous {
   definitions: usize,
   records: Vec<SegmentRecord>,
   sender: SyncSender<Batch>,
-  writer: JoinHandle<Result<Catalog, SessionError>>,
+  writer: JoinHandle<Catalog>,
 }
 
 impl Continuous {
@@ -75,6 +84,7 @@ impl Continuous {
     names: Names,
     summary: &mut Summary,
     max_events: usize,
+    byte_limit: Option<u64>,
     heap: bool,
   ) -> Result<Self, SessionError> {
     let session = summary.session;
@@ -82,17 +92,45 @@ impl Continuous {
     let capacity = max_events.min(MAX_RECORDS);
     let (sender, receiver) = sync_channel::<Batch>(WAITING);
     let writer = spawn_worker("lambda-segments", heap, move || {
-      let mut catalog = Catalog::default();
+      let mut catalog = Catalog {
+        byte_limit,
+        ..Default::default()
+      };
       let mut definitions = BTreeMap::new();
-      for batch in receiver {
-        catalog.write(&directory, session, &names, &mut definitions, batch)?;
+      for mut batch in receiver {
+        if catalog.error.is_none() {
+          match catalog.write(
+            &directory,
+            session,
+            &names,
+            &mut definitions,
+            &mut batch,
+          ) {
+            Ok(()) => {
+              // Checkpoint at powers of two. The total number of entries
+              // rewritten over the run stays linear in the file count.
+              if catalog.entries.len().is_power_of_two() {
+                catalog.error = trace::save_index(
+                  &directory,
+                  session,
+                  catalog.entries.clone(),
+                )
+                .err();
+              }
+              continue;
+            }
+            Err(error) => catalog.error = Some(error),
+          }
+        }
+        catalog.discard(&batch.records);
       }
-      return Ok(catalog);
+      return catalog;
     })
     .map_err(SessionError::Recorder)?;
     summary.continuous = Some(SegmentStatistics {
       capacity,
       queue_capacity: WAITING,
+      byte_limit,
       ..Default::default()
     });
     return Ok(Self {
@@ -150,7 +188,7 @@ impl Continuous {
   pub(super) fn finish(
     mut self,
     summary: &mut Summary,
-  ) -> Result<Vec<CaptureEntry>, SessionError> {
+  ) -> Result<Catalog, SessionError> {
     if !self.records.is_empty() {
       let batch = self.batch(summary);
       // A disconnected receiver returns its original error through join.
@@ -160,16 +198,45 @@ impl Continuous {
     let catalog = self
       .writer
       .join()
-      .map_err(|_| SessionError::Recorder(RecorderError::ConsumerFailed))??;
+      .map_err(|_| SessionError::Recorder(RecorderError::ConsumerFailed))?;
     if let Some(statistics) = &mut summary.continuous {
       statistics.bytes = catalog.bytes;
       statistics.written = catalog.written;
+      statistics.unsaved = catalog.unsaved;
     }
-    return Ok(catalog.entries);
+    return Ok(catalog);
   }
 }
 
 impl Catalog {
+  /// Drain the bounded channel after a storage failure without attempting
+  /// another detail write. Retain one loss range per producer and stream.
+  fn discard(&mut self, records: &[SegmentRecord]) {
+    self.unsaved += records.len() as u64;
+    for record in records {
+      let (thread, time) = record.origin();
+      let stream = match record {
+        SegmentRecord::Host(_, event) => event.stream,
+        SegmentRecord::Device(pass) => {
+          if pass.missing() {
+            continue;
+          }
+          Stream::Gpu
+        }
+      };
+      let gap = self.losses.entry((thread, stream as u8)).or_insert(Gap {
+        thread,
+        stream,
+        first: time,
+        last: time,
+        count: 0,
+      });
+      gap.first = gap.first.min(time);
+      gap.last = gap.last.max(time);
+      gap.count += 1;
+    }
+  }
+
   /// Keep only the index in memory after writing each segment.
   fn write(
     &mut self,
@@ -177,12 +244,13 @@ impl Catalog {
     session: SessionId,
     names: &Names,
     definitions: &mut BTreeMap<MetricId, MetricDefinition>,
-    batch: Batch,
+    batch: &mut Batch,
   ) -> Result<(), SessionError> {
     if self.entries.len() >= INDEX_LIMIT {
-      return Err(SessionError::Invalid(
-        "continuous segment index capacity reached",
-      ));
+      return Err(SessionError::Storage {
+        path: directory.join("index.json"),
+        cause: io::Error::other("continuous segment index capacity reached"),
+      });
     }
     if self.entries.is_empty() {
       let path = directory.join("segments");
@@ -193,7 +261,7 @@ impl Catalog {
       fs::create_dir(&path)
         .map_err(|cause| SessionError::Storage { path, cause })?;
     }
-    for metric in batch.additions {
+    for metric in batch.additions.drain(..) {
       definitions.insert(metric.id, metric);
     }
     let mut required = BTreeSet::new();
@@ -235,34 +303,45 @@ impl Catalog {
     };
     let (start_ns, end_ns, first_frame, last_frame) = bounds(&batch.records)
       .ok_or(SessionError::Invalid("invalid continuous time range"))?;
-    let segment = Segment {
-      header: SegmentHeader {
-        session,
-        number: self.entries.len() as u64 + 1,
-        first_record: batch.first_record,
-        count: batch.records.len(),
-        time_unit: "ns".into(),
-        start_ns,
-        end_ns,
-        first_frame,
-        last_frame,
-        metrics: required
-          .into_iter()
-          .filter_map(|metric| definitions.get(&metric).cloned())
-          .collect(),
-        threads,
-      },
-      records: batch.records,
+    let header = SegmentHeader {
+      session,
+      number: self.entries.len() as u64 + 1,
+      first_record: batch.first_record,
+      count: batch.records.len(),
+      time_unit: "ns".into(),
+      start_ns,
+      end_ns,
+      first_frame,
+      last_frame,
+      metrics: required
+        .into_iter()
+        .filter_map(|metric| definitions.get(&metric).cloned())
+        .collect(),
+      threads,
     };
-    let entry = segment.header.entry();
+    let entry = header.entry();
     let path = directory.join(&entry.path);
-    let bytes = segment.encode().map_err(|cause| SessionError::Storage {
-      path: path.clone(),
-      cause,
-    })?;
+    let bytes =
+      header
+        .encode(&batch.records)
+        .map_err(|cause| SessionError::Storage {
+          path: path.clone(),
+          cause,
+        })?;
+    if let Some(limit) = self.byte_limit {
+      if bytes.len() as u64 > limit.saturating_sub(self.bytes) {
+        return Err(SessionError::Storage {
+          path,
+          cause: io::Error::other(format!(
+            "segment byte limit {limit} reached after {} bytes",
+            self.bytes
+          )),
+        });
+      }
+    }
     trace::publish(&path, |output| output.write_all(&bytes))?;
     self.bytes += bytes.len() as u64;
-    self.written += segment.header.count as u64;
+    self.written += header.count as u64;
     self.entries.push(entry);
     return Ok(());
   }

@@ -17,6 +17,8 @@ mod model;
 mod process;
 #[cfg(feature = "record")]
 pub mod recording;
+mod recovery;
+pub use recovery::RecoveredSession;
 mod scopes;
 mod segment;
 mod session;

@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T22:36:11Z"
-version: "0.1.47"
+last_updated: "2026-12-20T22:49:30Z"
+version: "0.1.48"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "b956f3e6f456b31369c5e22c5dbacbf0b167ba0a"
+repo_commit: "7e02e5b1370f33db18d0f3b3709f4ee36f890382"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -253,7 +253,22 @@ partial segment at stop. Four batches can wait behind the disk writer.
 When the queue fills, the consumer discards a batch and reports losses by
 thread and stream. Counters and frame trends continue to update. Inspect
 `ProfileSnapshot::dropped` during play and `continuous_output()` on the
-final snapshot for written bytes, records, segments, and queue losses.
+final snapshot for written bytes, records, segments, queue losses, and
+records left `unsaved` by a storage failure.
+
+Use `with_segment_byte_limit(bytes)` to cap the total size of continuous
+segments, including headers and checksums. The value must be positive.
+The default allows up to 65,536 segments without a separate byte cap.
+Reserve additional space for the session index and summary. If the next
+segment would exceed the budget or a write fails, the writer stops saving
+detail. The completion error names the file and last saved range. Keep a
+profiler handle to read the final snapshot even if the disk is full.
+
+After an interruption, call `SessionReader::recover(directory)`. Check
+`issues()` for gaps and `last_saved()` for the last verified range before
+inspecting frames with `frame(number)`. Recovery reads each complete
+segment independently, including files beyond an older index. It leaves
+the originals unchanged and skips partial files.
 
 Use `ProfilerBuilder::with_session_context` to supply the application build,
 workload, hardware, resolution, and presentation mode for comparisons.
@@ -939,6 +954,8 @@ and Adler-32 checksum. Open one with `Segment::open` or read the session
 through `SessionReader` without enabling any recorder features.
 
 ## Changelog
+- 0.1.48 (2026-12-20) — Describe continuous storage budgets, unsaved records,
+  and read-only segment recovery.
 - 0.1.47 (2026-12-20) — Describe continuous launch, segment rotation, bounded
   writer queues, and offline inspection.
 - 0.1.46 (2026-12-20) — Document finalized session lookup, frame trends,
