@@ -347,5 +347,6 @@ pub(super) fn source(stream: ProfileStream) -> Stream {
     ProfileStream::Runtime => Stream::Runtime,
     ProfileStream::Render => Stream::Render,
     ProfileStream::Gpu => Stream::Gpu,
+    ProfileStream::Physics => Stream::Physics,
   };
 }

@@ -330,7 +330,8 @@ impl ApplicationRuntime {
     #[cfg(any(
       feature = "profiling-runtime",
       feature = "profiling-render",
-      feature = "profiling-gpu"
+      feature = "profiling-gpu",
+      all(feature = "physics-2d", feature = "profiling-physics")
     ))]
     let profiler = self.profiler;
     #[cfg(feature = "profiling-runtime")]
@@ -545,14 +546,19 @@ impl ApplicationRuntime {
             #[cfg(any(
               feature = "profiling-runtime",
               feature = "profiling-render",
-              feature = "profiling-gpu"
+              feature = "profiling-gpu",
+              all(feature = "physics-2d", feature = "profiling-physics")
             ))]
             let frame = crate::profiling::RuntimeFrame::begin(
               profiler.as_ref(),
               event_loop_policy,
             );
             #[cfg(all(
-              any(feature = "profiling-gpu", feature = "profiling-render"),
+              any(
+                feature = "profiling-gpu",
+                feature = "profiling-render",
+                all(feature = "physics-2d", feature = "profiling-physics")
+              ),
               not(feature = "profiling-runtime")
             ))]
             let _frame = frame;

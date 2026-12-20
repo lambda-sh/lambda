@@ -13,6 +13,14 @@ use super::{
 };
 
 impl PhysicsBackend2D {
+  /// Counts live rigid bodies without walking the simulation.
+  ///
+  /// # Returns
+  /// The number of bodies, including fixed and sleeping bodies.
+  pub fn rigid_body_count_2d(&self) -> usize {
+    return self.bodies.len();
+  }
+
   /// Creates a new empty 2D physics backend.
   ///
   /// # Arguments

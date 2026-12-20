@@ -32,6 +32,8 @@ pub enum ProfileStream {
   Render,
   /// Render pass durations and device capability reports.
   Gpu,
+  /// World steps, body counts and collision events with `physics-2d`.
+  Physics,
 }
 
 /// Fixed capacities reserved when a manual recording starts.
@@ -165,7 +167,9 @@ impl ProfilerBuilder {
   /// Render detail times individual commands and resource uploads with
   /// `profiling-render-detail`. GPU detail negotiates in-pass timestamps
   /// with `profiling-gpu-detail` and reports device support separately
-  /// from measured passes. Each selection requires its standard stream.
+  /// from measured passes. Physics detail times substeps and spatial
+  /// queries with `physics-2d` and `profiling-physics-detail`. Each
+  /// selection requires its standard stream.
   ///
   /// # Arguments
   /// - `streams` - Enabled streams with compiled detail support.
@@ -263,6 +267,12 @@ impl ProfilerBuilder {
         )));
       }
       match stream {
+        ProfileStream::Physics if super::PHYSICS_DETAIL_COMPILED => {}
+        ProfileStream::Physics => {
+          return Err(ProfilerError::Invalid(
+            "enable physics-2d and profiling-physics-detail for substeps and queries".into(),
+          ));
+        }
         ProfileStream::Gpu if cfg!(feature = "profiling-gpu-detail") => {}
         ProfileStream::Gpu => {
           return Err(ProfilerError::Invalid(
@@ -298,6 +308,12 @@ impl ProfilerBuilder {
       }
       for stream in selected {
         let missing = match stream {
+          ProfileStream::Physics if !cfg!(feature = "physics-2d") => {
+            "physics-2d"
+          }
+          ProfileStream::Physics if !cfg!(feature = "profiling-physics") => {
+            "profiling-physics"
+          }
           ProfileStream::Runtime if !cfg!(feature = "profiling-runtime") => {
             "profiling-runtime"
           }

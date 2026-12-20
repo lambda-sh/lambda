@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-20T04:44:45Z"
-version: "0.1.36"
+last_updated: "2026-12-20T20:09:06Z"
+version: "0.1.37"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "f1cbf7189a4348ca25c8c6886585ad00bea1a41f"
+repo_commit: "8df2e133571281c8e479310a9323a99699ae104f"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -157,10 +157,11 @@ Usage examples
 
 Enable `profiling-core` to start a manual recording and use timed scopes,
 counters, and markers. The `profiling` bundle includes `profiling-core`,
-`profiling-runtime`, `profiling-render`, and `profiling-gpu`. The
+`profiling-runtime`, `profiling-render`, `profiling-gpu`, and
+`profiling-physics`. The
 `profiling-all` bundle includes `profiling`, `profiling-runtime-detail`,
 `profiling-render-detail`, `profiling-gpu-detail`, `profiling-render-errors`,
-and `profiling-allocator`.
+`profiling-physics-detail`, and `profiling-allocator`.
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -196,8 +197,9 @@ if profiler.mode() == CaptureMode::Manual {
 
 `with_streams` selects a nonempty set of compiled sources. The default
 includes application probes, runtime timings with `profiling-runtime`,
-CPU rendering with `profiling-render`, and pass results with
-`profiling-gpu`. Omitted application probes skip
+CPU rendering with `profiling-render`, pass results with `profiling-gpu`,
+and physics measurements with `profiling-physics` and `physics-2d`.
+Omitted application probes skip
 argument evaluation. Omitting the GPU stream skips its query request
 and readback queue. Use `with_limits(RecordingLimits { ... })` to change
 the defaults of 16 threads, 1,024 queued events per thread, and 65,536
@@ -450,6 +452,39 @@ visible. The runtime can finish all updates without submitting any GPU
 work. For a supported recording of `N` updates, verify `N` measured
 durations for each pass and zero gaps before comparing frame intervals.
 
+Enable `profiling-physics` alongside `physics-2d` to time each public
+`PhysicsWorld2D::step`. Neither profiling feature enables the simulation.
+Each step adds one to `physics.steps` and counts new contact starts and
+ends in `physics.collisions` before the application reads them.
+`physics.bodies` reports the latest live count for the world that stepped,
+including fixed and sleeping bodies. It stays at two if the same two
+bodies advance four times in one update.
+
+Enable `profiling-physics-detail` and select
+`.with_detail(&[ProfileStream::Physics])` to time each backend substep,
+point query, bounding box query, and raycast. The collision demo selects
+detail when compiled and launched in automatic mode.
+
+```sh
+LAMBDA_PROFILE=automatic cargo run -p lambda-demos-physics --bin \
+  physics_collision_events_2d --features \
+  lambda-rs/profiling-physics-detail,lambda-rs/profiling-runtime
+```
+
+Find `physics.demo_hitch` in update 60 of the 90-update capture. The demo
+pauses for 80 ms before four world steps. Each step contains four
+`physics.substep` spans. The delay falls outside those spans. Update 75
+launches the ball so the trace includes contact and separation. Without
+automatic capture the demo keeps its interactive controls.
+
+For a repeatable headless comparison, run the `profiler_overhead` benchmark
+with `--scene physics --frames 10000`. Build with `physics-2d` for
+`--mode off`, add `profiling-physics` for `--mode inactive` and
+`--mode recording`, then add `profiling-physics-detail` for `--mode detail`.
+After 256 warmup steps, each interval covers one step with four substeps,
+a raycast, and event delivery. Check the final state checksum, collision
+count, and recording gaps before comparing the intervals.
+
 Enable `profiling-allocator` to wrap the application's global allocator.
 If the application already installs one, wrap that allocator in its existing
 declaration. For example, an application using Rust's system allocator
@@ -660,6 +695,8 @@ defines `segments` for continuous output. It joins `record-all` when
 the binary writer is available.
 
 ## Changelog
+- 0.1.37 (2026-12-20) — Document physics step and query probes, the automatic
+  collision capture, and the fixed physics benchmark.
 - 0.1.36 (2026-12-20) — Explain optional GPU draw negotiation and the
   independent fallback to whole-pass timings.
 - 0.1.35 (2026-12-20) — Document render detail selection, command order,

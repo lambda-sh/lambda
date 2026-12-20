@@ -92,3 +92,30 @@ fn invalid_runs_are_rejected_before_timing() {
     assert!(workload::measure(&input, || unreachable!()).is_err());
   }
 }
+
+/// Changing the independent timer cannot alter the fixed physics workload.
+#[cfg(all(
+  feature = "physics-2d",
+  any(not(feature = "profiling-core"), feature = "profiling-physics")
+))]
+#[test]
+fn physics_uses_fixed_steps() {
+  let mut input = arguments("8");
+  input[2] = "physics".to_owned();
+  let run = |interval| {
+    let mut elapsed = Duration::ZERO;
+    return workload::measure(&input, || {
+      elapsed += Duration::from_nanos(interval);
+      return elapsed;
+    })
+    .unwrap();
+  };
+  let first = run(10);
+  let second = run(20);
+  assert_eq!(first["bodies"], 65);
+  assert_eq!(first["substeps"], 4);
+  assert_eq!(first["intervals_ns"], json!(vec![10; 8]));
+  assert_eq!(first["checksum"], second["checksum"]);
+  assert_eq!(first["collisions"], second["collisions"]);
+  assert_ne!(first["intervals_ns"], second["intervals_ns"]);
+}

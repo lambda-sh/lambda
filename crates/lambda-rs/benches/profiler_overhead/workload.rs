@@ -1,5 +1,8 @@
 //! Deterministic simulation and frame measurement shared with integration tests.
 
+#[cfg(feature = "physics-2d")]
+#[path = "physics.rs"]
+mod physics;
 #[path = "render.rs"]
 mod render;
 
@@ -88,13 +91,22 @@ fn configuration(
   let mode = parsed.get_string("--mode").unwrap_or_default();
   let rendering = match scene.as_str() {
     "simulation" => false,
+    "physics" if cfg!(feature = "physics-2d") => false,
+    "physics" => return Err("enable physics-2d for --scene physics".into()),
     "instanced" | "offscreen" => true,
     _ => {
-      return Err("expected --scene simulation, instanced or offscreen".into())
+      return Err(
+        "expected --scene simulation, physics, instanced or offscreen".into(),
+      )
     }
   };
   match (mode.as_str(), cfg!(feature = "profiling-core")) {
     ("off", false) => {}
+    (_, true) if scene == "physics" && !cfg!(feature = "profiling-physics") =>
+      return Err("enable profiling-physics for the physics benchmark".into()),
+    ("detail", true) if scene == "physics" && cfg!(feature = "profiling-physics-detail") => {}
+    ("detail", true) if scene == "physics" =>
+      return Err("enable profiling-physics-detail for --mode detail".into()),
     ("recording" | "inactive", true) if !rendering => {}
     ("inactive" | "rolling" | "automatic" | "errors" | "detail", true)
       if rendering && cfg!(feature = "profiling-render") => {}
@@ -129,6 +141,11 @@ pub(super) fn measure(
   mut now: impl FnMut() -> Duration,
 ) -> Result<Value, String> {
   let (frames, mode, scene) = configuration(arguments)?;
+  #[cfg(feature = "physics-2d")]
+  if scene == "physics" {
+    return physics::measure(&mode, frames, now)
+      .map_err(|error| error.to_string());
+  }
   if scene != "simulation" {
     return render::measure(&scene, &mode, frames)
       .map_err(|error| error.to_string());
@@ -188,6 +205,32 @@ pub(super) fn measure(
   } else {
     None
   };
+  let checksum = bodies.iter().fold(0_u64, |value, body| {
+    return value
+      .rotate_left(7)
+      .wrapping_add(body.height as u64)
+      .wrapping_add_signed(i64::from(body.velocity));
+  });
+
+  return Ok(report(
+    intervals,
+    json!({
+      "scene": "simulation",
+      "mode": mode,
+      "capture": capture,
+      "seed": SEED,
+      "bodies": BODY_COUNT,
+      "checksum": format!("{checksum:016x}"),
+      "warmup_frames": WARMUP_FRAMES,
+      "frames": frames,
+      "body_bytes": size_of_val(bodies.as_slice()),
+    }),
+  ));
+}
+
+/// Apply the same nearest-rank and frame numbering rules to both simulations.
+fn report(intervals: Vec<u64>, mut result: Value) -> Value {
+  let frames = intervals.len();
   let mut ordered = intervals.clone();
   ordered.sort_unstable();
   let percentile = |rank: usize| ordered[(rank * frames).div_ceil(100) - 1];
@@ -196,28 +239,11 @@ pub(super) fn measure(
     .iter()
     .position(|&interval| interval == slowest)
     .map(|index| index + 1);
-  let checksum = bodies.iter().fold(0_u64, |value, body| {
-    return value
-      .rotate_left(7)
-      .wrapping_add(body.height as u64)
-      .wrapping_add_signed(i64::from(body.velocity));
-  });
-
-  return Ok(json!({
-    "scene": "simulation",
-    "mode": mode,
-    "capture": capture,
-    "seed": SEED,
-    "bodies": BODY_COUNT,
-    "checksum": format!("{checksum:016x}"),
-    "warmup_frames": WARMUP_FRAMES,
-    "frames": frames,
-    "body_bytes": size_of_val(bodies.as_slice()),
-    "sample_bytes": size_of_val(intervals.as_slice()),
-    "median_ns": percentile(50),
-    "p99_ns": percentile(99),
-    "worst_ns": slowest,
-    "slowest_frame": slowest_frame,
-    "intervals_ns": intervals,
-  }));
+  result["sample_bytes"] = json!(size_of_val(intervals.as_slice()));
+  result["median_ns"] = json!(percentile(50));
+  result["p99_ns"] = json!(percentile(99));
+  result["worst_ns"] = json!(slowest);
+  result["slowest_frame"] = json!(slowest_frame);
+  result["intervals_ns"] = json!(intervals);
+  return result;
 }

@@ -5,6 +5,10 @@
 //! or `--mode recording`. Standard output is one JSON
 //! document per run. Frame numbers start at one after warmup.
 //!
+//! Use `--scene physics` with `physics-2d` to measure a fixed 2D world.
+//! Compare `off` against `inactive` and `recording` with `profiling-physics`,
+//! then `detail` with `profiling-physics-detail`.
+//!
 //! For surface workloads use `--scene instanced` or `--scene offscreen`.
 //! Compare `off` against `inactive`, `rolling` and `automatic` with
 //! `profiling-render,profiling-runtime`. The `errors` mode additionally

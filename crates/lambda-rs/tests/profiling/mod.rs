@@ -2,6 +2,8 @@
 
 #[cfg(feature = "profiling-core")]
 mod launch;
+#[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+mod physics;
 
 use lambda::profiling::{
   ProfilerBuilder,

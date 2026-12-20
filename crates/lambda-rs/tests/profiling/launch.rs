@@ -242,6 +242,19 @@ fn detail_selection_checks_the_enabled_streams() {
     requested().build().is_ok(),
     cfg!(feature = "profiling-runtime-detail")
   );
+  let physics =
+    || ProfilerBuilder::new().with_detail(&[ProfileStream::Physics]);
+  assert_eq!(
+    physics().build().is_ok(),
+    cfg!(all(
+      feature = "physics-2d",
+      feature = "profiling-physics-detail"
+    ))
+  );
+  assert!(physics()
+    .with_streams(&[ProfileStream::Application])
+    .build()
+    .is_err());
   let draws = || ProfilerBuilder::new().with_detail(&[ProfileStream::Gpu]);
   assert_eq!(
     draws().build().is_ok(),
@@ -352,6 +365,10 @@ fn streams_require_individual_features() {
   ));
   for (stream, compiled) in [
     (ProfileStream::Application, true),
+    (
+      ProfileStream::Physics,
+      cfg!(all(feature = "physics-2d", feature = "profiling-physics")),
+    ),
     (ProfileStream::Runtime, cfg!(feature = "profiling-runtime")),
     (ProfileStream::Gpu, cfg!(feature = "profiling-gpu")),
     (ProfileStream::Render, cfg!(feature = "profiling-render")),

@@ -3,6 +3,8 @@
 
 #[cfg(feature = "profiling-gpu")]
 pub(crate) mod gpu;
+#[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+pub(crate) mod physics;
 #[cfg(feature = "profiling-render")]
 pub(crate) mod render;
 
@@ -20,7 +22,8 @@ use std::{
 #[cfg(any(
   feature = "profiling-runtime",
   feature = "profiling-render",
-  feature = "profiling-gpu"
+  feature = "profiling-gpu",
+  all(feature = "physics-2d", feature = "profiling-physics")
 ))]
 use lambda_platform::winit::EventLoopPolicy;
 use lambda_profiler::{
@@ -73,6 +76,8 @@ pub(super) fn build(
       .map_err(translate)?;
   }
   let application = builder.selected(ProfileStream::Application);
+  #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+  let physics = builder.selected(ProfileStream::Physics);
   #[cfg(feature = "profiling-render")]
   let render = builder.selected(ProfileStream::Render);
   #[cfg(feature = "profiling-runtime")]
@@ -140,7 +145,15 @@ pub(super) fn build(
   if render {
     render::register(&mut config, &names)?;
   }
+  #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+  if physics {
+    physics::register(&mut config, &names)?;
+  }
   return Ok(Profiler {
+    #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+    physics,
+    #[cfg(all(feature = "physics-2d", feature = "profiling-physics-detail"))]
+    physics_detail: builder.detail.contains(&ProfileStream::Physics),
     #[cfg(feature = "profiling-render")]
     render,
     #[cfg(feature = "profiling-render-detail")]
@@ -211,7 +224,8 @@ struct State {
   #[cfg(any(
     feature = "profiling-runtime",
     feature = "profiling-render",
-    feature = "profiling-gpu"
+    feature = "profiling-gpu",
+    all(feature = "physics-2d", feature = "profiling-physics")
   ))]
   next_frame: u64,
   #[cfg(feature = "profiling-gpu")]
@@ -252,7 +266,8 @@ pub(super) fn attach(
     #[cfg(any(
       feature = "profiling-runtime",
       feature = "profiling-render",
-      feature = "profiling-gpu"
+      feature = "profiling-gpu",
+      all(feature = "physics-2d", feature = "profiling-physics")
     ))]
     next_frame: 1,
     #[cfg(feature = "profiling-gpu")]
@@ -476,7 +491,8 @@ pub(super) fn exit(token: Token) {
 #[cfg(any(
   feature = "profiling-runtime",
   feature = "profiling-render",
-  feature = "profiling-gpu"
+  feature = "profiling-gpu",
+  all(feature = "physics-2d", feature = "profiling-physics")
 ))]
 pub(crate) struct RuntimeFrame {
   session: Option<SessionId>,
@@ -485,7 +501,8 @@ pub(crate) struct RuntimeFrame {
 #[cfg(any(
   feature = "profiling-runtime",
   feature = "profiling-render",
-  feature = "profiling-gpu"
+  feature = "profiling-gpu",
+  all(feature = "physics-2d", feature = "profiling-physics")
 ))]
 impl RuntimeFrame {
   /// Set the frame identity before entering any component. A separately
@@ -564,7 +581,8 @@ impl RuntimeFrame {
 #[cfg(any(
   feature = "profiling-runtime",
   feature = "profiling-render",
-  feature = "profiling-gpu"
+  feature = "profiling-gpu",
+  all(feature = "physics-2d", feature = "profiling-physics")
 ))]
 impl Drop for RuntimeFrame {
   fn drop(&mut self) {

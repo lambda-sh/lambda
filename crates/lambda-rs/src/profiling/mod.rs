@@ -38,12 +38,15 @@ mod probes;
 mod snapshot;
 #[cfg(feature = "profiling-gpu")]
 pub(crate) use active::gpu;
+#[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+pub(crate) use active::physics;
 #[cfg(feature = "profiling-render")]
 pub(crate) use active::render;
 #[cfg(any(
   feature = "profiling-runtime",
   feature = "profiling-render",
-  feature = "profiling-gpu"
+  feature = "profiling-gpu",
+  all(feature = "physics-2d", feature = "profiling-physics")
 ))]
 pub(crate) use active::RuntimeFrame;
 #[cfg(feature = "profiling-core")]
@@ -57,6 +60,12 @@ pub use snapshot::{
   StreamInterval,
   StreamStatus,
 };
+
+/// True when this build can time individual 2D substeps and spatial queries.
+pub const PHYSICS_DETAIL_COMPILED: bool = cfg!(all(
+  feature = "physics-2d",
+  feature = "profiling-physics-detail"
+));
 
 /// True when Lambda can request pass timing at device creation.
 /// Actual availability depends on the selected device.
@@ -250,6 +259,10 @@ pub struct Profiler {
   application: bool,
   #[cfg(feature = "profiling-render")]
   render: bool,
+  #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+  physics: bool,
+  #[cfg(all(feature = "physics-2d", feature = "profiling-physics-detail"))]
+  physics_detail: bool,
   #[cfg(feature = "profiling-render-detail")]
   render_detail: bool,
   #[cfg(feature = "profiling-render-errors")]
@@ -329,6 +342,8 @@ impl Profiler {
       let source = None;
       let streams: Vec<_> = [
         (ProfileStream::Application, self.application),
+        #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+        (ProfileStream::Physics, self.physics),
         #[cfg(feature = "profiling-render")]
         (ProfileStream::Render, self.render),
         #[cfg(feature = "profiling-runtime")]
