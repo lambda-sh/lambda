@@ -956,6 +956,7 @@ name = "lambda-demos-minimal"
 version = "0.1.0"
 dependencies = [
  "lambda-rs",
+ "serde_json",
 ]
 
 [[package]]

@@ -117,13 +117,34 @@ fn downstream_probes_follow_the_engine_build() {
       observe(&evaluations);
       assert_eq!(evaluations.get(), 4);
       let directory = completion.wait().unwrap();
-      let trace =
-        std::fs::read_to_string(directory.join("trace.json")).unwrap();
-      assert!(!trace.contains("unregistered"));
+
+      let trace: serde_json::Value = serde_json::from_reader(
+        std::fs::File::open(directory.join("trace.json")).unwrap(),
+      )
+      .unwrap();
+      let events = trace["traceEvents"].as_array().unwrap();
+
+      assert!(!events.iter().any(|event| event["name"] == "unregistered"));
       for label in ["downstream.update", "downstream.count", "downstream.done"]
       {
-        assert!(trace.contains(label));
+        assert_eq!(
+          events.iter().filter(|event| event["name"] == label).count(),
+          1,
+          "expected one registered event named {label}"
+        );
       }
+
+      // The worker attempted one literal scope and three computed probes.
+      // Rejected probes contribute to loss metadata without emitting events.
+      let gaps = trace["lambda"]["gaps"].as_array().unwrap();
+      let rejected: u64 = gaps
+        .iter()
+        .filter(|gap| gap["stream"] == "application")
+        .filter(|gap| gap["reason"] == "unregistered_thread")
+        .map(|gap| gap["count"].as_u64().unwrap())
+        .sum();
+      assert_eq!(rejected, 4);
+
       std::fs::remove_dir_all(root).unwrap();
     }
     Err(error) => panic!("unexpected profiler error: {error}"),
