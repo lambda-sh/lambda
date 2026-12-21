@@ -285,6 +285,16 @@ mod segments {
   /// In the direct control the producer supplies the seven-second window
   /// itself, including its known initial counter. The segmented recording
   /// must reproduce it from earlier values and scopes that outlive the range.
+  ///
+  /// # Arguments
+  /// - `root` - Parent directory for the reference or segmented session.
+  /// - `continuous` - Whether to record continuous segments for range export.
+  ///
+  /// # Returns
+  /// Finalized session directory for comparison.
+  ///
+  /// # Panics
+  /// If the fixture cannot start, record all observations or finalize.
   fn record(root: &Path, continuous: bool) -> PathBuf {
     let ready = Arc::new(OnceLock::new());
     let session = ManualSession::start_with_source(

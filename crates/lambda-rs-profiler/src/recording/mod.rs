@@ -162,6 +162,18 @@ pub fn is_recorder_thread() -> bool {
 /// exclusion flag before the application opens its measurement window.
 /// A disconnected worker fails preparation instead of stranding the caller.
 /// Neither the allocator nor an active producer takes part in this handshake.
+///
+/// # Arguments
+/// - `name` - Name assigned to the background thread.
+/// - `prepare_heap` - Whether to wait for heap accounting isolation before
+///   returning.
+/// - `run` - Worker body executed after initialization.
+///
+/// # Returns
+/// Handle for joining the worker and retrieving its result.
+///
+/// # Errors
+/// Reports thread creation failure or termination before the startup signal.
 fn spawn_worker<Value: Send + 'static>(
   name: &str,
   prepare_heap: bool,
@@ -344,6 +356,15 @@ impl Producer {
   }
 
   /// Share the close handshake across accepted events and explicit losses.
+  ///
+  /// # Arguments
+  /// - `observation` - Event to publish, or `None` to report a rejected
+  ///   observation.
+  /// - `stream` - Stream charged for a rejected write.
+  /// - `time` - Session time used for gap accounting.
+  ///
+  /// # Returns
+  /// True for an accepted event, false for a rejection or a closing session.
   #[inline]
   fn submit(
     &mut self,
@@ -437,6 +458,18 @@ impl Recorder {
   }
 
   /// Use a sink with optional finalization on the consumer thread.
+  ///
+  /// # Arguments
+  /// - `threads` - Maximum number of simultaneous producers.
+  /// - `capacity` - Ring entries reserved per producer.
+  /// - `sink` - Consumer of observations and finalization requests.
+  /// - `prepare_heap` - Whether to prepare the worker for heap tracking.
+  ///
+  /// # Returns
+  /// A recorder with allocated producer slots and a running consumer.
+  ///
+  /// # Errors
+  /// Reports invalid capacities, reservation failure or worker startup failure.
   fn with_sink(
     threads: usize,
     capacity: usize,
@@ -491,6 +524,16 @@ impl Recorder {
   }
 
   /// Claim one preallocated slot for the registering thread.
+  ///
+  /// # Arguments
+  /// - `shared` - Recorder state that owns the producer registry.
+  ///
+  /// # Returns
+  /// A thread-bound endpoint with a unique recording identity.
+  ///
+  /// # Errors
+  /// Reports internal thread registration, a stopped consumer, exhausted
+  /// identities or a full registry.
   fn register_shared(shared: &Arc<Shared>) -> Result<Producer, RecorderError> {
     if is_recorder_thread() {
       return Err(RecorderError::InternalThread);
@@ -563,6 +606,12 @@ impl Drop for Recorder {
 
 /// Limit each pass to one ring per producer so a busy thread cannot starve
 /// its peers. Polling avoids waking a sleeping thread from an audio callback.
+///
+/// # Arguments
+/// - `shared` - Producer slots and shutdown state shared with the consumer.
+/// - `cursors` - One mutable read position per producer ring.
+/// - `sink` - Handler receiving observations, polling callbacks and the final
+///   drain.
 fn consume(shared: &Shared, cursors: &mut [usize], mut sink: impl Sink) {
   loop {
     let stopping = shared.stopping.load(Ordering::SeqCst);

@@ -96,6 +96,20 @@ pub(super) struct Continuous {
 
 impl Continuous {
   /// Prepare one isolated writer before any measured allocation.
+  ///
+  /// # Arguments
+  /// - `root` - Session directory for the segment files.
+  /// - `names` - Shared registry of producer labels.
+  /// - `summary` - Session summary receiving the initial writer statistics.
+  /// - `max_events` - Upper bound on records buffered in one batch.
+  /// - `byte_limit` - Optional cumulative limit on published segment bytes.
+  /// - `heap` - Whether to exclude the writer from heap accounting.
+  ///
+  /// # Returns
+  /// A bounded batch producer connected to the background writer.
+  ///
+  /// # Errors
+  /// Reports failure to start the isolated writer.
   pub(super) fn prepare(
     root: &Path,
     names: Names,
@@ -171,6 +185,13 @@ impl Continuous {
 
   /// Move records once. Only advance the dictionary watermark after a
   /// successful handoff, even if new labels first appeared in a lost batch.
+  ///
+  /// # Arguments
+  /// - `summary` - Source of definitions added since the last successful
+  ///   handoff.
+  ///
+  /// # Returns
+  /// The buffered records and any new definitions needed to decode them.
   fn batch(&mut self, summary: &Summary) -> Batch {
     let first_record = self.first_record;
     self.first_record += self.records.len() as u64;
@@ -182,6 +203,13 @@ impl Continuous {
   }
 
   /// Return rejected records to the consumer for normal gap accounting.
+  ///
+  /// # Arguments
+  /// - `record` - Next event or device measurement in session order.
+  /// - `summary` - Recording statistics and metric dictionary for the batch.
+  ///
+  /// # Returns
+  /// Rejected records when handoff fails, or `None` when buffered or accepted.
   pub(super) fn push(
     &mut self,
     record: SegmentRecord,
@@ -217,6 +245,15 @@ impl Continuous {
   }
 
   /// Only the finalizing consumer waits for a partial tail and disk flush.
+  ///
+  /// # Arguments
+  /// - `summary` - Destination for final byte, record and unsaved counts.
+  ///
+  /// # Returns
+  /// Catalog of published segments, including any storage failure.
+  ///
+  /// # Errors
+  /// Reports a failed writer thread if its catalog cannot be recovered.
   pub(super) fn finish(
     mut self,
     summary: &mut Summary,
@@ -243,6 +280,10 @@ impl Continuous {
 impl Catalog {
   /// Drain the bounded channel after a storage failure without attempting
   /// another detail write. Retain one loss range per producer and stream.
+  ///
+  /// # Arguments
+  /// - `records` - Unwritten records whose thread and stream losses need
+  ///   accounting.
   fn discard(&mut self, records: &[SegmentRecord]) {
     self.unsaved += records.len() as u64;
     for record in records {
@@ -271,6 +312,19 @@ impl Catalog {
   }
 
   /// Keep only the index in memory after writing each segment.
+  ///
+  /// # Arguments
+  /// - `directory` - Directory for independently readable segments.
+  /// - `session` - Recording identity written into the segment header.
+  /// - `names` - Shared registry used to resolve producer names.
+  /// - `definitions` - Writer dictionary extended by this batch.
+  /// - `batch` - Records and definitions to encode and publish.
+  ///
+  /// # Returns
+  /// Success once the segment is published and indexed.
+  ///
+  /// # Errors
+  /// Reports invalid records, registry failures, storage limits or file errors.
   fn write(
     &mut self,
     directory: &Path,

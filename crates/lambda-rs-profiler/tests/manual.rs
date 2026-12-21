@@ -40,6 +40,15 @@ use serde_json::{
 };
 
 /// Reuse the reader fixture's definitions and register application probes.
+///
+/// # Arguments
+/// - `directory` - Temporary recording parent for the manual session.
+///
+/// # Returns
+/// A two-thread configuration with the fixture metrics and a four-event limit.
+///
+/// # Panics
+/// If the embedded summary cannot be decoded.
 fn configuration(directory: PathBuf) -> ManualConfig {
   let mut metrics =
     Summary::read(include_bytes!("fixtures/summary.json").as_slice())
@@ -73,6 +82,9 @@ fn configuration(directory: PathBuf) -> ManualConfig {
 
 /// Emit a child before its enclosing update, as real scope guards do.
 /// The fifth event exceeds the retention budget independently of timing.
+///
+/// # Returns
+/// Five observations in delivery order, including the event beyond capacity.
 fn observations() -> [Event; 5] {
   let marker = Event {
     metric: MetricId(5),
@@ -124,6 +136,13 @@ fn observations() -> [Event; 5] {
 }
 
 /// Inspect only reopened files so assertions cannot use live recorder state.
+///
+/// # Arguments
+/// - `directory` - Finalized session directory containing the summary and
+///   trace.
+///
+/// # Panics
+/// If either file cannot be read or the saved events or aggregates disagree.
 fn verify_capture(directory: &std::path::Path) {
   let summary =
     Summary::read(File::open(directory.join("summary.json")).unwrap()).unwrap();

@@ -50,6 +50,10 @@ pub struct HeapTotals {
 
 impl HeapTotals {
   /// Reject summaries that miscount replacements or invent a live balance.
+  ///
+  /// # Returns
+  /// True when allocation counts, byte changes and any startup balances
+  /// reconcile.
   pub(crate) fn valid(&self) -> bool {
     let net = i128::from(self.allocated_bytes) - i128::from(self.freed_bytes);
     return net == i128::from(self.net_bytes)

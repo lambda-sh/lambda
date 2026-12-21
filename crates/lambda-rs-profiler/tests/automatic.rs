@@ -48,6 +48,16 @@ const SECOND: u64 = 1_000_000_000;
 static NOW: AtomicU64 = AtomicU64::new(0);
 
 /// Control time without sleeping to create a synthetic hitch.
+///
+/// # Arguments
+/// - `root` - Parent directory for this isolated recording.
+/// - `max_events` - Event limit used to exercise capture splitting.
+///
+/// # Returns
+/// The active session, registered test producer and expected output path.
+///
+/// # Panics
+/// If session setup or producer registration fails.
 fn start(root: &Path, max_events: usize) -> (ManualSession, Producer, PathBuf) {
   NOW.store(0, Ordering::Release);
   let session = ManualSession::start_publishing(
@@ -73,6 +83,16 @@ fn start(root: &Path, max_events: usize) -> (ManualSession, Producer, PathBuf) {
 }
 
 /// Emit a frame interval closing at the supplied session offset.
+///
+/// # Arguments
+/// - `frame` - Identifier of the slow frame.
+/// - `second` - Elapsed whole seconds at the trigger.
+///
+/// # Returns
+/// An 80 ms hitch with a 50 ms threshold and a two-second tail.
+///
+/// # Panics
+/// In checked builds if the supplied seconds overflow the nanosecond clock.
 fn hitch(frame: u64, second: u64) -> Hitch {
   return Hitch {
     frame: FrameId(frame),
@@ -162,6 +182,12 @@ fn labels(trace: &Value) -> Vec<&str> {
 }
 
 /// Stop before the second tail finishes, retaining every reason in one part.
+///
+/// # Arguments
+/// - `root` - Temporary output root for overlapping triggers.
+///
+/// # Panics
+/// If recording fails or the shortened tail loses a reason or event.
 fn merged_tail(root: &Path) {
   let (session, mut producer, directory) = start(root, 32);
   marker(&mut producer, 41, "expired");
@@ -198,6 +224,12 @@ fn merged_tail(root: &Path) {
 
 /// A later overlapping request cannot rewrite a published trace. Exact
 /// adjacency at the following boundary starts a different capture.
+///
+/// # Arguments
+/// - `root` - Temporary output root for linked captures.
+///
+/// # Panics
+/// If publication fails, changes an earlier part or links disjoint windows.
 fn published_overlap(root: &Path) {
   let (session, mut producer, directory) = start(root, 32);
   marker(&mut producer, 42, "first");
@@ -254,6 +286,12 @@ fn published_overlap(root: &Path) {
 
 /// A sustained burst can fill either the reason list or the event budget.
 /// Equal timestamps must not cause dropped or duplicated events at a split.
+///
+/// # Arguments
+/// - `root` - Temporary output root for the sustained trigger sequence.
+///
+/// # Panics
+/// If capture fails or a split drops or duplicates triggers or markers.
 fn bounded_parts(root: &Path) {
   let (session, mut producer, directory) = start(root, 2);
   marker(&mut producer, 1, "before");
@@ -306,6 +344,13 @@ fn bounded_parts(root: &Path) {
 
 /// Five identical observations split across three parts must retain their
 /// multiplicity in both readers. Repeat with counters on the same clock.
+///
+/// # Arguments
+/// - `root` - Output root for the equal-timestamp scenario.
+/// - `payload` - Repeated observation used to test multiplicity.
+///
+/// # Panics
+/// If capture or export fails or either reader changes the observation count.
 fn same_tick_parts(root: &Path, payload: Payload) {
   let (session, mut producer, directory) = start(root, 2);
   let identity = session.id();
@@ -343,6 +388,12 @@ fn same_tick_parts(root: &Path, payload: Payload) {
 }
 
 /// An unwritable detail destination still permits summary publication.
+///
+/// # Arguments
+/// - `root` - Root where the fixture obstructs part publication.
+///
+/// # Panics
+/// If setup fails or the session loses its summary after the write failure.
 fn failed_part(root: &Path) {
   let (session, mut producer, directory) = start(root, 2);
   fs::create_dir_all(&directory).unwrap();

@@ -19,6 +19,13 @@ use serde_json::Value;
 
 /// Check the first successful frame and the optional failed update using
 /// only persisted data. The trace uses microseconds, the summary nanoseconds.
+///
+/// # Returns
+/// Success when the saved events match the requested update scenario.
+///
+/// # Errors
+/// Reports invalid arguments, unreadable files, missing events or incorrect
+/// frame and scope relationships.
 fn main() -> Result<(), Box<dyn Error>> {
   let mut arguments = env::args_os().skip(1);
   let directory =

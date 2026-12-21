@@ -54,6 +54,12 @@ impl ProcessMemory {
   }
 
   /// Reject inconsistent source identities and observations from the future.
+  ///
+  /// # Arguments
+  /// - `elapsed_ns` - Session duration in nanoseconds.
+  ///
+  /// # Returns
+  /// True when the source and sample time are consistent with this session.
   pub(crate) fn valid(&self, elapsed_ns: u64) -> bool {
     if self.interval_ns == 0 {
       return false;

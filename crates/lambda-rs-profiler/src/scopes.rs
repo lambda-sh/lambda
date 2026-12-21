@@ -55,6 +55,16 @@ pub struct ScopeTotals {
 
 /// Subtract the union of direct child intervals exactly once. Out-of-order
 /// arrival is expected, and a missing child makes self time unknowable.
+///
+/// # Arguments
+/// - `span` - Parent interval and declared child count.
+/// - `children` - Observed direct children, sorted in place by start time.
+///
+/// # Returns
+/// Self time in nanoseconds, or `None` when a declared child is missing.
+///
+/// # Errors
+/// Reports excess children or a child extending outside the parent.
 pub(crate) fn exclusive_time(
   span: &ScopeSpan,
   children: &mut [impl Borrow<ScopeSpan>],

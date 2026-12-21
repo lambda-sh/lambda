@@ -33,6 +33,14 @@ const SECOND: u64 = 1_000_000_000;
 static NOW: AtomicU64 = AtomicU64::new(0);
 
 /// Keep observation order independent of worker scheduling.
+///
+/// # Arguments
+/// - `producer` - Registered producer for the rolling session.
+/// - `second` - Elapsed whole seconds assigned to the marker.
+/// - `label` - Static metric name used to identify the observation.
+///
+/// # Panics
+/// If the producer rejects the marker or checked time conversion overflows.
 fn marker(producer: &mut Producer, second: u64, label: &'static str) {
   NOW.store(second * SECOND, Ordering::Release);
   assert!(producer.record_named(Event {
@@ -45,6 +53,15 @@ fn marker(producer: &mut Producer, second: u64, label: &'static str) {
 }
 
 /// Read only the observations, skipping thread metadata.
+///
+/// # Arguments
+/// - `trace` - Decoded capture containing instant events and metadata.
+///
+/// # Returns
+/// Marker names borrowed from the trace in event order.
+///
+/// # Panics
+/// If the event array or a marker name is malformed.
 fn labels(trace: &Value) -> Vec<&str> {
   return trace["traceEvents"]
     .as_array()

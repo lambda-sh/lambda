@@ -39,6 +39,13 @@ pub(super) struct Ring(Box<[Entry]>);
 
 impl Ring {
   /// Include the ready flag and alignment in the combined producer budget.
+  ///
+  /// # Arguments
+  /// - `threads` - Number of producer rings.
+  /// - `capacity` - Entries per ring.
+  ///
+  /// # Returns
+  /// True if the complete ring layout fits in addressable memory.
   pub(super) fn fits(threads: usize, capacity: usize) -> bool {
     return threads.checked_mul(capacity).is_some_and(|entries| {
       std::alloc::Layout::array::<Entry>(entries).is_ok()
@@ -46,6 +53,16 @@ impl Ring {
   }
 
   /// Count the fixed ring cells after validating the combined layout.
+  ///
+  /// # Arguments
+  /// - `threads` - Validated producer count.
+  /// - `capacity` - Validated entries per ring.
+  ///
+  /// # Returns
+  /// Combined size of all fixed ring cells in bytes.
+  ///
+  /// # Panics
+  /// In checked builds if the caller supplies a layout that overflows ~usize~.
   pub(super) fn bytes(threads: usize, capacity: usize) -> u64 {
     return (threads * capacity * size_of::<Entry>()) as u64;
   }
@@ -54,6 +71,13 @@ impl Ring {
   /// cells form a contiguous prefix because there is only one writer.
   /// Probe beyond the previous peak first, then search only on growth.
   /// No producer-side counter, synchronization or clock read is needed.
+  ///
+  /// # Arguments
+  /// - `cursor` - Next read position after removing the first observation.
+  /// - `peak` - Largest occupancy sampled on earlier drains.
+  ///
+  /// # Returns
+  /// Updated peak occupancy in entries, including the observation just removed.
   pub(super) fn sample(&self, cursor: usize, peak: usize) -> usize {
     let capacity = self.0.len();
     let ready = |offset: usize| {
@@ -78,6 +102,15 @@ impl Ring {
   }
 
   /// Reserve the complete ring or reject an unrepresentable allocation.
+  ///
+  /// # Arguments
+  /// - `capacity` - Number of cells to reserve for one producer.
+  ///
+  /// # Returns
+  /// An empty ring with the requested capacity.
+  ///
+  /// # Errors
+  /// `RecorderError::Capacity` if the cells cannot be reserved.
   pub(super) fn new(capacity: usize) -> Result<Self, RecorderError> {
     let mut entries = Vec::new();
     entries
@@ -91,6 +124,16 @@ impl Ring {
   }
 
   /// Publish a single event, leaving the cursor unchanged on overflow.
+  ///
+  /// # Arguments
+  /// - `cursor` - Producer position advanced only on success.
+  /// - `event` - Observation to transfer to the consumer.
+  ///
+  /// # Returns
+  /// True if the observation was published, false if the cell was busy.
+  ///
+  /// # Panics
+  /// If the cursor is outside the ring.
   ///
   /// # Safety
   /// Only the current producer may call this with its private cursor.
@@ -113,6 +156,15 @@ impl Ring {
 
   /// Move one initialized event before releasing its entry to the producer.
   ///
+  /// # Arguments
+  /// - `cursor` - Consumer position advanced only on success.
+  ///
+  /// # Returns
+  /// The next published observation, or `None` if its cell is empty.
+  ///
+  /// # Panics
+  /// If the cursor is outside the ring.
+  ///
   /// # Safety
   /// Only the single consumer may advance the read cursor.
   pub(super) unsafe fn pop(&self, cursor: &mut usize) -> Option<Observation> {
@@ -129,6 +181,12 @@ impl Ring {
   }
 
   /// Wrap at the configured capacity, including non-power-of-two sizes.
+  ///
+  /// # Arguments
+  /// - `cursor` - Current position within the ring.
+  ///
+  /// # Returns
+  /// Following cell index, wrapping to zero after the last cell.
   fn next(&self, cursor: usize) -> usize {
     return if cursor + 1 == self.0.len() {
       0
@@ -152,6 +210,9 @@ pub(super) struct Loss {
 
 impl Loss {
   /// Append one rejection. Only the registered producer writes timestamps.
+  ///
+  /// # Arguments
+  /// - `time` - Session timestamp of the rejected observation.
   pub(super) fn reject(&self, time: Timestamp) {
     let previous = self.sequence.fetch_add(1, Ordering::AcqRel);
     if previous == 0 {
@@ -165,6 +226,13 @@ impl Loss {
 
   /// Claim a consistent snapshot or leave it intact for the next pass.
   /// The single reader resets the count only if no update intervened.
+  ///
+  /// # Arguments
+  /// - `thread` - Producer responsible for the rejected observations.
+  /// - `stream` - Stream whose rejection window is being drained.
+  ///
+  /// # Returns
+  /// A claimed gap, or `None` if empty or concurrently updated.
   pub(super) fn take(&self, thread: ThreadId, stream: Stream) -> Option<Gap> {
     let sequence = self.sequence.load(Ordering::Acquire);
     if sequence == 0 || sequence & 1 != 0 {

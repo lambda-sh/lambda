@@ -95,6 +95,10 @@ pub struct StackReport {
 
 impl StackReport {
   /// Reject impossible coverage, unsafe limits and incomplete frame records.
+  ///
+  /// # Returns
+  /// True when policy limits, loss accounting and retained stack frames are
+  /// consistent.
   pub(crate) fn valid(&self) -> bool {
     let policy = &self.policy;
     if policy.every == 0
@@ -168,6 +172,9 @@ impl StackReport {
   }
 
   /// Report unexpected loss independently of intentional sampling.
+  ///
+  /// # Returns
+  /// Number of unexpected losses excluding intentionally unsampled requests.
   #[cfg(feature = "record")]
   pub(crate) fn lost(&self) -> u64 {
     return self

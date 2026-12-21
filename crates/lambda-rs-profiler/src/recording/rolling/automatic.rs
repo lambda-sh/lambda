@@ -113,6 +113,10 @@ pub(super) struct Automatic {
 impl History {
   /// Merge a live tail or link to an immutable part without replaying
   /// observations already covered by that part.
+  ///
+  /// # Arguments
+  /// - `hitch` - Threshold crossing with its frame identity and requested tail.
+  /// - `output` - Session context for publishing an earlier or full part.
   pub(in crate::recording) fn trigger(
     &mut self,
     hitch: Hitch,
@@ -193,6 +197,12 @@ impl History {
 
 impl Automatic {
   /// Share any prestarted writer with explicit rolling saves.
+  ///
+  /// # Arguments
+  /// - `publisher` - Writer shared with explicit history saves.
+  ///
+  /// # Returns
+  /// An idle automatic capture state using the supplied writer.
   pub(super) fn new(publisher: Writer) -> Self {
     return Self {
       publisher,
@@ -202,6 +212,12 @@ impl Automatic {
 
   /// Split full detail on the consumer. Equal timestamps can straddle
   /// parts, so each part owns distinct records within the logical range.
+  ///
+  /// # Arguments
+  /// - `entry` - Observation to include if it falls inside the active part.
+  /// - `limit` - Maximum number of observations per part.
+  /// - `output` - Session context used when publishing a full part.
+  /// - `number` - Last allocated capture number, advanced on publication.
   pub(super) fn observe(
     &mut self,
     entry: &Entry,
@@ -224,6 +240,13 @@ impl Automatic {
 
   /// A stop cuts the tail at the recording boundary. A completed tail
   /// can be published even if the application is now idle.
+  ///
+  /// # Arguments
+  /// - `now` - Current time in session nanoseconds.
+  /// - `pending` - Whether device results may still arrive.
+  /// - `finished` - Whether shutdown requires closing the tail early.
+  /// - `output` - Session context for the completed part.
+  /// - `number` - Shared sequence advanced when sealing the part.
   pub(super) fn poll(
     &mut self,
     now: u64,
@@ -241,6 +264,13 @@ impl Automatic {
 
   /// Hand off at most one part at a time. Only the background consumer
   /// joins the prior writer. Producers always use their bounded rings.
+  ///
+  /// # Arguments
+  /// - `boundary` - Exclusive end of this part in session nanoseconds.
+  /// - `split` - Whether to continue the capture in another part.
+  /// - `pending` - Whether outstanding device results may be missing.
+  /// - `output` - Publication context for the current recording.
+  /// - `number` - Shared sequence used to assign the next part number.
   fn seal(
     &mut self,
     boundary: u64,
@@ -326,6 +356,12 @@ impl Automatic {
   }
 
   /// Report a failed part while allowing publication of the session summary.
+  ///
+  /// # Returns
+  /// Success after the final automatic writer completes.
+  ///
+  /// # Errors
+  /// Reports a worker failure or an error retained while saving a part.
   pub(super) fn finish(&mut self) -> Result<(), SessionError> {
     if let Some(writer) = self.writer.take() {
       writer.finish()??;

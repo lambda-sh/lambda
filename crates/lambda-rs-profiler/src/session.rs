@@ -57,6 +57,12 @@ pub struct CaptureEntry {
 
 impl CaptureEntry {
   /// Restrict reads to canonical session-relative capture locations.
+  ///
+  /// # Arguments
+  /// - `elapsed_ns` - Session duration in nanoseconds.
+  ///
+  /// # Returns
+  /// True if the entry uses a valid relative location and consistent bounds.
   fn valid(&self, elapsed_ns: u64) -> bool {
     let path = self.path.as_str();
     let nested = path
@@ -144,6 +150,16 @@ impl fmt::Display for ReadError {
 impl std::error::Error for ReadError {}
 
 /// Read a bounded file. A removed capture is different from invalid data.
+///
+/// # Arguments
+/// - `path` - Local capture or metadata file.
+/// - `limit` - Maximum allowed file size in bytes.
+///
+/// # Returns
+/// File contents, or `None` when the file no longer exists.
+///
+/// # Errors
+/// Reports other filesystem errors or a file exceeding the limit.
 pub(crate) fn bytes(
   path: &Path,
   limit: u64,
@@ -316,6 +332,15 @@ impl SessionReader {
   }
 
   /// Decode only a capture from this reader's validated index.
+  ///
+  /// # Arguments
+  /// - `entry` - Capture entry from this session's index.
+  ///
+  /// # Returns
+  /// Decoded trace, or `None` if the detail file was removed.
+  ///
+  /// # Errors
+  /// Reports an unrecognized entry, malformed detail or a read failure.
   pub(crate) fn trace(
     &self,
     entry: &CaptureEntry,
@@ -324,6 +349,18 @@ impl SessionReader {
   }
 
   /// Verify the file against the original or reconstructed inventory.
+  ///
+  /// # Arguments
+  /// - `root` - Recording directory that owns the capture.
+  /// - `session` - Expected recording identity.
+  /// - `entry` - Indexed capture location and bounds.
+  ///
+  /// # Returns
+  /// Validated trace data, or `None` for unavailable detail.
+  ///
+  /// # Errors
+  /// Reports invalid paths, incompatible identities or formats, corrupt data or
+  /// filesystem failures.
   fn read_trace(
     root: &Path,
     session: SessionId,
@@ -469,6 +506,18 @@ impl SessionReader {
 
   /// Share ordering and identity rules with explicit recovery. A missing
   /// summary never supplies a synthetic peak.
+  ///
+  /// # Arguments
+  /// - `root` - Directory holding the indexed captures.
+  /// - `index` - Validated or recovered list of detail artifacts.
+  /// - `frame` - Session-local frame identifier to locate.
+  /// - `peak` - Retained summary peak for this frame when available.
+  ///
+  /// # Returns
+  /// The frame's peak, ordered observations and detail availability.
+  ///
+  /// # Errors
+  /// Reports invalid or unreadable artifacts while gathering frame detail.
   pub(crate) fn inspect(
     root: &Path,
     index: &SessionIndex,

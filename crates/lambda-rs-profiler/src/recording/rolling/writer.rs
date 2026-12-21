@@ -30,6 +30,17 @@ pub(super) enum Pending<Value> {
 impl Writer {
   /// Reserve at most one manual window and one automatic part. Each source
   /// completes its previous publication before it submits another job.
+  ///
+  /// # Arguments
+  /// - `heap` - Whether the writer needs a prestarted worker isolated from heap
+  ///   tracking.
+  ///
+  /// # Returns
+  /// A publisher and its shared catalog, with a dedicated worker when
+  /// requested.
+  ///
+  /// # Errors
+  /// Reports failure to start the isolated worker.
   pub(super) fn prepare(heap: bool) -> Result<Self, SessionError> {
     if !heap {
       return Ok(Self::default());
@@ -46,6 +57,17 @@ impl Writer {
 
   /// Submit from the consumer only. A disconnected queue drops the job
   /// and its completion sender, allowing waiting readers to detect failure.
+  ///
+  /// # Arguments
+  /// - `name` - Thread name used when the job needs its own worker.
+  /// - `write` - Publication task that owns the frozen capture.
+  ///
+  /// # Returns
+  /// A pending result for a queued or newly spawned job.
+  ///
+  /// # Errors
+  /// Reports a worker startup failure or a full or disconnected submission
+  /// queue.
   pub(super) fn submit<Value: Send + 'static>(
     &self,
     name: &str,
@@ -66,6 +88,12 @@ impl Writer {
 
 impl<Value> Pending<Value> {
   /// Wait on the consumer during finalization or between linked parts.
+  ///
+  /// # Returns
+  /// The completed publication task's return value.
+  ///
+  /// # Errors
+  /// Reports a worker panic or a disconnected completion channel.
   pub(super) fn finish(self) -> Result<Value, SessionError> {
     let failed = SessionError::Recorder(RecorderError::ConsumerFailed);
     return match self {

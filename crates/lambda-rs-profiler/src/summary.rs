@@ -330,6 +330,14 @@ impl Summary {
   }
 
   /// Check dictionary uniqueness and all references before aggregation.
+  ///
+  /// # Returns
+  /// Success if the summary and its referenced measurements are internally
+  /// consistent.
+  ///
+  /// # Errors
+  /// Reports invalid metadata, coverage, timing, dictionary entries or
+  /// aggregate references.
   pub(crate) fn validate(&self) -> Result<(), SummaryError> {
     if self.capture_count > crate::session::INDEX_LIMIT
       || self.continuous.is_some_and(|statistics| {

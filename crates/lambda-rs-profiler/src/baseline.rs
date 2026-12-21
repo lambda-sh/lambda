@@ -139,6 +139,15 @@ pub struct Comparison {
 
 /// Reject path-like application labels instead of changing a metric's
 /// identity or publishing a local filename.
+///
+/// # Arguments
+/// - `value` - Label to check before sharing the baseline.
+///
+/// # Returns
+/// Success for a portable label.
+///
+/// # Errors
+/// Reports an invalid label, path or control character.
 fn label(value: &str) -> Result<(), String> {
   if value.trim().is_empty()
     || value.contains(['/', '\\'])
@@ -323,6 +332,13 @@ impl Baseline {
   }
 
   /// Reject unrecognized schemas, duplicate rows and out-of-range coverage.
+  ///
+  /// # Returns
+  /// Success when the baseline can be compared using its declared schema.
+  ///
+  /// # Errors
+  /// Reports incompatible versions, invalid settings, coverage or metric
+  /// definitions, and duplicate measurements.
   fn validate(&self) -> Result<(), String> {
     if self.version != 1 {
       return Err(format!("unsupported baseline version {}", self.version));
@@ -437,6 +453,13 @@ impl Baseline {
 }
 
 /// Compare observation policies by membership, independent of registration.
+///
+/// # Arguments
+/// - `left` - Streams recorded by the reference run.
+/// - `right` - Streams recorded by the observed run.
+///
+/// # Returns
+/// True if the selections contain the same streams.
 fn same_streams(left: &[Stream], right: &[Stream]) -> bool {
   return left.iter().all(|stream| right.contains(stream))
     && right.iter().all(|stream| left.contains(stream));
@@ -445,6 +468,13 @@ fn same_streams(left: &[Stream], right: &[Stream]) -> bool {
 impl Baseline {
   /// Check the union of the recorded ranges. Intentional sampling has
   /// coverage under its policy. A missing interval must remain visible.
+  ///
+  /// # Arguments
+  /// - `stream` - Measurement stream to examine across the session.
+  ///
+  /// # Returns
+  /// The uniform complete or sampled policy, or `None` for empty, mixed or
+  /// interrupted coverage.
   fn coverage_policy(&self, stream: Stream) -> Option<CoverageStatus> {
     if self.gaps.contains(&stream) || self.elapsed_ns == 0 {
       return None;
@@ -475,6 +505,13 @@ impl Baseline {
 
   /// Equal frame counts describe the same amount of frame-based work
   /// even when one run takes longer. Timed runs need equal durations.
+  ///
+  /// # Arguments
+  /// - `observed` - Run to compare with this reference.
+  /// - `report` - Destination for differences in workload and capture settings.
+  ///
+  /// # Returns
+  /// True if the workloads and observation windows allow comparison.
   fn context(&self, observed: &Self, report: &mut Comparison) -> bool {
     let mut comparable = true;
     if self.frames != observed.frames

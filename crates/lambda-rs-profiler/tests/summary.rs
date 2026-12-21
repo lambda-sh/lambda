@@ -20,6 +20,9 @@ const FIXTURE: &str = include_str!("fixtures/summary.json");
 
 /// A worker reuses the main thread's local scope number while running
 /// concurrently with part of the nine-millisecond physics step.
+///
+/// # Returns
+/// Three scope intervals with nested work and a concurrent worker.
 fn update() -> [ScopeSpan; 3] {
   let parent = ScopeSpan {
     thread: ThreadId(1),

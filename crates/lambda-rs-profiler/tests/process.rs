@@ -37,6 +37,9 @@ use lambda_profiler::{
 static NOW: AtomicU64 = AtomicU64::new(0);
 
 /// Read a session time advanced only at test-controlled boundaries.
+///
+/// # Returns
+/// Current value of the controlled session clock in nanoseconds.
 fn clock() -> u64 {
   return NOW.load(Ordering::SeqCst);
 }

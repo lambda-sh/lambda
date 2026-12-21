@@ -136,6 +136,10 @@ fn is_zero(count: &u32) -> bool {
 
 impl GpuPass {
   /// Validate the bounded draw identity before indexing aggregates.
+  ///
+  /// # Returns
+  /// True if the pass and optional draw indices agree with the recorded
+  /// capabilities and result.
   pub(crate) fn valid_identity(&self) -> bool {
     return self.pass != 0
       && self.submission != 0
@@ -159,6 +163,9 @@ impl GpuPass {
   }
 
   /// Keep host submission time distinct from the device measurement.
+  ///
+  /// # Returns
+  /// A JSON measurement with the submission time in nanoseconds.
   pub(crate) fn trace_value(&self) -> Value {
     let mut pass = json!(self);
     pass["submitted_ns"] = json!(self.submitted);
@@ -168,6 +175,14 @@ impl GpuPass {
 
 /// Keep Lambda fields outside counter arguments. Chrome interprets every
 /// numeric argument of a counter as an additional series.
+///
+/// # Arguments
+/// - `thread` - Recording thread that owns the event.
+/// - `event` - Observation with timing and frame identity.
+/// - `name` - Metric name resolved from the session dictionary.
+///
+/// # Returns
+/// A Chrome trace event with separate Lambda metadata.
 pub(crate) fn trace_event(thread: ThreadId, event: Event, name: &str) -> Value {
   let mut entry = json!({
     "pid": 1, "tid": thread, "name": name, "cat": event.stream,

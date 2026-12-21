@@ -86,6 +86,13 @@ pub(super) struct Stop {
 
 impl Stop {
   /// Register only a stop that happens inside a runtime boundary.
+  ///
+  /// # Arguments
+  /// - `elapsed` - Session duration at shutdown in nanoseconds.
+  /// - `rejected` - Final number of rejected unregistered observations.
+  ///
+  /// # Returns
+  /// A stop record associated with the current runtime group when present.
   pub(super) fn new(elapsed: u64, rejected: u64) -> Self {
     let pending = RUNTIME
       .try_with(|current| current.borrow().clone())

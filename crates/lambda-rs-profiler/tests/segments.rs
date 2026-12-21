@@ -68,6 +68,13 @@ impl GpuSource for Device {
 }
 
 /// Verify variable payloads and original scope identity after rotation.
+///
+/// # Arguments
+/// - `root` - Parent directory for the mixed host and device session.
+///
+/// # Panics
+/// If recording or reading fails or payloads and identities change across
+/// segments.
 fn mixed(root: &Path) {
   let identity = Arc::new(OnceLock::new());
   let session = ManualSession::start_with_source(
@@ -158,6 +165,12 @@ fn mixed(root: &Path) {
 
 /// Exercise the maximum batch size. Keep the number of full batches
 /// within the queue capacity so timing can never decide correctness.
+///
+/// # Arguments
+/// - `root` - Temporary recording root for the full-batch run.
+///
+/// # Panics
+/// If recording fails, records are lost or segment and summary counts disagree.
 fn throughput(root: &Path) {
   let start = Instant::now();
   let session = ManualSession::start(ManualConfig {

@@ -41,6 +41,16 @@ enum Fault {
 }
 
 /// Three complete files and one tail always fit the writer queue.
+///
+/// # Arguments
+/// - `root` - Temporary location for the recovery fixture.
+/// - `fault` - Storage failure to inject during the session.
+///
+/// # Returns
+/// The expected session directory, live snapshots and finalization result.
+///
+/// # Panics
+/// If the fixture cannot prepare the failure or submit the test workload.
 fn capture(
   root: &Path,
   fault: Fault,
@@ -93,6 +103,14 @@ fn capture(
 
 /// A failed write must preserve cumulative aggregates and every published
 /// file, while the reported range includes only completed records.
+///
+/// # Arguments
+/// - `root` - Temporary directory for recordings with injected failures.
+/// - `first_bytes` - Size of the first complete segment in bytes.
+///
+/// # Panics
+/// If a failure loses committed detail or produces incorrect coverage or
+/// totals.
 fn storage_errors(root: &Path, first_bytes: u64) {
   for (fault, written, reason) in [
     (Fault::Index, 2, "index.json"),

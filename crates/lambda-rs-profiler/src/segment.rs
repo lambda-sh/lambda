@@ -148,6 +148,9 @@ impl SegmentRecord {
 impl SegmentHeader {
   /// Link device-only and cross-boundary work to the same frame lookup
   /// used by manual and rolling captures.
+  ///
+  /// # Returns
+  /// Session index entry derived from this segment's identity and ranges.
   pub(crate) fn entry(&self) -> crate::CaptureEntry {
     return crate::CaptureEntry {
       path: format!("segments/{}.lps", self.number),
@@ -174,6 +177,14 @@ type SegmentBounds = (u64, u64, Option<FrameId>, Option<FrameId>);
 
 /// Derive ranges from the contents, including scopes completed in a later
 /// segment. A zero-duration event still occupies one nanosecond in the index.
+///
+/// # Arguments
+/// - `records` - Records sharing a segment, including scopes and device
+///   results.
+///
+/// # Returns
+/// Half-open time range in nanoseconds and optional frame extrema, or `None`
+/// for empty input or an unrepresentable end.
 pub(crate) fn bounds(records: &[SegmentRecord]) -> Option<SegmentBounds> {
   let first = records.iter().map(SegmentRecord::start).min()?;
   let last = records
@@ -187,6 +198,12 @@ pub(crate) fn bounds(records: &[SegmentRecord]) -> Option<SegmentBounds> {
 
 /// Adler-32 covers the envelope, dictionary, lengths and payload. Reduce
 /// both sums in blocks small enough to avoid 32-bit overflow.
+///
+/// # Arguments
+/// - `data` - Encoded bytes preceding the stored checksum.
+///
+/// # Returns
+/// Adler-32 value for the supplied bytes.
 fn checksum(data: &[u8]) -> u32 {
   let (mut low, mut high) = (1_u32, 0_u32);
   for block in data.chunks(4096) {
@@ -212,6 +229,15 @@ fn invalid(message: &str) -> io::Error {
 }
 
 /// Consume a fixed-width field without aligning or casting the input.
+///
+/// # Arguments
+/// - `data` - Unread input advanced past the requested field.
+///
+/// # Returns
+/// The next `N` bytes copied into a fixed-size array.
+///
+/// # Errors
+/// Reports a truncated field if fewer than `N` bytes remain.
 fn field<const N: usize>(data: &mut &[u8]) -> io::Result<[u8; N]> {
   let mut value = [0; N];
   data.read_exact(&mut value)?;
@@ -247,6 +273,16 @@ fn small(data: &mut &[u8]) -> io::Result<u32> {
 }
 
 /// Reject declared lengths outside the enclosing slice before decoding.
+///
+/// # Arguments
+/// - `data` - Unread input advanced past the selected block.
+/// - `size` - Number of bytes required.
+///
+/// # Returns
+/// A slice borrowing the next block of input.
+///
+/// # Errors
+/// Reports a length exceeding the remaining bytes.
 fn block<'a>(data: &mut &'a [u8], size: usize) -> io::Result<&'a [u8]> {
   let (value, remainder) = data
     .split_at_checked(size)
@@ -257,6 +293,18 @@ fn block<'a>(data: &mut &'a [u8], size: usize) -> io::Result<&'a [u8]> {
 
 /// Resolve a metric using this file's dictionary, preserving f64 bits and
 /// optional identifiers even when a producer uses zero as an identifier.
+///
+/// # Arguments
+/// - `data` - Bytes belonging to a single length-delimited record.
+/// - `metrics` - Definitions indexed by session metric identifier.
+/// - `header` - Segment metadata used to validate thread and record identities.
+///
+/// # Returns
+/// A validated host or device observation.
+///
+/// # Errors
+/// Reports truncated fields, unknown identifiers, incompatible payloads or
+/// trailing bytes.
 fn decode_record(
   mut data: &[u8],
   metrics: &BTreeMap<MetricId, &MetricDefinition>,
@@ -370,6 +418,17 @@ impl Segment {
   }
 
   /// Parse a bounded file and retain the offset of the failing field.
+  ///
+  /// # Arguments
+  /// - `path` - Source file used to locate decoding failures.
+  /// - `data` - Complete bounded segment contents.
+  ///
+  /// # Returns
+  /// A segment with validated header, dictionary and observations.
+  ///
+  /// # Errors
+  /// Reports envelope, version, length, checksum or record errors with their
+  /// location.
   pub(crate) fn decode(path: &Path, data: &[u8]) -> Result<Self, ReadError> {
     let mut input = data;
     let mut offset = 0;
@@ -468,6 +527,9 @@ impl Segment {
 
   /// Reuse the short-capture interpretation without writing intermediate
   /// JSON. Distinct ordinals prevent duplicate markers from collapsing.
+  ///
+  /// # Returns
+  /// A trace document with session metadata and stable record ordinals.
   pub(crate) fn trace(&self) -> Value {
     let metrics: BTreeMap<_, _> = self
       .header

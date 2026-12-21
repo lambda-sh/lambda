@@ -62,6 +62,17 @@ impl ProcessSampler {
 
   /// Use a single outstanding request. Disconnect both ends on stop so
   /// an outstanding native call cannot stall shutdown or reach a new session.
+  ///
+  /// # Arguments
+  /// - `clock` - Clock used to timestamp completed native samples.
+  /// - `prepare_heap` - Whether the sampling worker needs heap isolation.
+  ///
+  /// # Returns
+  /// Initial memory status and an optional worker, absent for unsupported or
+  /// unavailable sampling.
+  ///
+  /// # Errors
+  /// Rejects a zero interval or one that cannot fit in nanoseconds.
   pub(super) fn start(
     mut self,
     clock: SessionClock,
@@ -127,6 +138,15 @@ pub(super) struct Worker {
 impl Worker {
   /// Drain one response or request a new sample, never catching up in bursts.
   /// A slow query leaves the preceding measurement and its time untouched.
+  ///
+  /// # Arguments
+  /// - `memory` - Published reading and polling interval to update.
+  /// - `now` - Current session time in nanoseconds.
+  /// - `stopped` - Whether shutdown has closed admission for new samples.
+  ///
+  /// # Returns
+  /// A completed sample or failure observation, or `None` while idle or
+  /// pending.
   pub(super) fn poll(
     &mut self,
     memory: &mut ProcessMemory,

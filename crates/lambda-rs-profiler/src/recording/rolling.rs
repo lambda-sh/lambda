@@ -152,6 +152,9 @@ impl Drop for Request {
 impl Request {
   /// Release the slot before delivering the completion. A caller may
   /// immediately request another window after wait returns.
+  ///
+  /// # Arguments
+  /// - `outcome` - Saved path or recording failure to deliver to the requester.
   fn complete(self, outcome: Outcome) {
     let reply = self.reply.clone();
     drop(self);
@@ -215,6 +218,9 @@ enum Entry {
 
 impl Entry {
   /// Late device results belong to the original submission.
+  ///
+  /// # Returns
+  /// Session time in nanoseconds using submission time for device work.
   fn time(&self) -> u64 {
     return match self {
       Self::Host(_, event, _) => event.time.0,
@@ -241,6 +247,10 @@ struct Frozen {
 
 impl Frozen {
   /// Include queued data preceding the request, excluding the right edge.
+  ///
+  /// # Arguments
+  /// - `entry` - Observation to test against this frozen window.
+  /// - `capacity` - Maximum number of entries retained for the save.
   fn include(&mut self, entry: &Entry, capacity: usize) {
     let time = entry.time();
     if time < self.start || time >= self.request.end {
@@ -295,6 +305,9 @@ pub(super) struct History {
 
 impl History {
   /// Report actual retained entry storage, excluding separate frozen saves.
+  ///
+  /// # Arguments
+  /// - `buffers` - Recorder statistics receiving this history's storage size.
   pub(super) fn measure(&self, buffers: &mut crate::RecorderBuffers) {
     buffers.detail_capacity = self.limit;
     buffers.detail_peak = self.peak;
@@ -303,6 +316,19 @@ impl History {
   }
 
   /// Allocate the rolling queue once before recording.
+  ///
+  /// # Arguments
+  /// - `config` - History duration and storage budget.
+  /// - `events` - Maximum number of events permitted by the session.
+  /// - `clock` - Session clock used to timestamp requests.
+  /// - `prepare_heap` - Whether to isolate background writes from heap
+  ///   accounting.
+  ///
+  /// # Returns
+  /// The prepared history and a handle for requesting saves.
+  ///
+  /// # Errors
+  /// Reports invalid limits, insufficient memory or writer setup failure.
   pub(super) fn prepare(
     config: HistoryLimits,
     events: usize,
@@ -378,6 +404,10 @@ impl History {
 
   /// Expiration affects only retained detail. Never manufacture a loss
   /// when an old observation leaves the configured time or byte window.
+  ///
+  /// # Arguments
+  /// - `now` - Current session time in nanoseconds used to compute the
+  ///   retention cutoff.
   fn expire(&mut self, now: u64) {
     self.floor = self.floor.max(now.saturating_sub(self.duration_ns));
     while self
@@ -390,6 +420,11 @@ impl History {
   }
 
   /// Preserve queued observations for the in-flight save before eviction.
+  ///
+  /// # Arguments
+  /// - `entry` - Timed entry to retain and offer to pending captures.
+  /// - `output` - Session context for any automatic part that fills during
+  ///   insertion.
   fn push(&mut self, entry: Entry, output: Output<'_>) {
     self
       .automatic
@@ -451,6 +486,12 @@ impl History {
 
   /// Wait for one complete producer sweep after accepting the request.
   /// Late device work has the same bounded grace period as session stop.
+  ///
+  /// # Arguments
+  /// - `now` - Current session time in nanoseconds.
+  /// - `pending` - Whether asynchronous observations are still pending.
+  /// - `finished` - Whether the producer drain is final.
+  /// - `output` - Session data needed to publish completed windows.
   pub(super) fn poll(
     &mut self,
     now: u64,
@@ -535,6 +576,12 @@ impl History {
   }
 
   /// Read the completed file list after joining the writers.
+  ///
+  /// # Returns
+  /// Completed capture entries taken from the shared catalog.
+  ///
+  /// # Errors
+  /// Reports an unavailable capture index.
   pub(super) fn captures(
     &self,
   ) -> Result<Vec<crate::CaptureEntry>, SessionError> {
@@ -548,6 +595,12 @@ impl History {
   }
 
   /// Complete an accepted save before final session publication.
+  ///
+  /// # Returns
+  /// Success after joining the explicit and automatic publication workers.
+  ///
+  /// # Errors
+  /// Reports a failed worker or an automatic capture failure.
   pub(super) fn finish(&mut self) -> Result<(), SessionError> {
     if let Some(writer) = self.writer.take() {
       writer.finish()?;
@@ -588,6 +641,21 @@ pub(super) struct Window {
 }
 
 /// Serialize an isolated copy, keeping its original session and frame links.
+///
+/// # Arguments
+/// - `catalog` - Shared index to update after publication.
+/// - `directory` - Numbered capture directory.
+/// - `summary` - Session summary to restrict to the window.
+/// - `names` - Producer names used to label trace tracks.
+/// - `items` - Retained observations owned by this save.
+/// - `window` - Requested and actual capture boundaries and trigger metadata.
+///
+/// # Returns
+/// Path to the published window.
+///
+/// # Errors
+/// Reports an invalid directory, trace write failure or unavailable or full
+/// index.
 fn write_window(
   catalog: &Catalog,
   directory: &Path,

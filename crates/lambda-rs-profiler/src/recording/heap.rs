@@ -72,6 +72,12 @@ pub const HEAP_METRICS: [(&str, &str); 7] = [
 
 /// Trace only changed batches. A timestamp describes the observation of
 /// cumulative activity, never a reconstructed individual allocation time.
+///
+/// # Arguments
+/// - `totals` - Current cumulative heap accounting.
+/// - `previous` - Last reported totals or status, if any.
+/// - `time` - Session timestamp of the current sample.
+/// - `submit` - Consumer receiving changed heap observations.
 pub(super) fn publish(
   totals: HeapTotals,
   previous: Option<HeapReport>,

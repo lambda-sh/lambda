@@ -31,12 +31,31 @@ use lambda_profiler::{
 const NANOSECONDS_PER_MILLISECOND: u64 = 1_000_000;
 
 /// Convert the example's millisecond timeline to the recorder's clock.
+///
+/// # Arguments
+/// - `milliseconds` - Elapsed whole milliseconds in the example.
+///
+/// # Returns
+/// Session timestamp in nanoseconds.
+///
+/// # Panics
+/// In checked builds if conversion overflows `u64`.
 fn timestamp(milliseconds: u64) -> Timestamp {
   return Timestamp(milliseconds * NANOSECONDS_PER_MILLISECOND);
 }
 
 /// Save a continuous recording with an optional hitch in the second frame.
 /// Small batches put the update and its children across segment boundaries.
+///
+/// # Arguments
+/// - `directory` - Parent directory for the example session.
+/// - `hitch` - Whether to insert the slow second frame.
+///
+/// # Returns
+/// Path to the finalized session.
+///
+/// # Errors
+/// Propagates setup, registration, event rejection or finalization failures.
 fn record(directory: PathBuf, hitch: bool) -> Result<PathBuf, Box<dyn Error>> {
   let snapshots = Snapshots::default();
   let streams = [Stream::Runtime, Stream::Application, Stream::Physics];

@@ -61,16 +61,33 @@ pub struct FrameBucket {
 
 /// Within an octave starting at 2^k, use steps of 2^(k-8). Half a
 /// step is at most 1/512 of any represented value. Singletons stay exact.
+///
+/// # Arguments
+/// - `value` - Duration in nanoseconds used to select the scale.
+///
+/// # Returns
+/// Width of the corresponding histogram bin in nanoseconds.
 fn width(value: u64) -> u64 {
   return 1 << value.checked_ilog2().unwrap_or(0).saturating_sub(8);
 }
 
 /// Round down to a stable bin boundary. Rebinning that key is idempotent.
+///
+/// # Arguments
+/// - `value` - Duration in nanoseconds to quantize.
+///
+/// # Returns
+/// Inclusive lower edge of its bin in nanoseconds.
 fn lower(value: u64) -> u64 {
   return value & !(width(value) - 1);
 }
 
 /// Add weighted counts, preserving exact keys until compaction is required.
+///
+/// # Arguments
+/// - `target` - Destination histogram keyed by duration in nanoseconds.
+/// - `source` - Weighted counts to merge into the destination.
+/// - `compacted` - Whether to group source keys by their lower bin edges.
 fn combine(
   target: &mut BTreeMap<u64, u64>,
   source: &BTreeMap<u64, u64>,
@@ -83,6 +100,13 @@ fn combine(
 }
 
 /// Integer nearest rank with wide arithmetic for long recordings.
+///
+/// # Arguments
+/// - `count` - Number of observations.
+/// - `rank` - Requested percentile from 1 through 100.
+///
+/// # Returns
+/// One-based nearest rank, or `None` for an empty sample or invalid percentile.
 pub(crate) fn position(count: u64, rank: u8) -> Option<u64> {
   if count == 0 || !(1..=100).contains(&rank) {
     return None;
@@ -151,6 +175,10 @@ impl FrameBucket {
   }
 
   /// Merge consecutive periods with different numbers of frames.
+  ///
+  /// # Arguments
+  /// - `newer` - Later bucket whose counts and peak are merged into this
+  ///   bucket.
   #[cfg(any(feature = "record", test))]
   fn merge(&mut self, newer: &Self) {
     if newer.compacted {
@@ -243,6 +271,9 @@ impl FrameHistory {
 
   /// Update the current graph range on the consumer. Compact the older
   /// ranges in batches to leave headroom for subsequent observations.
+  ///
+  /// # Arguments
+  /// - `sample` - Completed frame with its interval and session identity.
   #[cfg(any(feature = "record", test))]
   pub(crate) fn observe(&mut self, sample: FramePeak) {
     let start = sample.end_ns.0.saturating_sub(sample.duration_ns);
@@ -298,6 +329,13 @@ impl FrameHistory {
 
   /// Reject overlapping intervals, invalid peak attribution, malformed
   /// histogram keys and count overflow before exposing an imported history.
+  ///
+  /// # Arguments
+  /// - `elapsed` - Recorded session duration in nanoseconds.
+  ///
+  /// # Returns
+  /// True when the buckets, their distributions and peak frames agree with the
+  /// session bounds.
   pub(crate) fn valid(&self, elapsed: u64) -> bool {
     if self.buckets.len() > MAX_BUCKETS || self.entries > MAX_ENTRIES {
       return false;

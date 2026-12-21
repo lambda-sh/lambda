@@ -43,6 +43,18 @@ use crate::{
 };
 
 /// Reconcile complete scopes and coverage once for both final readers.
+///
+/// # Arguments
+/// - `summary` - Session aggregates to complete and validate.
+/// - `events` - Retained observations paired with their producer identities.
+/// - `enabled` - Streams selected for coverage reporting.
+///
+/// # Returns
+/// Success after reconciling the scope totals and validating the summary.
+///
+/// # Errors
+/// Reports unknown metrics, inconsistent events, invalid scope relationships or
+/// invalid summary data.
 pub(super) fn finalize(
   summary: &mut Summary,
   events: &[(ThreadId, Event)],
@@ -122,6 +134,17 @@ impl HostRecord for (ThreadId, Event, u64) {
 }
 
 /// Include device-only frames in the index even without host timings.
+///
+/// # Arguments
+/// - `path` - Session-relative path to the capture.
+/// - `start_ns` - Inclusive lower bound in session nanoseconds.
+/// - `end_ns` - Exclusive upper bound in session nanoseconds.
+/// - `gpu_pending` - Whether late device results may be absent.
+/// - `events` - Host events contributing frame identifiers.
+/// - `passes` - Device measurements associated with submitted frames.
+///
+/// # Returns
+/// An index entry with time bounds, frame bounds and device completion status.
 pub(super) fn descriptor(
   path: String,
   start_ns: u64,
@@ -147,6 +170,20 @@ pub(super) fn descriptor(
 
 /// Finalize in the background and publish the summary last. A new directory
 /// prevents an existing session from being overwritten on a name collision.
+///
+/// # Arguments
+/// - `root` - Parent directory for the new session.
+/// - `summary` - Completed measurements and session identity.
+/// - `names` - Producer names for thread metadata.
+/// - `events` - Host observations sorted in place for trace output.
+/// - `passes` - Associated device results.
+///
+/// # Returns
+/// Path to the completed recording directory.
+///
+/// # Errors
+/// Reports failures creating the session or publishing its trace, index or
+/// summary.
 pub(super) fn save(
   root: &Path,
   summary: Summary,
@@ -169,6 +206,17 @@ pub(super) fn save(
 }
 
 /// Publish a session overview separately from selected detail.
+///
+/// # Arguments
+/// - `root` - Parent directory containing the session.
+/// - `summary` - Final aggregate data to publish.
+/// - `captures` - Completed detail files in the session index.
+///
+/// # Returns
+/// The session directory after publishing the index and summary.
+///
+/// # Errors
+/// Reports a serialization, size limit or storage failure.
 pub(super) fn save_summary(
   root: &Path,
   summary: &Summary,
@@ -195,6 +243,17 @@ pub(super) fn save_summary(
 }
 
 /// Publish an index only after all referenced files are complete.
+///
+/// # Arguments
+/// - `directory` - Session directory containing all referenced captures.
+/// - `session` - Owner of the index and its captures.
+/// - `captures` - Completed entries to include in the index.
+///
+/// # Returns
+/// Success after publishing the index.
+///
+/// # Errors
+/// Reports encoding, file size or publication failure.
 pub(super) fn save_index(
   directory: &Path,
   session: crate::SessionId,
@@ -216,6 +275,20 @@ pub(super) fn save_index(
 }
 
 /// Write one trace to a new directory without replacing an older save.
+///
+/// # Arguments
+/// - `directory` - New directory for the trace.
+/// - `summary` - Session metadata, aggregates and coverage.
+/// - `names` - Producer labels for trace metadata.
+/// - `events` - Host records sorted in place before serialization.
+/// - `passes` - Device measurements for this trace.
+/// - `window` - Optional time bounds and trigger details of a retained window.
+///
+/// # Returns
+/// Success after publishing the complete trace.
+///
+/// # Errors
+/// Reports directory creation, encoding, output size or storage failures.
 pub(super) fn write_trace(
   directory: &Path,
   summary: &Summary,
@@ -357,6 +430,15 @@ pub(super) fn write_trace(
 }
 
 /// Convert inclusive event timestamps to half-open coverage boundaries.
+///
+/// # Arguments
+/// - `time` - Inclusive session timestamp.
+///
+/// # Returns
+/// Exclusive boundary one nanosecond after the input.
+///
+/// # Errors
+/// Reports overflow at the maximum timestamp.
 fn after(time: Timestamp) -> Result<u64, SessionError> {
   return time.0.checked_add(1).ok_or(SessionError::Invalid(
     "event timestamp exceeds the session clock",
@@ -364,6 +446,14 @@ fn after(time: Timestamp) -> Result<u64, SessionError> {
 }
 
 /// Split coverage at gaps and merge overlapping losses on different threads.
+///
+/// # Arguments
+/// - `summary` - Session duration, sampling status and observed losses.
+/// - `enabled` - Streams for which coverage is required.
+/// - `pending` - Whether unresolved device results may still arrive.
+///
+/// # Returns
+/// Per-stream intervals split at loss and availability boundaries.
 pub(super) fn coverage(
   summary: &Summary,
   enabled: &[Stream],
@@ -486,6 +576,15 @@ impl<Destination: Write> Write for Limited<Destination> {
 
 /// Reject a dictionary that cannot fit even before runtime measurements.
 /// The final publication also checks metadata and dynamically added data.
+///
+/// # Arguments
+/// - `metrics` - Definitions to serialize against the summary byte budget.
+///
+/// # Returns
+/// Success when the encoded dictionary fits the budget.
+///
+/// # Errors
+/// Reports definitions that cannot be encoded within the size limit.
 pub(super) fn check_dictionary(
   metrics: &[crate::MetricDefinition],
 ) -> Result<(), SessionError> {
@@ -504,6 +603,17 @@ pub(super) fn check_dictionary(
 
 /// Flush a complete sibling file before making it visible under its final
 /// name. An interrupted write leaves only a temporary file.
+///
+/// # Arguments
+/// - `path` - Final destination of the completed file.
+/// - `limit` - Maximum number of encoded bytes.
+/// - `write` - Callback writing the artifact to a bounded temporary file.
+///
+/// # Returns
+/// Success once the complete file is visible at the destination.
+///
+/// # Errors
+/// Reports creation, size, write, flush or publication failures.
 pub(super) fn publish(
   path: &Path,
   limit: u64,

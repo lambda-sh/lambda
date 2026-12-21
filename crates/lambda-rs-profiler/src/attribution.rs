@@ -44,6 +44,10 @@ pub struct AllocationGroup {
 
 impl AllocationReport {
   /// Reject duplicate groups, partial names and impossible counts on input.
+  ///
+  /// # Returns
+  /// True when every attribution group is unique and its names and counts are
+  /// consistent.
   pub(crate) fn valid(&self) -> bool {
     let Self::Measured { groups, .. } = self else {
       return true;
@@ -82,6 +86,10 @@ impl AllocationReport {
   }
 
   /// Return the cumulative count of missed attribution requests.
+  ///
+  /// # Returns
+  /// Missed requests for a measured report, or zero when no measurements are
+  /// present.
   #[cfg(feature = "record")]
   pub(crate) fn skipped(&self) -> u64 {
     return match self {

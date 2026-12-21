@@ -87,6 +87,15 @@ impl RecoveredSession {
 
 /// Read either checkpoint or final index within the normal metadata budget.
 /// Only use its identity and count. Never follow paths from a damaged index.
+///
+/// # Arguments
+/// - `path` - Location of a session checkpoint or final index.
+///
+/// # Returns
+/// Validated continuous session index.
+///
+/// # Errors
+/// Reports a missing, unreadable or invalid index or unsupported entries.
 fn checkpoint(path: &Path) -> Result<SessionIndex, ReadError> {
   let data = bytes(path, INDEX_BYTES)?
     .ok_or_else(|| ReadError::new(path, "missing session index"))?;
@@ -114,6 +123,17 @@ fn checkpoint(path: &Path) -> Result<SessionIndex, ReadError> {
 
 /// Limit directory traversal and reject alternate file names and links.
 /// File numbers are bounded before being used to infer missing ranges.
+///
+/// # Arguments
+/// - `directory` - Segment directory to inspect without following links.
+/// - `issues` - Destination for recoverable entry errors.
+///
+/// # Returns
+/// Sorted set of recognized segment numbers.
+///
+/// # Errors
+/// Reports an inaccessible or invalid directory or traversal beyond the entry
+/// bound.
 fn inventory(
   directory: &Path,
   issues: &mut Vec<ReadError>,

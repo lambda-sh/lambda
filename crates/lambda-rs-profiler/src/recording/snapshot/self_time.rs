@@ -41,6 +41,14 @@ pub(super) struct SelfTimes {
 
 impl SelfTimes {
   /// A single unresolved call makes the aggregate exclusive time unknown.
+  ///
+  /// # Arguments
+  /// - `metric` - Metric whose exclusive time is requested.
+  /// - `count` - Number of completed calls in the inclusive aggregate.
+  ///
+  /// # Returns
+  /// Total self time in nanoseconds, or `None` when the resolved call count is
+  /// incomplete.
   pub(super) fn total(&self, metric: MetricId, count: u64) -> Option<u64> {
     let &(resolved, duration) = self.resolved.get(&metric)?;
     return (resolved == count).then_some(duration);
@@ -48,6 +56,10 @@ impl SelfTimes {
 
   /// A child's entire interval belongs to its parent, even when the
   /// child's own exclusive time is incomplete because a grandchild is lost.
+  ///
+  /// # Arguments
+  /// - `thread` - Producer whose local scope identifiers appear in the event.
+  /// - `event` - Observation to reconcile with its parent and children.
   pub(super) fn observe(&mut self, thread: ThreadId, event: Event) {
     let Payload::Scope {
       id,
@@ -85,6 +97,10 @@ impl SelfTimes {
   /// Match either delivery order using thread-local scope identities.
   /// Exhaustion discards only unresolved links. Missing calls cannot
   /// contribute a guessed self time, and later families can still resolve.
+  ///
+  /// # Arguments
+  /// - `identity` - Scope identifier within the current producer's namespace.
+  /// - `span` - Completed scope and its expected child count.
   fn link(&mut self, identity: ScopeId, span: ScopeSpan) {
     let key = (span.thread, identity);
     let family = self.pending.entry(key).or_default();
@@ -117,6 +133,10 @@ impl SelfTimes {
   }
 
   /// Count a call only if the aggregate remains representable.
+  ///
+  /// # Arguments
+  /// - `metric` - Scope metric receiving the resolved call.
+  /// - `duration` - Exclusive duration in nanoseconds.
   fn add(&mut self, metric: MetricId, duration: u64) {
     let (count, total) = self.resolved.entry(metric).or_default();
     if let Some(sum) = total.checked_add(duration) {

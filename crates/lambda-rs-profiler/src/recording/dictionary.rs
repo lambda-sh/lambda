@@ -32,6 +32,12 @@ pub(super) struct Dictionary {
 
 impl Dictionary {
   /// Preserve identifiers explicitly supplied by a recording's owner.
+  ///
+  /// # Arguments
+  /// - `metrics` - Initial metric definitions with session-local identifiers.
+  ///
+  /// # Returns
+  /// A lookup table initialized with the supplied identifiers.
   pub(super) fn new(metrics: &[MetricDefinition]) -> Self {
     return Self {
       labels: metrics
@@ -51,6 +57,18 @@ impl Dictionary {
 
   /// Convert a label to a stable identifier. A conflicting probe
   /// must leave the original definition intact.
+  ///
+  /// # Arguments
+  /// - `metrics` - Session dictionary extended on the first use of a valid
+  ///   label.
+  /// - `event` - Observation whose label must resolve to a compatible
+  ///   definition.
+  ///
+  /// # Returns
+  /// The observation with its resolved metric identifier.
+  ///
+  /// # Errors
+  /// Identifies invalid probes, conflicting definitions or a full registry.
   pub(super) fn resolve(
     &mut self,
     metrics: &mut Vec<MetricDefinition>,
@@ -110,6 +128,9 @@ impl Dictionary {
 
   /// Aggregate before detail retention. Producers may drain out of order,
   /// so a late delivery of an older sample must not replace a newer one.
+  ///
+  /// # Arguments
+  /// - `event` - Resolved observation to include in the running aggregates.
   pub(super) fn sample(&mut self, event: Event) {
     let Payload::Counter(value) = event.payload else {
       return;
@@ -140,11 +161,18 @@ impl Dictionary {
   }
 
   /// Return only measured counters, ordered by session-local identifier.
+  ///
+  /// # Returns
+  /// Recorded counter aggregates in increasing metric identifier order.
   pub(super) fn counters(&self) -> Vec<CounterValue> {
     return self.counters.values().map(|(_, value)| *value).collect();
   }
 
   /// Reset only the interval values. Cumulative samples survive publication.
+  ///
+  /// # Returns
+  /// Counter aggregates since the previous publication, leaving session totals
+  /// intact.
   pub(super) fn take_recent(&mut self) -> Vec<CounterValue> {
     return std::mem::take(&mut self.recent)
       .into_values()

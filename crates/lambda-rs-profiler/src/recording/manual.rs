@@ -273,6 +273,13 @@ pub struct SessionClock {
 
 impl SessionClock {
   /// Anchor the selected source once, before registering producers.
+  ///
+  /// # Arguments
+  /// - `read_nanoseconds` - Optional monotonic nanosecond source used in place
+  ///   of `Instant`.
+  ///
+  /// # Returns
+  /// A clock anchored at the current reading of the selected source.
   pub(super) fn new(read_nanoseconds: Option<fn() -> u64>) -> Self {
     return Self {
       origin: Instant::now(),
@@ -857,6 +864,12 @@ impl Completion {
 
 /// Use wall time only to name the recording. A clock adjustment cannot
 /// reuse a previous identity in this process. Publication rejects collisions.
+///
+/// # Returns
+/// A session identifier greater than the last one issued in this process.
+///
+/// # Errors
+/// Reports exhaustion when the previous identifier cannot be incremented.
 fn next_session() -> Result<SessionId, SessionError> {
   let now = SystemTime::now()
     .duration_since(UNIX_EPOCH)
@@ -921,6 +934,11 @@ struct Capture {
 impl Capture {
   /// Bound unregistered losses by successive consumer polls. The owner
   /// takes the final batch before releasing the process reservation.
+  ///
+  /// # Arguments
+  /// - `count` - Number of newly rejected probes.
+  /// - `now` - Current session time in nanoseconds, closing the rejection
+  ///   window.
   fn rejections(&mut self, count: u64, now: u64) {
     if count > 0 {
       self.loss(Gap {
@@ -937,6 +955,10 @@ impl Capture {
 
   /// Account for each rejected record, including its original stream
   /// and time, without delaying the next producer drain.
+  ///
+  /// # Arguments
+  /// - `record` - Observation to enqueue for continuous recording or account
+  ///   for as lost.
   #[cfg(feature = "segments")]
   fn stream(&mut self, record: crate::SegmentRecord) {
     let Some(writer) = &mut self.continuous else {
@@ -969,6 +991,10 @@ impl Capture {
   }
 
   /// Keep device aggregations separate from host scopes and frame time.
+  ///
+  /// # Arguments
+  /// - `pass` - Device result linked to its original session, frame and
+  ///   submission.
   fn pass(&mut self, pass: GpuPass) {
     if pass.session != self.summary.session {
       return;
@@ -1039,6 +1065,10 @@ impl Capture {
   }
 
   /// Aggregate missed observations independently of the producer queues.
+  ///
+  /// # Arguments
+  /// - `stream` - Heap measurement stream that missed observations.
+  /// - `count` - Number of new losses since the last sample.
   fn heap_gap(&mut self, stream: crate::Stream, count: u64) {
     let time = crate::Timestamp(self.stopped.get().map_or_else(
       || self.clock.elapsed_ns(),
@@ -1056,6 +1086,10 @@ impl Capture {
 
   /// A live view can skip a concurrent update. Only the background worker
   /// retries on shutdown after new allocator observations have been disabled.
+  ///
+  /// # Returns
+  /// True if heap sampling is complete or disabled, false if the worker must
+  /// retry.
   fn sample_heap(&mut self) -> bool {
     let Some(source) = &self.heap else {
       return true;
@@ -1136,6 +1170,9 @@ impl Capture {
 
   /// The worker expands callback summaries through the same dictionary,
   /// window and snapshot paths as ordinary thread observations.
+  ///
+  /// # Returns
+  /// True when the sample source still has work, false when absent or drained.
   fn drain_samples(&mut self) -> bool {
     let Some(mut samples) = self.samples.take() else {
       return false;
@@ -1146,6 +1183,13 @@ impl Capture {
   }
 
   /// Temporarily move the source out while its callback updates this sink.
+  ///
+  /// # Arguments
+  /// - `expire` - Whether to expire outstanding GPU queries during shutdown.
+  ///
+  /// # Returns
+  /// True if the device source reports pending work, false if absent or
+  /// finished.
   fn collect(&mut self, expire: bool) -> bool {
     let Some(mut source) = self.source.take() else {
       return false;
@@ -1156,6 +1200,10 @@ impl Capture {
   }
 
   /// Keep one bounded loss report for each affected thread and stream.
+  ///
+  /// # Arguments
+  /// - `gap` - Rejected interval and count to merge into the matching loss
+  ///   report.
   fn loss(&mut self, gap: Gap) {
     if let Some(previous) = self.summary.gaps.iter_mut().find(|previous| {
       return previous.thread == gap.thread
@@ -1174,6 +1222,14 @@ impl Capture {
 impl Capture {
   /// Keep name validation and loss reporting identical for static probes
   /// and dynamically labeled passes.
+  ///
+  /// # Arguments
+  /// - `thread` - Producer identity used to attribute invalid definitions.
+  /// - `event` - Labeled observation to resolve against this session's
+  ///   dictionary.
+  ///
+  /// # Returns
+  /// The resolved event, or `None` after accounting for a rejected definition.
   fn resolve_name(
     &mut self,
     thread: ThreadId,

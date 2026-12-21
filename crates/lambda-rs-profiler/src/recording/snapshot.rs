@@ -86,6 +86,13 @@ impl Snapshots {
   }
 
   /// Invalidate the previous session before accepting any new work.
+  ///
+  /// # Arguments
+  /// - `session` - Identity of the new recording.
+  /// - `enabled` - Measurement streams selected at startup.
+  ///
+  /// # Returns
+  /// A publisher with fresh aggregates and a new session identity.
   pub(super) fn begin(
     &self,
     session: SessionId,
@@ -132,6 +139,10 @@ pub(super) struct Publisher {
 impl Publisher {
   /// Child scopes can cross publications. Defer exclusive time until all
   /// available children have been reconciled at finalization.
+  ///
+  /// # Arguments
+  /// - `event` - Resolved observation contributing to recent and cumulative
+  ///   statistics.
   pub(super) fn observe(&mut self, event: Event) {
     let Payload::Scope { start, .. } = event.payload else {
       return;
@@ -152,6 +163,10 @@ impl Publisher {
   /// Resolve nesting before rolling history can expire or a continuous
   /// segment can leave memory. Manual captures retain all accepted events
   /// for a single reconciliation at stop.
+  ///
+  /// # Arguments
+  /// - `thread` - Owner of the scope identifiers in the observation.
+  /// - `event` - Observation to aggregate before releasing its detail.
   pub(super) fn observe_streamed(
     &mut self,
     thread: crate::ThreadId,
@@ -162,6 +177,9 @@ impl Publisher {
   }
 
   /// Reconcile every completed call before publishing the final snapshot.
+  ///
+  /// # Returns
+  /// Per-metric cumulative scope totals with self time where all links resolve.
   pub(super) fn final_scope_totals(&self) -> Vec<ScopeTotals> {
     return self
       .scopes
@@ -175,12 +193,22 @@ impl Publisher {
   }
 
   /// Accumulate each terminal pass once, including unavailable outcomes.
+  ///
+  /// # Arguments
+  /// - `pass` - Completed device result to include in the current interval.
   pub(super) fn pass(&mut self, pass: &GpuPass) {
     pass.accumulate(&mut self.recent_gpu);
   }
 
   /// Copy aggregates at a fixed cadence. Never scan the detailed trace
   /// or block an application thread to assemble the live view.
+  ///
+  /// # Arguments
+  /// - `elapsed_ns` - Time since recording began in nanoseconds.
+  /// - `pending` - Whether outstanding GPU results can change the aggregate.
+  /// - `summary` - Current cumulative session measurements.
+  /// - `dictionary` - Counter aggregates whose interval values reset on
+  ///   publication.
   pub(super) fn poll(
     &mut self,
     elapsed_ns: u64,
@@ -206,6 +234,16 @@ impl Publisher {
   }
 
   /// Publish the exact summary used by the file writer on the last update.
+  ///
+  /// # Arguments
+  /// - `summary` - Owned cumulative summary for the publication.
+  /// - `dictionary` - Counter aggregates contributing to the completed
+  ///   interval.
+  /// - `finalized` - Whether the session has finished draining.
+  ///
+  /// # Returns
+  /// The last interval for persistence on finalization, or `None` for a live
+  /// update.
   pub(super) fn publish(
     &mut self,
     mut summary: Summary,

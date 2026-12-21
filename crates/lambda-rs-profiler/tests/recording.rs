@@ -64,6 +64,12 @@ unsafe impl GlobalAlloc for CountingAllocator {
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// Generate repeatable markers independent of wall time.
+///
+/// # Arguments
+/// - `index` - Sequence position used as the event's nanosecond timestamp.
+///
+/// # Returns
+/// An application marker independent of any frame.
 fn marker(index: u64) -> Event {
   return Event {
     stream: Stream::Application,

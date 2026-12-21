@@ -16,6 +16,15 @@ use super::{
 impl SegmentHeader {
   /// Encode a bounded batch and protect its entire contents with one
   /// checksum. Lengths exclude their own four-byte prefix.
+  ///
+  /// # Arguments
+  /// - `records` - Ordered batch described by this segment header.
+  ///
+  /// # Returns
+  /// Complete encoded segment including the checksum.
+  ///
+  /// # Errors
+  /// Reports serialization failure or an oversized record or segment.
   pub(crate) fn encode(
     &self,
     records: &[SegmentRecord],
@@ -49,6 +58,15 @@ impl SegmentHeader {
 impl SegmentRecord {
   /// Each record begins with its kind, thread and host timestamp. The
   /// optional frame, parent and component use separate presence bits.
+  ///
+  /// # Arguments
+  /// - `bytes` - Destination extended with this record's bytes.
+  ///
+  /// # Returns
+  /// Success after appending the complete tagged record.
+  ///
+  /// # Errors
+  /// Propagates errors serializing a device measurement.
   fn encode(&self, bytes: &mut Vec<u8>) -> io::Result<()> {
     let (thread, time) = self.origin();
 

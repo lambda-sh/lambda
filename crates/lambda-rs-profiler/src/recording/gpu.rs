@@ -21,6 +21,10 @@ use crate::{
 
 impl GpuPass {
   /// Missing device results already count as a gap before writing to disk.
+  ///
+  /// # Returns
+  /// True for a failed or missing result. Disabled and unsupported timings do
+  /// not count as losses.
   pub(super) fn missing(&self) -> bool {
     return !matches!(
       self.result,
@@ -32,6 +36,10 @@ impl GpuPass {
 
   /// Apply identical measurement and failure rules to a live interval
   /// and to the complete session.
+  ///
+  /// # Arguments
+  /// - `values` - Per-label totals that receive this measurement or its failure
+  ///   status.
   pub(super) fn accumulate(&self, values: &mut BTreeMap<String, GpuTotals>) {
     let totals = if let Some(totals) = values.get_mut(&self.label) {
       totals

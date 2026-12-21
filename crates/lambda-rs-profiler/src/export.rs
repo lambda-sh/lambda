@@ -59,6 +59,12 @@ struct Window {
 }
 
 /// Original version-one traces have only floating-point microseconds.
+///
+/// # Arguments
+/// - `value` - Legacy timestamp or duration in microseconds.
+///
+/// # Returns
+/// Rounded nanoseconds, or `None` for an invalid or out-of-range value.
 fn legacy_time(value: &Value) -> Option<u64> {
   let nanoseconds = value.as_f64()? * 1000.0;
   if !(0.0..u64::MAX as f64).contains(&nanoseconds) {
@@ -68,6 +74,12 @@ fn legacy_time(value: &Value) -> Option<u64> {
 }
 
 /// Use the native clock when available. Never repair a reversed span.
+///
+/// # Arguments
+/// - `event` - Trace event to interpret in the session clock.
+///
+/// # Returns
+/// Start and end in nanoseconds, or `None` for missing or invalid timing.
 fn times(event: &Value) -> Option<(u64, u64)> {
   let links = &event["lambda"];
   let scope = event["ph"] == "X";
@@ -88,6 +100,17 @@ fn times(event: &Value) -> Option<(u64, u64)> {
 impl Window {
   /// Preserve repeated events from the same capture while removing the
   /// copies in overlapping saves. Segment ordinals distinguish equal probes.
+  ///
+  /// # Arguments
+  /// - `trace` - Decoded capture contributing events to this window.
+  /// - `range` - Requested half-open session interval in nanoseconds.
+  /// - `path` - Source artifact used to locate malformed records.
+  ///
+  /// # Returns
+  /// Success after merging events and device measurements into the window.
+  ///
+  /// # Errors
+  /// Reports invalid thread or GPU identities, event intervals or counter data.
   fn collect(
     &mut self,
     trace: Value,
@@ -199,6 +222,11 @@ impl Window {
 
   /// Resolve older device records by retained frame identity. Carry a
   /// sample only when its track has no replacement at the left edge.
+  ///
+  /// # Arguments
+  /// - `range` - Export interval whose start anchors carried counters, in
+  ///   nanoseconds.
+  /// - `complete` - Whether the export includes the entire session.
   fn finish(&mut self, range: &Range<u64>, complete: bool) {
     let frames: BTreeSet<_> = self
       .events
