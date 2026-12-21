@@ -68,6 +68,13 @@ impl RenderChecks {
 
 /// Poll exactly once. A backend that defers validation cannot hold up
 /// the application thread or leak a pending future into a later session.
+///
+/// # Arguments
+/// - `result` - Future returned when the device error scope was popped.
+///
+/// # Returns
+/// The reported backend error, `Report::Clear` for success or
+/// `Report::Incomplete` if still pending.
 fn inspect(result: impl Future<Output = Option<wgpu::Error>>) -> Report {
   let mut result = pin!(result);
   return match result

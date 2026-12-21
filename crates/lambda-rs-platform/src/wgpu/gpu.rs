@@ -191,6 +191,17 @@ impl GpuBuilder {
   }
 
   /// Validate rendering requirements before adding optional device features.
+  ///
+  /// # Arguments
+  /// - `available` - Features exposed by the selected adapter.
+  ///
+  /// # Returns
+  /// Required rendering features plus the supported timestamp features
+  /// requested by the builder.
+  ///
+  /// # Errors
+  /// `GpuBuildError::MissingFeatures` when the adapter lacks a required
+  /// rendering feature.
   fn device_features(
     &self,
     available: wgpu::Features,
@@ -219,6 +230,15 @@ impl GpuBuilder {
   }
 
   /// Read the queue period once and only for a negotiated timestamp feature.
+  ///
+  /// # Arguments
+  /// - `selected` - Features enabled for this device.
+  /// - `read_period` - Reads nanoseconds per tick from the queue when timing is
+  ///   enabled and supported.
+  ///
+  /// # Returns
+  /// The usable clock period or the disabled, unsupported or invalid period
+  /// status.
   #[cfg(feature = "profile-gpu-timestamps")]
   fn timestamp_support(
     &self,
@@ -242,6 +262,14 @@ impl GpuBuilder {
 
   /// Use the negotiated pass clock for both kinds of query. A missing
   /// in-pass feature must never invalidate a usable pass clock.
+  ///
+  /// # Arguments
+  /// - `selected` - Features enabled for this device.
+  /// - `passes` - Pass timestamp support including clock validity.
+  ///
+  /// # Returns
+  /// Whether draw timestamps are available, disabled, unsupported or blocked by
+  /// an invalid clock.
   #[cfg(feature = "profile-gpu-draw-timestamps")]
   fn draw_support(
     &self,

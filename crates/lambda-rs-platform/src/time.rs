@@ -13,6 +13,9 @@ pub fn nanosecond_clock() -> Option<fn() -> u64> {
 }
 
 /// Read Darwin uptime directly, without converting through a timespec.
+///
+/// # Returns
+/// Nanoseconds on the Darwin uptime clock.
 #[cfg(target_os = "macos")]
 fn uptime_nanoseconds() -> u64 {
   // Darwin's <time.h> defines CLOCK_UPTIME_RAW as clockid_t value 8.

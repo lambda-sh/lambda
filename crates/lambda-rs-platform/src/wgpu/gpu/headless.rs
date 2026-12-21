@@ -222,6 +222,17 @@ fn headless_draw_clock() {
 }
 
 /// Read a fresh aligned row after the instrumented submission.
+///
+/// # Arguments
+/// - `device` - Device used to submit and poll the copy.
+/// - `queue` - Queue that received the instrumented draw.
+/// - `texture` - Rendered target with a 64-pixel test row.
+/// - `staging` - Readable buffer with a 256-byte prefix and space for the
+///   copied row.
+///
+/// # Panics
+/// If the copy or mapping fails, times out, or the test row contains unexpected
+/// pixels.
 fn verify_pixels(
   device: &wgpu::Device,
   queue: &wgpu::Queue,

@@ -87,6 +87,13 @@ impl CommandEncoder {
   }
 
   /// Internal helper for beginning a render pass. Used by the render pass builder.
+  ///
+  /// # Arguments
+  /// - `desc` - Attachments, load operations and optional timestamp writes for
+  ///   the pass.
+  ///
+  /// # Returns
+  /// A pass borrowing this command encoder until the pass ends.
   pub(crate) fn begin_render_pass_raw(
     &mut self,
     desc: wgpu::RenderPassDescriptor<'_>,

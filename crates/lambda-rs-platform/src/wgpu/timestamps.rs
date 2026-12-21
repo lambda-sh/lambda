@@ -66,6 +66,15 @@ pub(super) struct Pool {
 
 impl Pool {
   /// Prepare storage once, only on devices with usable timestamps.
+  ///
+  /// # Arguments
+  /// - `device` - Device that owns the query sets and buffers.
+  /// - `support` - Negotiated pass timing capability and tick period.
+  /// - `queue` - Submission queue used for deferred resolution on Metal.
+  /// - `adapter` - Adapter identifying the backend's resolve requirements.
+  ///
+  /// # Returns
+  /// A pool shared by submissions, or `None` without a usable timestamp period.
   pub(super) fn new(
     device: &wgpu::Device,
     support: PassTimestampSupport,
@@ -142,6 +151,9 @@ impl Pool {
   }
 
   /// Never wait for an older submission. Dropping a lease releases its slot.
+  ///
+  /// # Returns
+  /// An exclusive lease on a free slot, or `None` if every slot is busy.
   pub(super) fn acquire(&self) -> Option<Readback> {
     let slot = self.slots.iter().find(|slot| {
       return slot
@@ -198,6 +210,10 @@ pub enum Progress {
 
 impl Readback {
   /// Assign consecutive beginning and end indices in encoding order.
+  ///
+  /// # Returns
+  /// The next pair of pass writes borrowing the query set, or `None` if the
+  /// batch is full.
   pub(super) fn pair(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
     if self.used == QUERIES {
       return None;
@@ -212,6 +228,14 @@ impl Readback {
   }
 
   /// Seal the batch. Metal needs a separate resolve after GPU completion.
+  ///
+  /// # Arguments
+  /// - `encoder` - Encoder receiving the resolve commands on backends that
+  ///   allow immediate resolution.
+  ///
+  /// # Returns
+  /// True for a batch with queries to read, including deferred resolves. False
+  /// for an empty batch.
   pub(super) fn resolve(&self, encoder: &mut wgpu::CommandEncoder) -> bool {
     if self.used == 0 {
       return false;
@@ -223,6 +247,10 @@ impl Readback {
   }
 
   /// Resolve only the written prefix and copy it to host-visible storage.
+  ///
+  /// # Arguments
+  /// - `encoder` - Encoder receiving the resolve and copy for the populated
+  ///   query range.
   fn encode_resolve(&self, encoder: &mut wgpu::CommandEncoder) {
     let first = self.slot.first_query;
     encoder.resolve_query_set(
@@ -246,6 +274,10 @@ impl Readback {
   /// writing its fragment sample. A later map cannot repair stale data.
   /// Register the completion callback on the worker after submission and
   /// keep this slot leased until both the resolve and readback finish.
+  ///
+  /// # Returns
+  /// `Progress::Pending` while submitted work runs, `Progress::Lost` on polling
+  /// failure or `Progress::Ready` when mapping can begin.
   fn resolve_on_completion(&mut self) -> Progress {
     let Some(queue) = &self.deferred_queue else {
       return Progress::Ready;
@@ -355,6 +387,16 @@ impl Drop for Readback {
 }
 
 /// Subtract integer ticks before scaling to preserve small differences.
+///
+/// # Arguments
+/// - `start` - Beginning timestamp in device ticks.
+/// - `end` - Ending timestamp in device ticks.
+/// - `period` - Nanoseconds per device tick.
+/// - `metal` - Whether to reject Metal's unwritten and error sentinel values.
+///
+/// # Returns
+/// Rounded elapsed nanoseconds, or `None` for invalid, reversed, zero or
+/// out-of-range measurements.
 fn elapsed(start: u64, end: u64, period: f32, metal: bool) -> Option<u64> {
   // Reject an unwritten Metal sample or MTLCounterErrorValue before
   // subtraction. Either can otherwise produce a plausible positive delta.

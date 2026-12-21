@@ -313,6 +313,13 @@ fn real_adapter_reports_pass_timestamps_and_renders() {
 
 /// Hold every lease while checking that each timestamp belongs to only
 /// one pass. Releasing one slot must leave all other ranges reserved.
+///
+/// # Arguments
+/// - `graphics` - Test device with pass timestamps enabled.
+///
+/// # Panics
+/// If query ranges overlap, the pool admits too many leases or a released slot
+/// cannot be reused.
 fn verify_query_ranges(graphics: &Gpu) {
   let pool = graphics.timestamp_pool.as_ref().unwrap();
   let mut leases = Vec::with_capacity(SUBMISSIONS);
@@ -342,6 +349,12 @@ fn verify_query_ranges(graphics: &Gpu) {
 /// reached the queue. A visible instanced control on Metal started 36
 /// frames in 50 ms. Keep that workload independent of the pool capacity
 /// so reducing the pool cannot silently shorten the regression test.
+///
+/// # Arguments
+/// - `graphics` - Test device whose submissions share one timestamp pool.
+///
+/// # Panics
+/// If the burst loses a lease or a submitted measurement cannot be read back.
 fn verify_delayed_readback_burst(graphics: &Gpu) {
   const BURST: usize = 36;
   let target = ColorAttachmentTextureBuilder::new(TextureFormat::RGBA8_UNORM)
@@ -372,6 +385,15 @@ fn verify_delayed_readback_burst(graphics: &Gpu) {
 }
 
 /// Drive asynchronous callbacks in a test with a finite failure deadline.
+///
+/// # Arguments
+/// - `readback` - Submitted batch whose mapping is advanced on each poll.
+///
+/// # Returns
+/// Pass durations in nanoseconds, with `None` for unused or invalid pairs.
+///
+/// # Panics
+/// If mapping fails or remains pending for five seconds.
 pub(super) fn completed(readback: &mut Readback) -> [Option<u64>; PASSES] {
   let mut durations = [None; PASSES];
   let start = std::time::Instant::now();
@@ -387,6 +409,12 @@ pub(super) fn completed(readback: &mut Readback) -> [Option<u64>; PASSES] {
 
 /// A resolve racing the fragment stage can return a zero or the prior
 /// submission's end tick. Reuse a slot across sizeable two-pass batches.
+///
+/// # Arguments
+/// - `graphics` - Metal device with a valid timestamp period.
+///
+/// # Panics
+/// If repeated submissions fail to produce the expected valid timestamp pairs.
 fn verify_metal_pairs(graphics: &Gpu) {
   let targets = [0, 1].map(|_| {
     return ColorAttachmentTextureBuilder::new(TextureFormat::RGBA8_UNORM)

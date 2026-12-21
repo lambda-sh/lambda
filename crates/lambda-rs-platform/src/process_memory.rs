@@ -73,6 +73,13 @@ pub fn sample() -> Option<u64> {
 }
 
 /// Linux reports VmRSS in 1024-byte units. Reject changed units and overflow.
+///
+/// # Arguments
+/// - `status` - Contents of the Linux process status file.
+///
+/// # Returns
+/// Resident bytes, or `None` for a missing or invalid size, unit or conversion
+/// overflow.
 #[cfg(any(test, target_os = "linux"))]
 fn resident_bytes(status: &str) -> Option<u64> {
   let field = status

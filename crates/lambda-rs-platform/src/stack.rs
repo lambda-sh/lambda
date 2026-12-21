@@ -175,6 +175,14 @@ mod native {
 
   /// Use Darwin's direct synchronous walk. The ordinary backtrace entry
   /// point can dispatch to a process-installed callback of unknown cost.
+  ///
+  /// # Arguments
+  /// - `storage` - Preallocated destination for native return addresses.
+  /// - `limit` - Maximum number of frames to request.
+  ///
+  /// # Returns
+  /// Number of addresses written, bounded by the slice length and zero on
+  /// failure.
   pub(super) fn walk(storage: &mut [usize], limit: usize) -> usize {
     let capacity = storage.len().min(limit).min(c_int::MAX as usize);
     // SAFETY: A null start selects the current frame. The destination
@@ -191,6 +199,13 @@ mod native {
   }
 
   /// Copy descriptions before releasing Darwin's single result block.
+  ///
+  /// # Arguments
+  /// - `addresses` - Native return addresses in stack order.
+  ///
+  /// # Returns
+  /// Owned descriptions in input order, or `None` if the count exceeds the
+  /// platform limit or lookup fails.
   pub(super) fn symbols(addresses: &[usize]) -> Option<Vec<String>> {
     let count = c_int::try_from(addresses.len()).ok()?;
     // SAFETY: These words hold the native addresses returned by the

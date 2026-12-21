@@ -27,6 +27,13 @@ pub(super) struct Batch {
 
 impl Batch {
   /// Advance the position even when the query budget has been consumed.
+  ///
+  /// # Arguments
+  /// - `pass` - Zero-based pass index within this submission.
+  ///
+  /// # Returns
+  /// The first query index of the pair, or `None` for an invalid pass or an
+  /// exhausted draw budget.
   fn reserve(&mut self, pass: usize) -> Option<u32> {
     let count = self.counts.get_mut(pass)?;
     *count = count.saturating_add(1);
@@ -48,6 +55,10 @@ impl Readback {
   }
 
   /// Assign the current pass's next pair before encoding a nonempty draw.
+  ///
+  /// # Returns
+  /// The draw query set and start index, or `None` without an active pass, draw
+  /// support or available pair.
   pub(in crate::wgpu) fn draw_pair(
     &mut self,
   ) -> Option<(&wgpu::QuerySet, u32)> {
@@ -73,12 +84,20 @@ impl Readback {
   }
 
   /// End of the draw portion of the shared mapping, when present.
+  ///
+  /// # Returns
+  /// Exclusive byte offset after the last draw query, or `None` if no draw
+  /// queries were written.
   pub(super) fn draw_end(&self) -> Option<u64> {
     let used = self.draws.as_ref()?.used;
     return (used > 0).then_some(OFFSET + u64::from(used) * 8);
   }
 
   /// Copy only initialized queries. Leave the gap after pass results unused.
+  ///
+  /// # Arguments
+  /// - `encoder` - Command encoder receiving the draw resolve and copy into the
+  ///   shared readback buffer.
   pub(super) fn resolve_draws(&self, encoder: &mut wgpu::CommandEncoder) {
     if let (Some(set), Some(end)) = (&self.slot.draws, self.draw_end()) {
       let bytes = end - OFFSET;
