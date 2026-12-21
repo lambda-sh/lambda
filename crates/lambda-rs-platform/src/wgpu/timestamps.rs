@@ -241,8 +241,8 @@ impl Readback {
       PENDING => return Progress::Pending,
       MAPPED => {
         let view = buffer.get_mapped_range(0..bytes);
-        for (duration, pair) in durations.iter_mut().zip(view.chunks_exact(16))
-        {
+        let (pairs, _) = view.as_chunks::<16>();
+        for (duration, pair) in durations.iter_mut().zip(pairs) {
           let mut start = [0; 8];
           let mut end = [0; 8];
           start.copy_from_slice(&pair[..8]);

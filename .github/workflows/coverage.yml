@@ -34,13 +34,11 @@ jobs:
           fetch-depth: 0
           lfs: true
 
+      - name: Install the workspace Rust toolchain
+        run: rustup toolchain install --no-self-update --component llvm-tools-preview
+
       - name: Cache cargo builds
         uses: Swatinem/rust-cache@v2
-
-      - name: Install Rust toolchain with llvm-tools-preview
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov

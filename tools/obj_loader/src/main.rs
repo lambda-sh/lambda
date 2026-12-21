@@ -328,12 +328,12 @@ impl Default for ObjLoader {
 fn main() {
   let args = parse_arguments();
   let runtime = ApplicationRuntimeBuilder::new(
-    std::format!("obj-loader: {}", &args.obj_path).as_str(),
+    std::format!("obj-loader: {}", args.obj_path).as_str(),
   )
   .with_window_configured_as(move |window_builder| {
     return window_builder
       .with_dimensions(800, 600)
-      .with_name(std::format!("obj-loader: {}", &args.obj_path).as_str())
+      .with_name(std::format!("obj-loader: {}", args.obj_path).as_str())
       .with_vsync(true);
   })
   .with_renderer_configured_as(|renderer_builder| {

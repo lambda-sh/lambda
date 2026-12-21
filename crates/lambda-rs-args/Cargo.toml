@@ -3,6 +3,7 @@ name = "lambda-rs-args"
 description = "Argument parser for lambda-rs tools."
 version = "2023.1.28"
 edition = "2021"
+rust-version.workspace = true
 license = "MIT"
 
 [lib]

@@ -1,3 +1,20 @@
+---
+title: "Lambda"
+document_id: "lambda-readme-2020-03-29"
+status: "living"
+created: "2020-03-29T22:00:16Z"
+last_updated: "2026-12-21T02:58:05Z"
+version: "0.1.0"
+engine_workspace_version: "2023.1.30"
+wgpu_version: "29.0.0"
+shader_backend_default: "naga"
+winit_version: "0.29.15"
+repo_commit: "b4e0f9a34bfcfb30dfd703dfcb2bc7dd5bbc5970"
+owners: ["lambda-sh"]
+reviewers: ["engine"]
+tags: ["guide", "installation"]
+---
+
 <p align="center" style="text-align:center;">
 <img src="https://media.githubusercontent.com/media/lambda-sh/lambda/main/crates/lambda-rs/assets/logos/lambda_header.png" />
 </p>
@@ -24,6 +41,7 @@
 1. [Releases & Publishing](#publishing)
 1. [How to contribute](#contribute)
 1. [Resources](#resources)
+1. [Changelog](#changelog)
 
 ## Description <a name="description"></a>
 
@@ -82,7 +100,12 @@ cargo add lambda-rs
 * All platforms
   * `git` is needed to clone the project and manage it's dependencies.
   * `git-lfs` is needed for asset files.
-  * `rust >= 1.60` is needed for compiling lambda and all of it's crates.
+  * Lambda requires Rust 1.100.1 or newer. From the workspace root, run
+    `rustup toolchain install` to install Rust 1.100.1 and the components
+    listed in [rust-toolchain.toml](rust-toolchain.toml). This selection
+    applies only inside the repository.
+  * Install nightly Rust with `rustup toolchain install nightly --component rustfmt`
+    for the formatting hook.
   * `pre-commit` is used for development git commit hooks and any changes that do not pass the pre-commit checks will not be accepted.
 
 #### Rendering API support
@@ -256,3 +279,8 @@ all of the build pipelines are configured to run at merge.
 [The Cherno's playlist for making a game engine](https://www.youtube.com/playlist?list=PLlrATfBNZ98dC-V-N3m0Go4deliWHPFwT)
 
 [Creator of Logo](https://github.com/RinniSwift)
+
+## Changelog
+
+- 2026-12-21 (v0.1.0) — Require Rust 1.100.1 and document workspace
+  toolchain installation.
