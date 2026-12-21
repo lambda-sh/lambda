@@ -331,7 +331,7 @@ impl FrameHistory {
         || bucket
           .frequencies
           .values()
-          .try_fold(0_u64, |sum, &n| sum.checked_add(n))
+          .try_fold(0_u64, |sum, &frequency| sum.checked_add(frequency))
           != Some(bucket.count)
       {
         return false;

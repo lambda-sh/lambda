@@ -471,8 +471,8 @@ impl RenderContext {
   /// - Errors are logged and do not panic (e.g., lost/outdated surface,
   ///   missing resources, invalid dynamic offsets). See `RenderError`.
   pub fn render(&mut self, commands: Vec<RenderCommand>) {
-    if let Err(err) = self.try_render(commands) {
-      self.report_error(err);
+    if let Err(error) = self.try_render(commands) {
+      self.report_error(error);
     }
   }
 

@@ -718,24 +718,25 @@ impl ArgumentParser {
 
     // Config file merge (simple key=value)
     if let Some(path) = &self.config_path {
-      if let Ok(file_vals) = read_config_file(path, &self) {
-        // collect names where not found yet
+      if let Ok(file_values) = read_config_file(path, &self) {
+        // Only fill arguments that have no value yet.
         let mut not_found = std::collections::HashSet::new();
-        for (arg, found, _) in self.args.values() {
+        for (argument, found, _) in self.args.values() {
           if !*found {
-            not_found.insert(arg.name.clone());
+            not_found.insert(argument.name.clone());
           }
         }
-        for (name, raw) in file_vals {
+
+        for (name, raw) in file_values {
           if !not_found.contains(&name) {
             continue;
           }
-          if let Some((arg, _found, index)) = self.args.get(&name) {
-            if let Ok(parsed) = parse_value(arg, &raw) {
+          if let Some((argument, _found, index)) = self.args.get(&name) {
+            if let Ok(parsed) = parse_value(argument, &raw) {
               parsed_arguments[*index] =
-                ParsedArgument::new(arg.name.as_str(), parsed);
-              if let Some(e) = self.args.get_mut(name.as_str()) {
-                e.1 = true;
+                ParsedArgument::new(argument.name.as_str(), parsed);
+              if let Some(entry) = self.args.get_mut(name.as_str()) {
+                entry.1 = true;
               }
             }
           }

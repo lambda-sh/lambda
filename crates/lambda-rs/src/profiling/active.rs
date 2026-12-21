@@ -68,7 +68,118 @@ use super::{
   ProfilerError,
 };
 
-/// Build the initial dictionary before any measured application work.
+/// Check the labels and dimensions used to compare recordings.
+///
+/// # Arguments
+/// - `context` - Optional application identity and presentation settings.
+///
+/// # Returns
+/// Success if every supplied label and dimension fits the session format.
+///
+/// # Errors
+/// Reports a blank or oversized label or a zero resolution dimension.
+fn validate_context(
+  context: &super::SessionContext,
+) -> Result<(), ProfilerError> {
+  for label in [
+    &context.build,
+    &context.workload,
+    &context.hardware,
+    &context.presentation,
+  ]
+  .into_iter()
+  .flatten()
+  {
+    if label.trim().is_empty() || label.len() > 256 {
+      return Err(ProfilerError::Invalid(
+        "session labels must be nonblank and at most 256 bytes".into(),
+      ));
+    }
+  }
+
+  if context.resolution.is_some_and(|size| size.contains(&0)) {
+    return Err(ProfilerError::Invalid(
+      "session resolution must have positive width and height".into(),
+    ));
+  }
+
+  return Ok(());
+}
+
+/// Reserve custom names before registering the engine's built-in counters.
+///
+/// # Arguments
+/// - `config` - Dictionary receiving enabled application measurements.
+/// - `names` - Names to check for collisions with engine metrics.
+/// - `counters` - Application definitions in registration order.
+/// - `application` - Whether to emit the validated definitions.
+///
+/// # Returns
+/// Success after validating all definitions, including disabled counters.
+///
+/// # Errors
+/// Reports excess definitions, invalid labels or units, or a duplicate key.
+fn register_counters(
+  config: &mut ManualConfig,
+  names: &mut HashSet<String>,
+  counters: Vec<(String, String, CounterAggregation)>,
+  application: bool,
+) -> Result<(), ProfilerError> {
+  if counters.len() > 65_536 {
+    return Err(ProfilerError::Invalid(
+      "at most 65536 counters are supported".into(),
+    ));
+  }
+
+  for (name, unit, rule) in counters {
+    if name.trim().is_empty()
+      || name.len() > 256
+      || unit.trim().is_empty()
+      || unit.len() > 256
+    {
+      return Err(ProfilerError::Invalid(
+        "use nonempty counter names and units up to 256 bytes".into(),
+      ));
+    }
+
+    if !names.insert(name.clone()) {
+      return Err(ProfilerError::Invalid(format!(
+        "counter {name} has multiple definitions"
+      )));
+    }
+    if !application {
+      continue;
+    }
+
+    config.metrics.push(MetricDefinition {
+      id: MetricId(config.metrics.len() as u32 + 1),
+      key: name,
+      unit,
+      stream: Stream::Application,
+      kind: MetricKind::Counter,
+      aggregation: match rule {
+        CounterAggregation::Last => Aggregation::Last,
+        CounterAggregation::Sum => Aggregation::Sum,
+        CounterAggregation::Maximum => Aggregation::Maximum,
+        CounterAggregation::Count => Aggregation::Count,
+      },
+    });
+  }
+
+  return Ok(());
+}
+
+/// Resolve capture settings and register metrics before recording begins.
+///
+/// # Arguments
+/// - `builder` - Application configuration with launch settings applied.
+///
+/// # Returns
+/// A reusable profiler with matching runtime policy and session metadata.
+///
+/// # Errors
+/// Reports invalid settings, unsupported probes, conflicting metric
+/// definitions or storage limits the recorder cannot satisfy.
 pub(super) fn build(
   builder: ProfilerBuilder,
 ) -> Result<Profiler, ProfilerError> {
@@ -89,26 +200,7 @@ pub(super) fn build(
   }
 
   let context = &builder.context;
-  for label in [
-    &context.build,
-    &context.workload,
-    &context.hardware,
-    &context.presentation,
-  ]
-  .into_iter()
-  .flatten()
-  {
-    if label.trim().is_empty() || label.len() > 256 {
-      return Err(ProfilerError::Invalid(
-        "session labels must be nonblank and at most 256 bytes".into(),
-      ));
-    }
-  }
-  if context.resolution.is_some_and(|size| size.contains(&0)) {
-    return Err(ProfilerError::Invalid(
-      "session resolution must have positive width and height".into(),
-    ));
-  }
+  validate_context(context)?;
 
   let application = builder.selected(ProfileStream::Application);
   #[cfg(feature = "profiling-allocation-stacks")]
@@ -151,7 +243,19 @@ pub(super) fn build(
         .process_interval
         .unwrap_or(std::time::Duration::from_secs(1));
     });
-  let automatic_mode = mode == super::CaptureMode::Automatic;
+
+  #[cfg(feature = "profiling-runtime")]
+  let automatic =
+    (mode == super::CaptureMode::Automatic).then(|| HitchPolicy {
+      threshold_ns: builder
+        .hitch_threshold
+        .unwrap_or(std::time::Duration::from_millis(50))
+        .as_nanos() as u64,
+      tail_ns: builder
+        .capture_tail
+        .unwrap_or(std::time::Duration::from_secs(2))
+        .as_nanos() as u64,
+    });
 
   let mut config = ManualConfig {
     continuous: mode == super::CaptureMode::Continuous,
@@ -169,18 +273,10 @@ pub(super) fn build(
         .copied()
         .map(super::snapshot::source)
         .collect(),
-      threshold_ns: automatic_mode.then(|| {
-        builder
-          .hitch_threshold
-          .unwrap_or(std::time::Duration::from_millis(50))
-          .as_nanos() as u64
-      }),
-      tail_ns: automatic_mode.then(|| {
-        builder
-          .capture_tail
-          .unwrap_or(std::time::Duration::from_secs(2))
-          .as_nanos() as u64
-      }),
+      #[cfg(feature = "profiling-runtime")]
+      threshold_ns: automatic.map(|policy| policy.threshold_ns),
+      #[cfg(feature = "profiling-runtime")]
+      tail_ns: automatic.map(|policy| policy.tail_ns),
       ..Default::default()
     },
     threads: builder.limits.threads,
@@ -198,46 +294,8 @@ pub(super) fn build(
     config.directory = directory;
   }
 
-  if builder.counters.len() > 65_536 {
-    return Err(ProfilerError::Invalid(
-      "at most 65536 counters are supported".into(),
-    ));
-  }
   let mut names = HashSet::new();
-  for (name, unit, rule) in builder.counters {
-    if name.trim().is_empty()
-      || name.len() > 256
-      || unit.trim().is_empty()
-      || unit.len() > 256
-    {
-      return Err(ProfilerError::Invalid(
-        "use nonempty counter names and units up to 256 bytes".into(),
-      ));
-    }
-
-    if !names.insert(name.clone()) {
-      return Err(ProfilerError::Invalid(format!(
-        "counter {name} has multiple definitions"
-      )));
-    }
-    if !application {
-      continue;
-    }
-
-    config.metrics.push(MetricDefinition {
-      id: MetricId(config.metrics.len() as u32 + 1),
-      key: name,
-      unit,
-      stream: Stream::Application,
-      kind: MetricKind::Counter,
-      aggregation: match rule {
-        CounterAggregation::Last => Aggregation::Last,
-        CounterAggregation::Sum => Aggregation::Sum,
-        CounterAggregation::Maximum => Aggregation::Maximum,
-        CounterAggregation::Count => Aggregation::Count,
-      },
-    });
-  }
+  register_counters(&mut config, &mut names, builder.counters, application)?;
 
   #[cfg(feature = "profiling-runtime")]
   if runtime {
@@ -348,16 +406,7 @@ pub(super) fn build(
     snapshots: lambda_profiler::recording::Snapshots::default(),
     history: history.then_some(limits),
     #[cfg(feature = "profiling-runtime")]
-    automatic: (mode == super::CaptureMode::Automatic).then(|| HitchPolicy {
-      threshold_ns: builder
-        .hitch_threshold
-        .unwrap_or(std::time::Duration::from_millis(50))
-        .as_nanos() as u64,
-      tail_ns: builder
-        .capture_tail
-        .unwrap_or(std::time::Duration::from_secs(2))
-        .as_nanos() as u64,
-    }),
+    automatic,
     mode,
     application,
     #[cfg(feature = "profiling-runtime")]
@@ -1120,6 +1169,49 @@ mod tests {
 
   use super::*;
   use crate::profiling;
+
+  /// Keep default and custom trigger durations identical in frame pacing
+  /// and in the metadata that explains a capture after the session ends.
+  #[test]
+  fn automatic_policy_matches_session_metadata() {
+    use std::time::Duration;
+
+    let defaults =
+      ProfilerBuilder::new().with_mode(profiling::CaptureMode::Automatic);
+    let custom = ProfilerBuilder::new()
+      .with_mode(profiling::CaptureMode::Automatic)
+      .with_hitch_threshold(Duration::from_millis(15))
+      .with_capture_tail(Duration::ZERO);
+
+    for (builder, threshold_ns, tail_ns) in [
+      (defaults, 50_000_000, 2_000_000_000),
+      (custom, 15_000_000, 0),
+    ] {
+      let profiler = builder.build().unwrap();
+      let policy = profiler.automatic.unwrap();
+      let metadata = &profiler.config.metadata;
+
+      assert_eq!(policy.threshold_ns, threshold_ns);
+      assert_eq!(policy.tail_ns, tail_ns);
+      assert_eq!(metadata.threshold_ns, Some(threshold_ns));
+      assert_eq!(metadata.tail_ns, Some(tail_ns));
+    }
+  }
+
+  /// Trigger settings must leave rolling saves under manual control.
+  #[test]
+  fn rolling_history_omits_automatic_settings() {
+    let profiler = ProfilerBuilder::new()
+      .with_mode(profiling::CaptureMode::Rolling)
+      .with_hitch_threshold(std::time::Duration::from_millis(15))
+      .with_capture_tail(std::time::Duration::ZERO)
+      .build()
+      .unwrap();
+
+    assert!(profiler.automatic.is_none());
+    assert!(profiler.config.metadata.threshold_ns.is_none());
+    assert!(profiler.config.metadata.tail_ns.is_none());
+  }
 
   /// A guard fits the two identifiers it carries, including the idle case.
   #[test]

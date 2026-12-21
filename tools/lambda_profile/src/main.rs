@@ -43,7 +43,10 @@ fn publish(
   encode: impl FnOnce(&mut BufWriter<File>) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
   let temporary = path.with_added_extension("partial");
-  if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+  if let Some(parent) = path
+    .parent()
+    .filter(|directory| !directory.as_os_str().is_empty())
+  {
     fs::create_dir_all(parent)
       .map_err(|error| format!("{}: {error}", parent.display()))?;
   }

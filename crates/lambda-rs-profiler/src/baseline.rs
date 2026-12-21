@@ -351,8 +351,10 @@ impl Baseline {
       label(&context.mode)?;
       label(&context.platform)?;
     }
-    if let Some(scope) =
-      self.stack_policy.as_ref().and_then(|p| p.scope.as_ref())
+    if let Some(scope) = self
+      .stack_policy
+      .as_ref()
+      .and_then(|policy| policy.scope.as_ref())
     {
       label(scope)?;
     }

@@ -364,6 +364,23 @@ impl ProfilerBuilder {
       ));
     }
 
+    self.validate_memory_settings()?;
+    self.validate_capture_settings(mode)?;
+    self.validate_detail_settings()?;
+    self.validate_streams()?;
+
+    return Ok(mode);
+  }
+
+  /// Check heap instrumentation and process sampling independently.
+  ///
+  /// # Returns
+  /// Success when every requested memory option has a compatible stream.
+  ///
+  /// # Errors
+  /// Reports unsupported streams, conflicting settings, invalid stack
+  /// filters or a sampling interval outside the supported range.
+  fn validate_memory_settings(&self) -> Result<(), ProfilerError> {
     if let Some(policy) = self.allocation_stacks {
       if !cfg!(feature = "profiling-allocation-stacks")
         || !self.selected(ProfileStream::AllocationStacks)
@@ -446,6 +463,23 @@ impl ProfilerBuilder {
       }
     }
 
+    return Ok(());
+  }
+
+  /// Check capture durations and continuous recording support.
+  ///
+  /// # Arguments
+  /// - `mode` - Mode resolved from the builder and launch settings.
+  ///
+  /// # Returns
+  /// Success when the selected mode and both durations are representable.
+  ///
+  /// # Errors
+  /// Reports an invalid threshold or tail, or missing segment support.
+  fn validate_capture_settings(
+    &self,
+    mode: CaptureMode,
+  ) -> Result<(), ProfilerError> {
     if self.hitch_threshold.is_some_and(|duration| {
       duration.is_zero() || duration.as_nanos() > i64::MAX as u128
     }) {
@@ -470,6 +504,17 @@ impl ProfilerBuilder {
       ));
     }
 
+    return Ok(());
+  }
+
+  /// Check diagnostics and detailed probes against the selected streams.
+  ///
+  /// # Returns
+  /// Success when each requested probe can run with this configuration.
+  ///
+  /// # Errors
+  /// Identifies the first missing stream, feature or subsystem.
+  fn validate_detail_settings(&self) -> Result<(), ProfilerError> {
     if self.render_errors
       && (!cfg!(feature = "profiling-render-errors")
         || !self.selected(ProfileStream::Render))
@@ -487,6 +532,7 @@ impl ProfilerBuilder {
           "select the {stream:?} stream before requesting detail"
         )));
       }
+
       match stream {
         ProfileStream::Audio
           if cfg!(all(
@@ -537,12 +583,24 @@ impl ProfilerBuilder {
       }
     }
 
+    return Ok(());
+  }
+
+  /// Check explicit stream selections against the compiled subsystems.
+  ///
+  /// # Returns
+  /// Success for the implicit defaults or a supported nonempty selection.
+  ///
+  /// # Errors
+  /// Reports an empty selection or the first unavailable stream.
+  fn validate_streams(&self) -> Result<(), ProfilerError> {
     if let Some(selected) = &self.streams {
       if selected.is_empty() {
         return Err(ProfilerError::Invalid(
           "select at least one profiling stream".into(),
         ));
       }
+
       for stream in selected {
         let missing = match stream {
           ProfileStream::AllocationStacks
@@ -598,13 +656,14 @@ impl ProfilerBuilder {
           }
           _ => continue,
         };
+
         return Err(ProfilerError::Invalid(format!(
           "enable the lambda-rs {missing} feature to record {stream:?}"
         )));
       }
     }
 
-    return Ok(mode);
+    return Ok(());
   }
 
   /// With no list, availability is implicit. Heap streams still need opt-in.

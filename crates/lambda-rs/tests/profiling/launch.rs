@@ -262,10 +262,18 @@ fn exercise(case: &str) {
           .build()
           .unwrap();
         assert_eq!(profiler.mode(), CaptureMode::Automatic);
+
         let recording = profiler.start().unwrap();
         profiling::marker!("no_complete_frame");
         let directory = recording.stop().unwrap().wait().unwrap();
-        assert!(directory.join("summary.json").is_file());
+
+        // Persist the effective policy even when no frame triggers a save.
+        let summary: serde_json::Value = serde_json::from_slice(
+          &fs::read(directory.join("summary.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(summary["metadata"]["threshold_ns"], 15_000_000);
+        assert_eq!(summary["metadata"]["tail_ns"], 0);
         assert!(!directory.join("captures").exists());
         fs::remove_dir_all(directory.parent().unwrap()).unwrap();
         return;

@@ -144,6 +144,42 @@ impl ManualConfig {
     }
     return trace::check_dictionary(&self.metrics);
   }
+
+  /// Check the dictionary and storage mode before assigning a session.
+  ///
+  /// # Arguments
+  /// - `rolling` - Whether this recording retains a rolling window.
+  ///
+  /// # Returns
+  /// Success when the configured buffers and dictionary fit the mode.
+  ///
+  /// # Errors
+  /// Reports invalid capacities, incompatible storage modes or a metric
+  /// dictionary that the selected recording format cannot represent.
+  fn validate_recording(&self, rolling: bool) -> Result<(), SessionError> {
+    self.validate_limits()?;
+    if self.metrics.len() > 65_536 {
+      return Err(SessionError::Invalid("specify at most 65536 metrics"));
+    }
+
+    if self.continuous && (!cfg!(feature = "segments") || rolling) {
+      return Err(SessionError::Invalid(
+        "continuous output requires segments and excludes rolling history",
+      ));
+    }
+    if self.continuous
+      && self
+        .metrics
+        .iter()
+        .any(|metric| metric.key.len() > 256 || metric.unit.len() > 256)
+    {
+      return Err(SessionError::Invalid(
+        "continuous metric names and units must fit in 256 bytes each",
+      ));
+    }
+
+    return Ok(());
+  }
 }
 
 /// A setup, registration, recording or persistence failure.
@@ -452,25 +488,7 @@ impl ManualSession {
       .map_err(|_| SessionError::Busy)?;
     let reservation = Reservation;
 
-    config.validate_limits()?;
-    if config.metrics.len() > 65_536 {
-      return Err(SessionError::Invalid("specify at most 65536 metrics"));
-    }
-    if config.continuous && (!cfg!(feature = "segments") || rolling.is_some()) {
-      return Err(SessionError::Invalid(
-        "continuous output requires segments and excludes rolling history",
-      ));
-    }
-    if config.continuous
-      && config
-        .metrics
-        .iter()
-        .any(|metric| metric.key.len() > 256 || metric.unit.len() > 256)
-    {
-      return Err(SessionError::Invalid(
-        "continuous metric names and units must fit in 256 bytes each",
-      ));
-    }
+    config.validate_recording(rolling.is_some())?;
 
     let session = next_session()?;
     let mut metadata = config.metadata;

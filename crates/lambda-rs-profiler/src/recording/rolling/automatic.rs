@@ -81,6 +81,17 @@ struct Part {
   reasons: Vec<Hitch>,
 }
 
+/// Link a later hitch to the preceding capture without replaying its events.
+#[derive(Clone, Copy)]
+struct CompletedPart {
+  /// Identity shared by all parts of this logical capture.
+  capture: u64,
+  /// Sequence number of the part that closed the capture.
+  number: u64,
+  /// Exclusive end of the covered interval in session nanoseconds.
+  end_ns: u64,
+}
+
 /// Track the active capture and the last published interval across sweeps.
 #[derive(Default)]
 pub(super) struct Automatic {
@@ -88,10 +99,9 @@ pub(super) struct Automatic {
   pub(super) watermark: u64,
   /// Mutable history and tail for the current group of hitches.
   active: Option<Part>,
-  /// Capture identifier, part number and exclusive end in nanoseconds. Keep
-  /// only the last completed tail. Monotonic trigger times and a fixed history
-  /// mean no older, disjoint group can overlap again.
-  last: Option<(u64, u64, u64)>,
+  /// Only the latest tail can overlap a future request because trigger
+  /// times increase and the history duration stays fixed.
+  last_completed: Option<CompletedPart>,
   /// Publication strategy shared with manual history saves.
   publisher: Writer,
   /// Outstanding publication whose result must be collected before reuse.
@@ -140,12 +150,10 @@ impl History {
     }
 
     let previous = automatic
-      .last
-      .filter(|(_, _, until)| requested_start < i128::from(*until));
-    let (capture, previous_part, covered) = match previous {
-      Some((capture, number, until)) => (capture, Some(number), until),
-      None => (self.number + 1, None, 0),
-    };
+      .last_completed
+      .filter(|part| requested_start < i128::from(part.end_ns));
+    let capture = previous.map_or_else(|| self.number + 1, |part| part.capture);
+    let covered = previous.map_or(0, |part| part.end_ns);
     let start = hitch
       .at_ns
       .saturating_sub(self.duration_ns)
@@ -173,7 +181,7 @@ impl History {
 
     automatic.active = Some(Part {
       capture,
-      previous_part,
+      previous_part: previous.map(|part| part.number),
       requested_start,
       start,
       end,
@@ -299,7 +307,11 @@ impl Automatic {
         ));
       }
     } else {
-      self.last = Some((part.capture, *number, part.end));
+      self.last_completed = Some(CompletedPart {
+        capture: part.capture,
+        number: *number,
+        end_ns: part.end,
+      });
     }
 
     let catalog = self.publisher.1.clone();
