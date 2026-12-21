@@ -101,6 +101,20 @@ class SupervisionTests(unittest.TestCase):
             runner.main(["--frames", "1", sys.executable, str(self.executable)])
         self.assertFalse(self.log.exists())
 
+    def assert_output_directory(self, reported):
+        """A Windows child's directory can use a short name such as RUNNER~1."""
+        self.assertTrue(reported.samefile(self.root), (reported, self.root))
+
+    def test_output_directory_accepts_alias_only(self):
+        """Exercise two spellings of one directory without requiring symlinks."""
+        child = self.root / "child"
+        child.mkdir()
+        alias = child / ".."
+        self.assertNotEqual(alias, self.root.resolve())
+        self.assert_output_directory(alias)
+        with self.assertRaises(AssertionError):
+            self.assert_output_directory(child)
+
     def test_isolated_results(self):
         """Collect one machine-readable report without mixing supervisor messages."""
         output = self.root / "sample.json"
@@ -110,7 +124,7 @@ class SupervisionTests(unittest.TestCase):
                 5, 512, cwd=self.root, stdout=handle,
             )
         self.assertGreater(peak, 0)
-        self.assertEqual(Path(output.read_text().strip()), self.root.resolve())
+        self.assert_output_directory(Path(output.read_text().strip()))
         self.assert_gone(self.child.pid)
 
     def test_child_exit_during_sample_is_safe(self):
