@@ -35,7 +35,13 @@ Follow this sequence for each planned step or logically complete change.
 4. Run the step's targeted checks. Confirm that intended tests actually run
    and that results match the required behavior before advancing.
 5. Record actual results in the implementation plan when one is being
-   maintained. Commit the verified step when requested.
+   maintained. Once a planned step passes verification, commit its repository
+   changes, including new files, in a separate commit before starting the
+   next step. For standalone changes outside a plan, commit when requested.
+6. Record the step's commit identifier in the plan. For verification-only
+   steps, record the commit identifiers of the changes verified. Mark the
+   planned step complete only after verification and any required commit
+   succeed.
 
 Investigate failures against the specification and fix the actual defect.
 If a test expectation contradicts the contract, correct the test with
@@ -44,7 +50,7 @@ for issues or unresolved decisions. For blockers that cannot be resolved,
 report the affected step and pending checks. Update the plan for any
 authorized deferral.
 
-When commits are requested, inspect recent commit messages and the
+Before committing a step, inspect recent commit messages and the
 configured Git identity or requested alias. Use the repository's
 `[scope] message` format and stage only the files belonging to the step.
 Preserve the configured identity and report any mismatch with the requested

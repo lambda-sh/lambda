@@ -48,7 +48,8 @@ Record the following information for each step.
   and prerequisites where relevant.
 - The expected result, including meaningful assertions or observable
   behavior, so an agent can determine whether the step passed.
-- A place to record actual results and the commit identifier when committed.
+- A place to record actual verification results and the step's Git commit
+  identifier.
 
 For example, a registration step can implement duplicate-name validation
 and verify that registration returns the specified error while leaving
@@ -67,13 +68,18 @@ unexpectedly skipped check, or test filter that runs zero intended tests
 leaves that check open. Investigate failures and distinguish implementation
 defects, incorrect test expectations, and unavailable prerequisites.
 
-Keep the plan current during execution. Base completion on actual test
-results and record the associated commit references. When a required check
-cannot be performed, identify the affected requirement, the missing
-prerequisite, and the verification still needed.
+Require a separate Git commit for each step with repository changes,
+including new files, after its required verification passes and before the
+next step begins. Record the commit identifier in the plan and mark the step
+complete only after verification and the commit succeed. For verification-only
+steps, record the commit identifiers of the changes that were verified.
+
+Keep the plan current during execution. When a required check cannot be
+performed, identify the affected requirement, the missing prerequisite, and
+the verification still needed.
 Record a deferral only when the user authorizes proceeding with that
 remaining check.
 
-Before delivery, verify that dependencies are ordered, each step has a
-concrete completion condition, and the complete plan covers the
-specification's functional and verification requirements.
+Before delivery, verify that dependencies are ordered, each step has
+concrete verification and applicable commit requirements, and the complete
+plan covers the specification's functional and verification requirements.
