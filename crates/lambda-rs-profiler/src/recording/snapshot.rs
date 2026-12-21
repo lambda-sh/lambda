@@ -3,6 +3,9 @@
 //! Only aggregate values cross this boundary. A reader holds neither event
 //! buffers nor the publication lock while inspecting a snapshot.
 
+#[cfg(feature = "segments")]
+mod self_time;
+
 use std::{
   collections::BTreeMap,
   sync::{
@@ -108,6 +111,8 @@ pub(super) struct Publisher {
   sequence: u64,
   start_ns: u64,
   pending: bool,
+  #[cfg(feature = "segments")]
+  self_times: self_time::SelfTimes,
   scopes: BTreeMap<MetricId, ScopeTotals>,
   recent_scopes: BTreeMap<MetricId, ScopeTotals>,
   recent_gpu: BTreeMap<String, GpuTotals>,
@@ -131,6 +136,27 @@ impl Publisher {
       totals.count += 1;
       totals.inclusive_ns = totals.inclusive_ns.saturating_add(duration);
     }
+  }
+
+  /// Retain only outstanding nesting links across segment rotations.
+  #[cfg(feature = "segments")]
+  pub(super) fn observe_continuous(
+    &mut self,
+    thread: crate::ThreadId,
+    event: Event,
+  ) {
+    self.observe(event);
+    self.self_times.observe(thread, event);
+  }
+
+  /// Reconcile every completed call before publishing the final snapshot.
+  #[cfg(feature = "segments")]
+  pub(super) fn continuous_totals(&self) -> Vec<ScopeTotals> {
+    let mut totals = self.scope_totals();
+    for scope in &mut totals {
+      scope.self_ns = self.self_times.total(scope.metric, scope.count);
+    }
+    return totals;
   }
 
   /// Accumulate each terminal pass once, including unavailable outcomes.

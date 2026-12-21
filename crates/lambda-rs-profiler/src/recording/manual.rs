@@ -1059,7 +1059,7 @@ impl Sink for Capture {
     #[cfg(feature = "segments")]
     if self.continuous.is_some() {
       if let Some(publisher) = &mut self.publisher {
-        publisher.observe(event);
+        publisher.observe_continuous(thread, event);
       }
       self.stream(crate::SegmentRecord::Host(thread, event));
       return;
@@ -1184,7 +1184,7 @@ impl Sink for Capture {
             captures.last().map(|entry| (entry.start_ns, entry.end_ns));
           self.summary.capture_count = captures.len();
           if let Some(publisher) = &mut self.publisher {
-            self.summary.scopes = publisher.scope_totals();
+            self.summary.scopes = publisher.continuous_totals();
             self.summary.validate().map_err(SessionError::Summary)?;
             self.summary.last_publication = publisher.publish(
               self.summary.clone(),

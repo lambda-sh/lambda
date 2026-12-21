@@ -1,6 +1,9 @@
 //! Aggregate completed spans without adding parallel work to elapsed time.
 
-use std::collections::BTreeMap;
+use std::{
+  borrow::Borrow,
+  collections::BTreeMap,
+};
 
 use serde::{
   Deserialize,
@@ -52,9 +55,9 @@ pub struct ScopeTotals {
 
 /// Subtract the union of direct child intervals exactly once. Out-of-order
 /// arrival is expected, and a missing child makes self time unknowable.
-fn exclusive_time(
+pub(crate) fn exclusive_time(
   span: &ScopeSpan,
-  children: &mut [&ScopeSpan],
+  children: &mut [impl Borrow<ScopeSpan>],
 ) -> Result<Option<u64>, SummaryError> {
   if children.len() > span.child_count as usize {
     return Err(SummaryError::Invalid(format!(
@@ -62,10 +65,11 @@ fn exclusive_time(
       span.id
     )));
   }
-  children.sort_unstable_by_key(|child| child.start_ns);
+  children.sort_unstable_by_key(|child| child.borrow().start_ns);
   let mut cursor = span.start_ns;
   let mut exclusive = 0;
   for child in children.iter() {
+    let child = child.borrow();
     if child.start_ns < span.start_ns || child.end_ns > span.end_ns {
       return Err(SummaryError::Invalid(format!(
         "child {:?} extends outside scope {:?}",
