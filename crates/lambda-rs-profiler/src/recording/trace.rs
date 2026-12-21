@@ -62,7 +62,7 @@ pub(super) fn finalize(
       return Err(SessionError::Invalid("metric stream mismatch"));
     }
     match (event.payload, kind) {
-      (Payload::Marker, MetricKind::Marker) => {}
+      (Payload::Marker | Payload::Queue { .. }, MetricKind::Marker) => {}
       (Payload::Counter(value), MetricKind::Counter) if value.is_finite() => {}
       (
         Payload::Scope {

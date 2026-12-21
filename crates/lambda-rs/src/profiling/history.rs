@@ -133,6 +133,10 @@ impl ProfileSnapshot {
 /// One host event linked to an inspected update.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameEvent {
+  /// Queue identity shared with pass and draw timings.
+  pub submission: Option<u64>,
+  /// Surface handoff identity, absent on offscreen work.
+  pub presentation: Option<u64>,
   /// Stable metric name.
   pub name: String,
   /// Original thread number.
@@ -382,6 +386,8 @@ fn inspection(detail: lambda_profiler::FrameDetail) -> FrameInspection {
         .map(|duration| (duration * 1000.0).round() as u64)
     };
     events.push(FrameEvent {
+      submission: links["submission"].as_u64(),
+      presentation: links["presentation"].as_u64(),
       name: entry["name"].as_str().unwrap_or_default().into(),
       thread: entry["tid"].as_u64().unwrap_or_default(),
       component: links["component"].as_u64(),

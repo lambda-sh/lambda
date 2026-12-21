@@ -254,6 +254,17 @@ fn decode_record(
     .ok_or_else(|| invalid("unknown metric"))?;
   let payload = match (kind, definition.kind) {
     (0, MetricKind::Marker) => Payload::Marker,
+    (4, MetricKind::Marker) if definition.stream == crate::Stream::Runtime => {
+      let submission = integer(&mut data)?;
+      if submission == 0 {
+        return Err(invalid("invalid submission identifier"));
+      }
+      let presentation = integer(&mut data)?;
+      Payload::Queue {
+        submission,
+        presentation: (presentation != 0).then_some(presentation),
+      }
+    }
     (1, MetricKind::Counter) => {
       let value = f64::from_le_bytes(field(&mut data)?);
       if !value.is_finite() {

@@ -79,7 +79,6 @@ fn publish_draws(
 pub(crate) struct Sender {
   queue: SyncSender<Submission>,
   pending: Arc<AtomicUsize>,
-  next: u64,
 }
 
 /// Worker endpoint for the bounded queue and outstanding maps.
@@ -97,7 +96,6 @@ pub(crate) fn channel() -> (Sender, Source) {
     Sender {
       queue: sender,
       pending: pending.clone(),
-      next: 1,
     },
     Source {
       queue: receiver,
@@ -223,8 +221,7 @@ impl Submission {
       let Some(sender) = &mut state.sender else {
         return;
       };
-      self.number = sender.next;
-      sender.next += 1;
+      self.number = state.submission;
       self.readback = readback;
       let count = self.count.min(PASSES);
       if !sender.enqueue(self) {

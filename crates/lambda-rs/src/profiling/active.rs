@@ -406,6 +406,8 @@ struct State {
     all(feature = "physics-2d", feature = "profiling-physics")
   ))]
   next_frame: u64,
+  #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+  submission: u64,
   #[cfg(feature = "profiling-gpu")]
   sender: Option<gpu::Sender>,
   frame: Option<FrameId>,
@@ -537,6 +539,8 @@ impl Workers {
         all(feature = "physics-2d", feature = "profiling-physics")
       ))]
       next_frame: 1,
+      #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+      submission: 0,
       #[cfg(feature = "profiling-gpu")]
       sender,
       frame: None,
@@ -908,6 +912,24 @@ pub(crate) struct RuntimeFrame {
   all(feature = "physics-2d", feature = "profiling-physics")
 ))]
 impl RuntimeFrame {
+  /// Number successful queue submissions once, before asynchronous work
+  /// can leave the render thread. Offscreen lists also consume a number.
+  #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
+  pub(crate) fn submitted() {
+    if !ManualSession::is_reserved() {
+      return;
+    }
+    with_state(|state| {
+      if state.frame.is_some() {
+        state.submission += 1;
+        #[cfg(feature = "profiling-runtime")]
+        if state.owner.runtime {
+          state.submitted();
+        }
+      }
+    });
+  }
+
   /// Set the frame identity before entering any component. A separately
   /// configured runtime must never contribute to another handle's capture.
   pub(crate) fn begin(
@@ -923,6 +945,7 @@ impl RuntimeFrame {
       return with_state(|state| {
         if !std::sync::Arc::ptr_eq(&profiler.config, &state.owner.config)
           || state.frame.is_some()
+          || state.worker
         {
           return None;
         }
@@ -1147,6 +1170,9 @@ mod tests {
     {
       let frame = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
       let _render = frame.phase(1, "runtime.component.render");
+      // Offscreen submission one has no presentation. The remaining two
+      // surface submissions must link to presentations one and two.
+      RuntimeFrame::submitted();
       for _ in 0..2 {
         RuntimeFrame::submitted();
         RuntimeFrame::presented();
@@ -1173,13 +1199,26 @@ mod tests {
     assert_eq!(metadata("runtime.component.render")["component"], 2);
     assert_eq!(metadata("test.ready")["frame"], 2);
     assert_eq!(metadata("runtime.interval_ns")["frame"], 1);
-    for counter in ["runtime.submissions", "runtime.presentations"] {
+    let links: Vec<_> = events
+      .iter()
+      .filter(|event| event["name"] == "runtime.presented")
+      .map(|event| {
+        (
+          event["lambda"]["submission"].as_u64().unwrap(),
+          event["lambda"]["presentation"].as_u64().unwrap(),
+        )
+      })
+      .collect();
+    assert_eq!(links, [(2, 1), (3, 2)]);
+    for (counter, total) in
+      [("runtime.submissions", 3.0), ("runtime.presentations", 2.0)]
+    {
       let values: Vec<_> = events
         .iter()
         .filter(|event| event["name"] == counter)
         .map(|event| event["args"]["value"].as_f64().unwrap())
         .collect();
-      assert_eq!(values, [0.0, 2.0]);
+      assert_eq!(values, [0.0, total]);
     }
     let snapshot = profiler.snapshot().unwrap();
     let window = profiling::SnapshotWindow::Cumulative;
@@ -1195,6 +1234,15 @@ mod tests {
     // Final history must preserve the exact last publication, even after
     // reopening the saved session without a running application.
     let reader = profiling::SessionReader::open(&directory).unwrap();
+    let inspected = reader.frame(snapshot.session_id(), 2).unwrap();
+    let presented: Vec<_> = inspected
+      .events
+      .iter()
+      .filter_map(|event| {
+        event.presentation.map(|number| (event.submission, number))
+      })
+      .collect();
+    assert_eq!(presented, [(Some(2), 1), (Some(3), 2)]);
     let saved = reader.snapshot();
     assert_eq!(saved.session_context(), Some(context));
     assert_eq!(saved.session_id(), snapshot.session_id());

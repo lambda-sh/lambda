@@ -54,7 +54,9 @@ impl Dictionary {
     let key = event.metric;
     let (kind, unit, aggregation) = match event.payload {
       Payload::Scope { .. } => (MetricKind::Scope, "ns", Aggregation::Sum),
-      Payload::Marker => (MetricKind::Marker, "events", Aggregation::Count),
+      Payload::Marker | Payload::Queue { .. } => {
+        (MetricKind::Marker, "events", Aggregation::Count)
+      }
       Payload::Counter(value) if value.is_finite() => {
         (MetricKind::Counter, "count", Aggregation::Last)
       }

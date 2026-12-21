@@ -66,9 +66,24 @@ pub(super) struct Activity {
   events: u64,
   submissions: u64,
   presentations: u64,
+  presentation_id: u64,
 }
 
 impl State {
+  /// Emit one link per submitted list, including offscreen work.
+  pub(super) fn submitted(&mut self) {
+    self.activity.submissions += 1;
+    self.emit(
+      Stream::Runtime,
+      "runtime.submitted",
+      self.now(),
+      Payload::Queue {
+        submission: self.submission,
+        presentation: None,
+      },
+    );
+  }
+
   /// Close the previous interval before switching the thread's frame.
   pub(super) fn start_update(&mut self, policy: EventLoopPolicy) {
     let start = self
@@ -197,26 +212,26 @@ impl RuntimeFrame {
     });
   }
 
-  /// Observe the actual queue submission, independent of component count.
-  pub(crate) fn submitted() {
-    if !ManualSession::is_reserved() {
-      return;
-    }
-    with_state(|state| {
-      if state.frame_scope.is_some() {
-        state.activity.submissions += 1;
-      }
-    });
-  }
-
   /// Count a presentation only after handing the frame to the surface.
   pub(crate) fn presented() {
     if !ManualSession::is_reserved() {
       return;
     }
     with_state(|state| {
-      if state.frame_scope.is_some() {
+      if state.frame.is_some() && state.owner.runtime {
+        // RenderContext presents synchronously after the successful
+        // submission. Acquisition retries never reach this boundary.
         state.activity.presentations += 1;
+        state.activity.presentation_id += 1;
+        state.emit(
+          Stream::Runtime,
+          "runtime.presented",
+          state.now(),
+          Payload::Queue {
+            submission: state.submission,
+            presentation: Some(state.activity.presentation_id),
+          },
+        );
       }
     });
   }

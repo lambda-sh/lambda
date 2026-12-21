@@ -273,7 +273,7 @@ impl Catalog {
           .get(&event.metric)
           .ok_or(SessionError::Invalid("unknown segment metric"))?;
         let valid = match (event.payload, definition.kind) {
-          (Payload::Marker, MetricKind::Marker) => true,
+          (Payload::Marker | Payload::Queue { .. }, MetricKind::Marker) => true,
           (Payload::Counter(value), MetricKind::Counter) => value.is_finite(),
           (Payload::Scope { start, .. }, MetricKind::Scope) => {
             start <= event.time

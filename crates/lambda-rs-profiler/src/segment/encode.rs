@@ -54,6 +54,7 @@ impl SegmentRecord {
     bytes.push(match self {
       Self::Host(_, event) => match event.payload {
         Payload::Marker => 0,
+        Payload::Queue { .. } => 4,
         Payload::Counter(_) => 1,
         Payload::Scope { .. } => 2,
       },
@@ -72,6 +73,13 @@ impl SegmentRecord {
         bytes.extend_from_slice(&event.metric.0.to_le_bytes());
         match event.payload {
           Payload::Marker => {}
+          Payload::Queue {
+            submission,
+            presentation,
+          } => {
+            bytes.extend_from_slice(&submission.to_le_bytes());
+            bytes.extend_from_slice(&presentation.unwrap_or(0).to_le_bytes());
+          }
           Payload::Counter(value) => {
             bytes.extend_from_slice(&value.to_le_bytes())
           }

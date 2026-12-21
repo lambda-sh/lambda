@@ -25,6 +25,13 @@ use crate::{
 pub enum Payload {
   /// An instantaneous occurrence.
   Marker,
+  /// A queue submission or the surface presentation it produced.
+  Queue {
+    /// One-based identifier shared with asynchronous device measurements.
+    submission: u64,
+    /// Present only after a successful surface handoff.
+    presentation: Option<u64>,
+  },
   /// A numeric sample in the definition's unit.
   Counter(f64),
   /// A completed scope. The enclosing event carries its end timestamp.
@@ -161,7 +168,17 @@ pub(crate) fn trace_event(thread: ThreadId, event: Event, name: &str) -> Value {
     "ts": event.time.0 as f64 / 1000.0,
   });
   match event.payload {
-    Payload::Marker => {
+    Payload::Marker | Payload::Queue { .. } => {
+      if let Payload::Queue {
+        submission,
+        presentation,
+      } = event.payload
+      {
+        entry["lambda"]["submission"] = json!(submission);
+        if let Some(identity) = presentation {
+          entry["lambda"]["presentation"] = json!(identity);
+        }
+      }
       entry["ph"] = json!("I");
       entry["s"] = json!("t");
     }

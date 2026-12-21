@@ -232,7 +232,7 @@ impl Prepared {
         batch.submitted = true;
       }
     }
-    #[cfg(feature = "profiling-runtime")]
+    #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
     crate::profiling::RuntimeFrame::submitted();
     #[cfg(feature = "profiling-gpu")]
     if let Some(submission) = self.submission {

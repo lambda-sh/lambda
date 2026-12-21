@@ -103,13 +103,29 @@ fn mixed(root: &Path) {
     payload,
     ..marker
   }));
+  assert!(writer.record_named(Event {
+    metric: "runtime.presented",
+    stream: Stream::Runtime,
+    payload: Payload::Queue {
+      submission: 4,
+      presentation: Some(2)
+    },
+    ..marker
+  }));
   identity.set(session.id()).unwrap();
   drop(writer);
   let path = session.stop().wait().unwrap();
   let reader = SessionReader::open(&path).unwrap();
-  assert_eq!(reader.index().captures.len(), 4);
+  assert_eq!(reader.index().captures.len(), 5);
   let frame = reader.frame(*identity.get().unwrap(), FrameId(7)).unwrap();
-  assert_eq!(frame.events.len(), 3);
+  assert_eq!(frame.events.len(), 4);
+  let link = frame
+    .events
+    .iter()
+    .find(|event| event["name"] == "runtime.presented")
+    .unwrap();
+  assert_eq!(link["lambda"]["submission"], 4);
+  assert_eq!(link["lambda"]["presentation"], 2);
   assert_eq!(frame.events[0]["name"], "update");
   assert_eq!(frame.events[0]["lambda"]["component"], 3);
   assert_eq!(frame.passes[0]["duration_ns"], 77);
