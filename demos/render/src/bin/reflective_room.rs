@@ -10,7 +10,8 @@
 //!   reflection appears as if seen in a mirror.
 //! - Phase 4: Render the normal, unreflected cube above the floor.
 //!
-//! The pass enables depth testing/clears and 4x MSAA for smoother edges.
+//! One pitched camera projects the stencil mask, reflection, floor,
+//! and cube. Press I or K to change pitch and S to toggle the stencil.
 
 use lambda::{
   component::Component,
@@ -29,6 +30,7 @@ use lambda::{
       Properties,
       Usage,
     },
+    camera::Camera,
     command::RenderCommand,
     mesh::{
       Mesh,
@@ -46,8 +48,6 @@ use lambda::{
     render_pass::RenderPassBuilder,
     scene_math::{
       compute_model_matrix,
-      compute_perspective_projection,
-      compute_view_matrix,
       SimpleCamera,
     },
     shader::{
@@ -64,7 +64,6 @@ use lambda::{
       VertexBuilder,
       VertexElement,
     },
-    viewport::ViewportBuilder,
     ResourceId,
   },
   runtime::start_runtime,
@@ -74,6 +73,7 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_render::perspective::PerspectiveView;
 
 // ------------------------------ SHADER SOURCE --------------------------------
 
@@ -189,6 +189,7 @@ impl Component<ComponentResult, String> for ReflectiveRoomExample {
     &mut self,
     render_context: &mut lambda::render::RenderContext,
   ) -> Result<ComponentResult, String> {
+    (self.width, self.height) = render_context.surface_size();
     logging::info!("Attaching ReflectiveRoomExample");
 
     // Build resources according to current toggles via the shared path.
@@ -295,11 +296,16 @@ impl Component<ComponentResult, String> for ReflectiveRoomExample {
       }
     }
     // Camera
-    let camera = SimpleCamera {
+    let parameters = SimpleCamera {
       position: [0.0, self.camera_height, self.camera_distance],
       field_of_view_in_turns: 0.24,
       near_clipping_plane: 0.1,
       far_clipping_plane: 100.0,
+    };
+    let Some(camera) =
+      PerspectiveView::new(parameters, self.width, self.height)
+    else {
+      return Vec::new();
     };
 
     // Cube animation
@@ -313,25 +319,19 @@ impl Component<ComponentResult, String> for ReflectiveRoomExample {
       1.0,
     );
 
-    // View: pitch downward, then translate by camera position (R * T)
-    let rot_x: [[f32; 4]; 4] = lambda::math::matrix::rotate_matrix(
+    // Apply inverse translation first so pitch rotates about the camera.
+    let inverse_pitch: [[f32; 4]; 4] = lambda::math::matrix::rotate_matrix(
       lambda::math::matrix::identity_matrix(4, 4),
       [1.0, 0.0, 0.0],
       -self.camera_pitch_turns,
     )
     .expect("rotation axis must be a unit axis vector");
-    let view = rot_x.multiply(&compute_view_matrix(camera.position));
-    let projection = compute_perspective_projection(
-      camera.field_of_view_in_turns,
-      self.width.max(1),
-      self.height.max(1),
-      camera.near_clipping_plane,
-      camera.far_clipping_plane,
-    );
-    let mvp = projection.multiply(&view).multiply(&model);
+    let camera = camera.with_view_rotation(inverse_pitch);
+    let view_projection = camera.view_projection_matrix();
+    let model_to_clip = view_projection.multiply(&model);
 
     // Compute reflected transform only if stencil/reflection is enabled.
-    let (model_reflect, mvp_reflect) = if self.stencil_enabled {
+    let (model_reflect, reflection_to_clip) = if self.stencil_enabled {
       // Reflection across the (possibly tilted) floor plane that passes
       // through the origin. Build the plane normal by rotating +Y by the
       // configured floor tilt around X.
@@ -347,12 +347,11 @@ impl Component<ComponentResult, String> for ReflectiveRoomExample {
         [-2.0 * nz * nx, -2.0 * nz * ny, 1.0 - 2.0 * nz2, 0.0],
         [0.0, 0.0, 0.0, 1.0],
       ];
-      let mr = s_mirror.multiply(&model);
-      let mvp_r = projection.multiply(&view).multiply(&mr);
-      (mr, mvp_r)
+      let reflected = s_mirror.multiply(&model);
+      (reflected, view_projection.multiply(&reflected))
     } else {
       // Unused in subsequent commands when stencil is disabled.
-      (lambda::math::matrix::identity_matrix(4, 4), mvp)
+      (lambda::math::matrix::identity_matrix(4, 4), model_to_clip)
     };
 
     // Floor model: plane through origin, tilted slightly around X for clarity
@@ -364,9 +363,7 @@ impl Component<ComponentResult, String> for ReflectiveRoomExample {
       self.floor_tilt_turns,
     )
     .expect("rotation axis must be a unit axis vector");
-    let mvp_floor = projection.multiply(&view).multiply(&model_floor);
-
-    let viewport = ViewportBuilder::new().build(self.width, self.height);
+    let floor_to_clip = view_projection.multiply(&model_floor);
 
     let mut cmds: Vec<RenderCommand> = Vec::new();
 
@@ -389,18 +386,10 @@ impl Component<ComponentResult, String> for ReflectiveRoomExample {
       {
         cmds.push(RenderCommand::BeginRenderPass {
           render_pass: pass_id_mask,
-          viewport: viewport.clone(),
+          viewport: camera.viewport().clone(),
         });
         cmds.push(RenderCommand::SetPipeline {
           pipeline: pipe_floor_mask,
-        });
-        cmds.push(RenderCommand::SetViewports {
-          start_at: 0,
-          viewports: vec![viewport.clone()],
-        });
-        cmds.push(RenderCommand::SetScissors {
-          start_at: 0,
-          viewports: vec![viewport.clone()],
         });
         cmds.push(RenderCommand::SetStencilReference { reference: 1 });
         cmds.push(RenderCommand::BindVertexBuffer {
@@ -411,7 +400,7 @@ impl Component<ComponentResult, String> for ReflectiveRoomExample {
           pipeline: pipe_floor_mask,
           offset: 0,
           bytes: Vec::from(immediate_data_to_words(&ImmediateData {
-            mvp: mvp_floor.transpose(),
+            mvp: floor_to_clip.transpose(),
             model: model_floor.transpose(),
           })),
         });
@@ -427,7 +416,7 @@ impl Component<ComponentResult, String> for ReflectiveRoomExample {
     let pass_id_color = self.pass_id_color.expect("color pass not set");
     cmds.push(RenderCommand::BeginRenderPass {
       render_pass: pass_id_color,
-      viewport: viewport.clone(),
+      viewport: camera.viewport().clone(),
     });
 
     if self.stencil_enabled {
@@ -444,7 +433,7 @@ impl Component<ComponentResult, String> for ReflectiveRoomExample {
           pipeline: pipe_reflected,
           offset: 0,
           bytes: Vec::from(immediate_data_to_words(&ImmediateData {
-            mvp: mvp_reflect.transpose(),
+            mvp: reflection_to_clip.transpose(),
             model: model_reflect.transpose(),
           })),
         });
@@ -470,7 +459,7 @@ impl Component<ComponentResult, String> for ReflectiveRoomExample {
         pipeline: pipe_floor_visual,
         offset: 0,
         bytes: Vec::from(immediate_data_to_words(&ImmediateData {
-          mvp: mvp_floor.transpose(),
+          mvp: floor_to_clip.transpose(),
           model: model_floor.transpose(),
         })),
       });
@@ -493,7 +482,7 @@ impl Component<ComponentResult, String> for ReflectiveRoomExample {
       pipeline: pipe_normal,
       offset: 0,
       bytes: Vec::from(immediate_data_to_words(&ImmediateData {
-        mvp: mvp.transpose(),
+        mvp: model_to_clip.transpose(),
         model: model.transpose(),
       })),
     });
@@ -541,8 +530,8 @@ impl Default for ReflectiveRoomExample {
       pipe_reflected: None,
       pipe_floor_visual: None,
       pipe_normal: None,
-      width: 800,
-      height: 600,
+      width: 0,
+      height: 0,
       elapsed: 0.0,
       msaa_samples: 4,
       stencil_enabled: true,

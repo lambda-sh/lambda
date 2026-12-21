@@ -17,10 +17,19 @@ rules from `AGENTS.md`.
 - Use the specification as the source of intended behavior. Highlight
   conflicting or incomplete requirements that would prevent reliable
   implementation or verification.
-- Store the plan in the location requested by the user. When a separate
-  Lambda workspace document is requested, use the available workspace
-  document tools and include a link to the repository specification. For
-  durable repository Markdown, apply `long-lived-docs-authoring`.
+
+## Store the plan
+
+- Create and maintain local implementation plans in `docs/plans/`. Create
+  the directory if needed. Use `<feature>-implementation-plan.md` for new
+  plans and update an existing plan in place when revising it.
+- Link from the plan to its specification using a relative path. Keep
+  plans local to the worktree. Git ignores `docs/plans/`. Do not stage
+  or commit plans or link to them from tracked documents or indexes.
+- If the user requests another location, follow that request. For a
+  separate Lambda workspace document, use the available workspace
+  document tools and link to the repository specification. Apply
+  `long-lived-docs-authoring` to durable repository Markdown.
 
 ## Plan verifiable steps
 

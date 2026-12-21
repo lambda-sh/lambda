@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-19T20:59:25Z"
-version: "0.1.3"
+last_updated: "2026-12-21T00:43:59Z"
+version: "0.3.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "0866429912b15e2385e83d0d7c1c8be22c7e671c"
+repo_commit: "edbfad605aa58cb5d48aa5f866b3de9b13d3a0a1"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -36,6 +36,7 @@ demos/
   minimal/  # Smallest window + render context demo
   physics/  # Physics demos (2D rigid bodies, colliders)
   render/   # Rendering demos (validation flags, advanced passes)
+  shared/   # Camera framing shared by rendering and physics demos
 ```
 
 ## Running Demos
@@ -60,6 +61,7 @@ Physics demos (requires `physics-2d`, enabled by default in the demo crate):
 cargo run -p lambda-demos-physics --bin physics_falling_quad
 cargo run -p lambda-demos-physics --bin physics_rigid_bodies_2d
 cargo run -p lambda-demos-physics --bin physics_colliders_2d
+cargo run -p lambda-demos-physics --bin physics_collision_events_2d
 ```
 
 Render demos:
@@ -85,6 +87,94 @@ cargo run -p lambda-demos-render --bin triangle --features validation-strict
 cargo run -p lambda-demos-render --bin triangle --features validation-all
 ```
 
+### Camera resources
+
+The 2D rendering and physics scenes use
+[`lambda::render::camera::CameraBinding`](../crates/lambda-rs/src/render/camera/binding.rs)
+for the view uniform. Add its layout when building a pipeline, upload
+the current camera when the view changes, and record its bind command
+before scene draws. The demos share a [framing helper](shared/camera.rs)
+that adjusts zoom to fit a two-unit square during resize.
+
+The perspective examples continue to demonstrate their explicit
+model-view-projection data paths through the shared camera interface.
+
+### Physics scenes
+
+The camera fits the same two-unit square in every window. Resize while
+the simulation runs. Motion and contacts stay in world units.
+
+- The [falling quad](physics/src/bin/physics_falling_quad.rs) bounces
+  at a center height of −0.8 and remains square.
+- In [rigid bodies](physics/src/bin/physics_rigid_bodies_2d.rs), press
+  Space to push both dynamic bodies up. The static body remains fixed
+  while the kinematic body moves and rotates.
+- In [colliders](physics/src/bin/physics_colliders_2d.rs), check that
+  circles remain round, the purple compound shape moves together, and
+  objects touch the sloped ramp. Press Space to compare the two densities.
+- In [collision events](physics/src/bin/physics_collision_events_2d.rs),
+  wait for the ball to settle and change color. Check the terminal for
+  `Collision Started`. Press Space to launch it and verify `Collision Ended`.
+
+### 2D camera
+
+The [camera demo](render/src/bin/camera_2d.rs) draws an origin cross,
+an orange square, and a marker at the last clicked world point.
+
+```sh
+cargo run -p lambda-demos-render --bin camera_2d
+```
+
+- Before moving the camera, press R. The view should stay unchanged.
+  For an 800 by 600 window at 2×, the square starts 150 physical pixels
+  to the right of the cross.
+- Click the square. The turquoise marker should appear under the cursor.
+- Press Right repeatedly to pan until the square disappears. It should
+  clip gradually at the left edge. Press Left to bring it back with
+  the marker still attached.
+- Press R to reset the view, Z to double the zoom, and Q to rotate the
+  camera a quarter turn. The square should appear below the cross at
+  twice its original distance.
+- Resize the window, move the pointer, and click again. The square
+  should stay square and the marker should still align with the click.
+
+### Triangle scenes
+
+The [single triangle](render/src/bin/triangle.rs) stays centered as
+the window changes size. The [four triangles](render/src/bin/triangles.rs)
+share a camera and keep their own colors, positions, and scales. Hold A
+to move the small red triangle out from behind the white one. WASD
+moves only the red triangle. The colors stay constant.
+
+The [offscreen demo](render/src/bin/offscreen_post.rs) projects the
+same triangle into a texture. Compare both windows at equal sizes.
+The triangle should point down and stay centered after repeated resizes.
+The final pass samples the whole texture without applying the camera again.
+
+### Quad scenes
+
+- [Indexed drawing](render/src/bin/indexed_multi_vertex_buffers.rs)
+  combines separate position and color streams into a square.
+- [Instanced drawing](render/src/bin/instanced_quads.rs) projects all
+  100 instances through one view. Check for even spacing in both axes.
+- [Textured quad](render/src/bin/textured_quad.rs) uses a centered square
+  viewport. The checkerboard should stay centered and square on resize.
+
+### Perspective scenes
+
+The [uniform buffer triangle](render/src/bin/uniform_buffer_triangle.rs)
+uses a [demo adapter](render/src/perspective.rs) for the existing
+perspective settings. The triangle should spin about its center without
+a jump at startup. Its pivot should stay fixed as the window resizes.
+
+- [Immediate data](render/src/bin/immediates.rs) sends the same triangle
+  transform through immediate data. Compare its pivot with the uniform demo.
+- The [textured cube](render/src/bin/textured_cube.rs) keeps a checkerboard
+  on each rotating face. Closer faces should hide farther ones.
+- In the [reflective room](render/src/bin/reflective_room.rs), use I and K
+  to change camera pitch. Press S twice to hide and restore the reflection.
+  Check that the reflection stays on the floor as pitch changes.
+
 ### Input mapping
 
 The [input mapping demo](render/src/bin/input_mapping.rs) requires the
@@ -93,6 +183,9 @@ The [input mapping demo](render/src/bin/input_mapping.rs) requires the
 ```sh
 cargo run -p lambda-demos-render --features input-mapping --bin input_mapping
 ```
+
+Resize the window. The track and counter should remain centered and
+keep their proportions. Mouse logs use physical window coordinates.
 
 - Hold D or Right to move the marker right. Add A or Left to stop. Release
   the rightward key to move left.
@@ -114,5 +207,12 @@ selection on each wakeup. Continuous motion requires regular updates.
 
 ## Changelog
 
+- 0.3.0 (2026-12-21) — Use the public camera binding in the 2D rendering,
+  input, and physics scenes.
+
+- 0.2.2 (2026-12-20) — Check startup and reset on scaled displays.
+
+- 0.2.1 (2026-12-20) — Explain camera framing and controls in scene demos.
+- 0.2.0 (2026-12-20) — Document the 2D camera demo and picking checks.
 - 0.1.3 (2026-12-19) — Add the input mapping demo, controls, and loop
   policy options.

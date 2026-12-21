@@ -1,5 +1,6 @@
 //! Move with A/D or the arrow keys. Space and the left mouse button share
 //! one selection action. Raw mouse events also log each physical position.
+//! The camera fits the entire track and counter on every usable resize.
 
 #![allow(clippy::needless_return)]
 
@@ -15,6 +16,7 @@ use lambda::{
     EventMask,
     Mouse,
     VirtualKey,
+    WindowEvent,
   },
   input::{
     InputBinding,
@@ -83,6 +85,8 @@ struct InputDemo {
   /// Number of frames in which the selection action became held.
   selections: u32,
 
+  /// Last physical dimensions, including a suspended zero-size window.
+  size: (u32, u32),
   /// Rendering resources created on attachment and cleared on detachment.
   display: Option<display::Display>,
 }
@@ -91,9 +95,26 @@ impl Component<ComponentResult, String> for InputDemo {
   /// Returns the categories required by the movement and selection bindings.
   ///
   /// # Returns
-  /// The combined keyboard and mouse subscription mask.
+  /// Keyboard and mouse bindings plus window events for the camera.
   fn event_mask(&self) -> EventMask {
-    return self.input.required_event_mask();
+    return self.input.required_event_mask() | EventMask::WINDOW;
+  }
+
+  /// Records physical dimensions before the next scene pass.
+  ///
+  /// # Arguments
+  /// - `event`: Window state change delivered by the runtime.
+  ///
+  /// # Returns
+  /// Success after recording any resize, including suspension.
+  ///
+  /// # Errors
+  /// This handler does not return errors.
+  fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
+    if let WindowEvent::Resize { width, height } = *event {
+      self.size = (width, height);
+    }
+    return Ok(());
   }
 
   /// Exposes the demo's state for automatic runtime input processing.
@@ -174,7 +195,7 @@ impl Component<ComponentResult, String> for InputDemo {
   /// `ComponentResult::Success` after creating the display.
   ///
   /// # Errors
-  /// This handler does not return errors.
+  /// Propagates failure to create the camera uniform.
   ///
   /// # Panics
   /// May panic if the renderer cannot compile the shaders or create
@@ -183,7 +204,8 @@ impl Component<ComponentResult, String> for InputDemo {
     &mut self,
     context: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
-    self.display = Some(display::Display::new(context));
+    self.size = context.surface_size();
+    self.display = Some(display::Display::new(context)?);
 
     return Ok(ComponentResult::Success);
   }
@@ -191,17 +213,18 @@ impl Component<ComponentResult, String> for InputDemo {
   /// Builds render commands for the current marker and selection count.
   ///
   /// # Arguments
-  /// - `context`: Active render context used to obtain the surface dimensions.
+  /// - `context`: Active render context used for camera uploads.
   ///
   /// # Returns
   /// Commands for drawing the display, or an empty vector before attachment.
   fn on_render(&mut self, context: &mut RenderContext) -> Vec<RenderCommand> {
-    let Some(display) = &self.display else {
+    let Some(display) = &mut self.display else {
       return Vec::new();
     };
 
     return display.draw(
-      context.surface_size(),
+      context,
+      self.size,
       self.position,
       self.selections,
       self.input.is_action_held("select"),
@@ -273,4 +296,71 @@ fn main() -> Result<(), String> {
     })
     .build()
     .run();
+}
+
+#[cfg(test)]
+mod tests {
+  use std::time::Instant;
+
+  use lambda::events::{
+    Events,
+    Key,
+  };
+
+  use super::*;
+
+  /// Window events must not displace the mapped controls. Opposing
+  /// directions cancel, and resetting focus clears movement and selection
+  /// without counting a second press when Space and the mouse overlap.
+  #[test]
+  fn resizing_keeps_mapped_actions_and_focus_reset() {
+    let mut demo = InputDemo {
+      input: controls().unwrap(),
+      ..InputDemo::default()
+    };
+    assert!(demo
+      .event_mask()
+      .contains(EventMask::WINDOW | EventMask::KEYBOARD | EventMask::MOUSE));
+
+    let key = |key| Events::Keyboard {
+      event: Key::Pressed {
+        scan_code: 0,
+        virtual_key: Some(key),
+      },
+      issued_at: Instant::now(),
+    };
+    let elapsed = Duration::from_millis(50);
+    demo.input.process_event(&key(VirtualKey::KeyD));
+    demo.input.process_event(&key(VirtualKey::Space));
+    demo.on_update(&elapsed).unwrap();
+    demo.input.end_frame();
+    let moved = demo.position;
+    assert!(moved > 0.0);
+
+    for (width, height) in [(0, 0), (400, 720)] {
+      demo
+        .on_window_event(&WindowEvent::Resize { width, height })
+        .unwrap();
+      assert_eq!(demo.size, (width, height));
+    }
+
+    demo.input.process_event(&key(VirtualKey::ArrowLeft));
+    demo.input.process_event(&Events::Mouse {
+      event: Mouse::Pressed {
+        button: Button::Left,
+        x: 70.5,
+        y: 10.0,
+        device_id: 0,
+      },
+      issued_at: Instant::now(),
+    });
+    demo.on_update(&elapsed).unwrap();
+    assert_eq!(demo.position, moved);
+    assert_eq!(demo.selections, 1);
+
+    demo.input.reset();
+    demo.on_update(&elapsed).unwrap();
+    assert_eq!(demo.position, moved);
+    assert!(!demo.input.is_action_held("select"));
+  }
 }
