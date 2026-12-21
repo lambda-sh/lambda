@@ -3,31 +3,38 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-03-25T16:39:52Z"
-version: "0.1.18"
+last_updated: "2026-12-20T22:49:30Z"
+version: "0.1.48"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "f3c56aaa0985993cc7e751865913e7a2ef27040e"
+winit_version: "0.29.15"
+repo_commit: "7e02e5b1370f33db18d0f3b3709f4ee36f890382"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
-tags: ["guide", "features", "validation", "cargo", "audio", "physics"]
+tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
 ---
 
 ## Overview
-This document enumerates the primary Cargo features exposed by the workspace
-relevant to rendering, validation, audio, and physics behavior. It defines
-defaults, relationships, and expected behavior in debug and release builds.
+This guide covers rendering, validation, audio, physics, and profiling.
+Each crate lists its Cargo features, defaults, dependencies, and expected
+runtime costs.
 
 ## Table of Contents
 - [Overview](#overview)
 - [Defaults](#defaults)
 - [lambda-rs](#lambda-rs)
+  - [Profiling](#profiling)
 - [lambda-rs-platform](#lambda-rs-platform)
+  - [Profiling probes](#profiling-probes)
+- [lambda-rs-profiler](#lambda-rs-profiler)
 - [Changelog](#changelog)
 
 ## Defaults
+- All profiling features default to **off in debug and release**. Enabling
+  a feature compiles support for a measurement. Applications start recording
+  separately and explicitly install an allocator wrapper for heap tracking.
+  The tables list costs while active unless they specify an idle cost.
 - Workspace defaults prefer `wgpu` on supported platforms and `naga` for shader compilation.
 - Debug builds enable all validations unconditionally via `debug_assertions`.
 - Release builds enable only cheap safety checks by default; validation logs and per-draw checks MUST be enabled explicitly via features.
@@ -146,6 +153,683 @@ Usage examples
 - Enable only MSAA validation in release:
   - `cargo test -p lambda-rs --features render-validation-msaa`
 
+### Profiling
+
+Enable `profiling-core` to start a manual recording and use timed scopes,
+counters, and markers. The `profiling` bundle includes `profiling-core`,
+`profiling-runtime`, `profiling-render`, `profiling-gpu`, `profiling-physics`,
+`profiling-audio`, `profiling-resources`, and `profiling-continuous`.
+The `profiling-all` bundle
+includes `profiling`,
+`profiling-runtime-detail`,
+`profiling-render-detail`, `profiling-gpu-detail`, `profiling-render-errors`,
+`profiling-physics-detail`, `profiling-audio-detail`, `profiling-allocator`,
+`profiling-allocations`, `profiling-allocation-scopes`,
+`profiling-allocation-stacks`, and `profiling-heap-baseline`.
+Compiled-out probes skip argument evaluation. When no session is active,
+compiled probes check a shared flag and skip thread-local lookups, clock
+reads, and argument evaluation. During recording, probes check thread
+registration and copy events into a fixed buffer. The session uses the
+macOS uptime clock where available and Rust's monotonic `Instant` elsewhere.
+The consumer aggregates counters using the latest observed
+value unless the application selects another rule with
+[`ProfilerBuilder::with_counter`](specs/runtime/profiler.md#optional-application-measurements).
+
+Use `ProfilerBuilder::new()` for manual control independent of the
+environment. Call `ProfilerBuilder::from_env()` to read `LAMBDA_PROFILE`
+and `LAMBDA_PROFILE_DIR` once. Explicit builder calls override both
+settings before validation. The environment defaults to `off`, which
+keeps capture disabled and skips device queries. Choose `manual` to
+prepare the profiler and call `start()` when the workload begins.
+Choose `rolling` to start recent history when an attached application
+runtime launches. Choose `automatic` with `profiling-runtime` to save
+hitches during play. Choose `continuous` with `profiling-continuous`
+to retain detail throughout a run. The builder rejects unavailable modes
+and empty paths.
+An unset directory uses `.cache/lambda/profiles`.
+
+```rust
+use lambda::profiling::{CaptureMode, ProfileStream, ProfilerBuilder};
+
+let profiler = ProfilerBuilder::from_env()
+  .with_streams(&[ProfileStream::Application])
+  .build()?;
+if profiler.mode() == CaptureMode::Manual {
+  let recording = profiler.start()?;
+  lambda::profiling::marker!("level.loaded");
+  recording.stop()?.wait()?;
+}
+```
+
+`with_streams` selects a nonempty set of compiled sources. The default
+excludes heap tracking and includes application probes, runtime timings with `profiling-runtime`,
+CPU rendering with `profiling-render`, pass results with `profiling-gpu`,
+physics measurements with `profiling-physics` and `physics-2d`, enabled
+audio paths with `profiling-audio`, and process sampling with
+`profiling-resources`. Omitted application probes skip
+argument evaluation. Omitting the GPU stream skips its query request
+and readback queue. Use `with_limits(RecordingLimits { ... })` to change
+the defaults of 16 threads, 1,024 queued events per thread, and 65,536
+retained events. The builder checks the thread registry limit of 4,096,
+positive sizes, and address space limits before recording starts.
+
+`start_runtime` waits on return for recordings stopped or dropped on the
+runtime thread, including when the runtime returns an error. A retained
+recording remains under application control. Stop it explicitly and call
+`wait()` outside callbacks to obtain the saved path or the write error.
+Direct `run()` callers manage their own completion handles.
+
+Use `CaptureMode::Rolling` for repeatable saves during a single session.
+Set the duration and per-window byte limit with `with_history`. The
+defaults are five seconds and 16 MiB. The event limit also applies. Each
+entry reserves space for the largest permitted pass label, so host-only
+traces can reach the entry limit before using all the bytes. The worker
+reserves one rolling buffer. One additional frozen window and bounded
+serialization storage are needed during a save.
+
+Windowless callers can use `recording.save_recent()` after `start()`.
+For a runtime-owned session, retain a clone of the attached profiler and
+call `profiler.save_recent()` on the recording thread. Both return a
+`CaptureCompletion`. A pending save rejects a second request immediately.
+Wait outside callbacks to obtain the capture directory. If the application
+started the session before launch, it still owns the stop request.
+
+Each accepted save writes `captures/<number>/trace.json` under its session.
+The `lambda.window` object records requested and actual half-open ranges
+in nanoseconds from session start. A negative requested start means the
+session began inside the requested interval. Normal eviction shortens
+available history without adding losses. Check `lambda.gaps` for missing
+observations. Stopping completes pending saves and writes `summary.json`.
+Unsaved rolling detail expires when the session ends.
+
+For a gradual slowdown, attach a profiler built with
+`ProfilerBuilder::from_env()` and launch with `LAMBDA_PROFILE=continuous`.
+An attached runtime starts and stops the session. A standalone application
+can select `CaptureMode::Continuous` and call `start()` and `stop()` itself.
+Compiling the feature leaves continuous recording inactive until requested.
+
+The consumer rotates after `min(max_events, 4096)` records and flushes a
+partial segment at stop. Four batches can wait behind the disk writer.
+When the queue fills, the consumer discards a batch and reports losses by
+thread and stream. Counters and frame trends continue to update. Inspect
+`ProfileSnapshot::dropped` during play and `continuous_output()` on the
+final snapshot for written bytes, records, segments, queue losses, and
+records left `unsaved` by a storage failure.
+
+Use `with_segment_byte_limit(bytes)` to cap the total size of continuous
+segments, including headers and checksums. The value must be positive.
+The default allows up to 65,536 segments without a separate byte cap.
+Reserve additional space for the session index and summary. If the next
+segment would exceed the budget or a write fails, the writer stops saving
+detail. The completion error names the file and last saved range. Keep a
+profiler handle to read the final snapshot even if the disk is full.
+
+After an interruption, call `SessionReader::recover(directory)`. Check
+`issues()` for gaps and `last_saved()` for the last verified range before
+inspecting frames with `frame(number)`. Recovery reads each complete
+segment independently, including files beyond an older index. It leaves
+the originals unchanged and skips partial files.
+
+Use `ProfilerBuilder::with_session_context` to supply the application build,
+workload, hardware, resolution, and presentation mode for comparisons.
+The recorder adds platform, stream selections, sampling policy, and limits.
+Each finalized session contains `summary.json` and `index.json`. The index
+links frame ranges to completed traces or binary segments. Open the
+session directory with
+`lambda::profiling::SessionReader::open` and call `snapshot()` to query the
+final publication without loading events. Use `frame(session, frame)` to
+inspect retained scopes, counters, markers, and GPU passes.
+
+Use `frame_trends()`, `frame_peak()`, and `frame_percentile(99)` on live
+or saved snapshots. A lookup decodes one trace at a time, with a 128 MiB
+limit per JSON trace. The consumer bounds the history at 128 buckets and
+65,536 duration entries. Compacted percentile estimates have at most
+0.2% relative error over observed frames. Check `estimated` and stream
+coverage separately. The peak time and frame number stay exact.
+`SessionReader::exact_frame_percentile` reads complete retained detail.
+When detail expires, the summary still provides the peak and distribution.
+
+Automatic capture uses the same history limits. By default a complete
+frame of at least 50 ms saves five seconds of history and two seconds
+after the hitch. Keep the runtime stream enabled. For a lower threshold
+or a longer tail, configure the attached handle before launching.
+
+```rust
+use std::time::Duration;
+
+use lambda::profiling::{CaptureMode, ProfilerBuilder};
+
+let profiler = ProfilerBuilder::new()
+  .with_mode(CaptureMode::Automatic)
+  .with_hitch_threshold(Duration::from_millis(35))
+  .with_capture_tail(Duration::from_secs(3))
+  .build()?;
+```
+
+`Poll` measures consecutive update starts. `Wait` and `WaitUntil` subtract
+measured idle time. If the wait duration is unavailable or inconsistent,
+Lambda uses active frame work and marks `runtime.wait_unknown`. The runtime
+reuses frame timestamps and queues one fixed-size reason per hitch.
+The worker copies history and retains an active part and at most one
+automatic part being written. Each part bounds observations and reasons
+by the history entry limit. Repeated hitches can increase disk use.
+
+Inspect `lambda.window.automatic` in each trace. Group parts by session
+and `capture`, then follow `previous_part` back through the numbered
+directories. A true `continues` means the current tail needed another
+part. A later overlapping hitch can still extend a completed capture.
+Each part contributes distinct events and `reasons` even when timestamps
+overlap. Check the final actual end for a tail cut short by shutdown.
+
+With `profiling-core`, call `Profiler::snapshot()` on any clone to read
+a `ProfileSnapshot` without waiting. The worker publishes aggregate
+measurements every 100 ms and after the final device drain. The first
+pending device result can trigger an earlier publication. Session and
+sequence numbers distinguish restarts from skipped updates. A snapshot
+exposes stream coverage, dropped measurements, counters, scope timings,
+and pass totals. Check `gpu_pending()` before treating results as complete.
+Exclusive scope time requires final reconciliation of child timings.
+
+Use `SnapshotWindow::Cumulative` for totals and `SnapshotWindow::Recent`
+for results processed since the previous publication. A late pass counts
+when resolved. Its trace still identifies the originating frame.
+Snapshots retain aggregate data only. The worker copies aggregates on
+publication and keeps one current version. Readers may hold three distinct
+versions across clones. A read can return `None` before publication, during
+replacement, or at this limit. Release an old version and retry on a later
+update. Recording continues while a reader holds a view.
+
+With `profiling-runtime`, pass a clone of the profiler to
+`ApplicationRuntimeBuilder::with_profiler` before starting the runtime.
+During a recording, each update assigns a frame identifier and measures
+active work, component updates, and render preparation. Each measured
+phase adds clock reads and a buffered event. A failed update skips
+render preparation. The frame's active work excludes time between updates.
+
+`runtime.startup` measures setup before the event loop. The next update
+closes `runtime.interval_ns` for the preceding frame. The first start,
+the final partial interval, and time across suspension contribute no
+partial samples. The trace marks suspension and resume. Wait durations
+use `runtime.wait_ns` for event-driven sleep, `runtime.deadline_wait_ns`
+for a scheduled wake, and `runtime.cancelled_wait_ns` for an earlier event.
+
+Compare `runtime.updates`, `runtime.submissions`, and
+`runtime.presentations` to distinguish updates without draws from
+multiple surface presentations. Counts include completed operations in
+each update. `ProfileSnapshot::presentation_rate` divides presentations
+by elapsed seconds. It returns no rate for missing or lost runtime data.
+
+Standard recording batches event counts and dispatch time between
+updates as `runtime.events` and `runtime.dispatch_ns`. Individual event
+timings require both `profiling-runtime-detail` and
+`ProfilerBuilder::with_detail(&[ProfileStream::Runtime])`. Detail is off
+by default, even in `profiling-all`. Each event adds a category scope.
+Each listener, attach, or detach callback adds a component scope. Instance
+numbers start at one in component registration order.
+
+To check a manual capture, run the demo for six updates and use the printed
+directory for `<session>`. The demo accepts a positive update count with
+`--frames N`. Omit the argument to close the window manually.
+Append `--fail-first-update` to both commands to verify the error path.
+Use `--smoke` in place of `--capture` to run without recording.
+
+```sh
+cargo run -p lambda-demos-minimal --bin minimal \
+  --features lambda-rs/profiling-runtime -- --capture --frames 6
+cargo run -p lambda-rs-profiler --example verify_component_trace -- <session>
+```
+
+Compare the two shutdown listeners with and without `--runtime-detail`.
+Both runs preserve listener order. Only the detailed run records separate
+`runtime.component.event` scopes. Both components return empty command
+lists, so each update has zero presentations.
+
+```sh
+cargo run -p lambda-demos-minimal --bin minimal \
+  --features lambda-rs/profiling-runtime-detail -- \
+  --capture --frames 6 --two-components --runtime-detail
+```
+
+Enable `profiling-render` to measure acquisition, encoding, queue
+submission, and presentation on the CPU. Compare `render.attempts` with
+`render.skipped`, `render.rejected`, and `render.encoded_draws`.
+Only nonempty draws in lists handed to the queue without a known error
+contribute to `render.draws` and `render.instances`. These counts cannot
+establish GPU completion.
+
+Enable `profiling-render-detail` and select
+`ProfilerBuilder::with_detail(&[ProfileStream::Render])` to time individual
+CPU commands. Each named pass shares its label with the recorder. Find
+`render.pass/<label>` or the unnamed `render.pass` in a trace. Match its
+`lambda.scope` to each command's `lambda.parent` on that thread, then sort
+commands by `lambda.scope` to recover entry order even when timestamps tie.
+Use `lambda.component` to identify the component that issued the commands.
+
+Each `render.command.*` or `render.upload.*` scope adds clock reads and
+one event. A timed draw can still fail validation. Use the standard
+counters to check how much work reached the queue. Immediate data uploads
+occur within a pass. Buffer and texture uploads during component setup can
+precede the first frame.
+
+Add `profiling-render-errors` and call
+`ProfilerBuilder::with_render_error_tracking(true)` to check encoding and
+submission for backend errors. Checks are off by default. Look for
+`render.backend_checks` alongside `render.backend_errors`. An unresolved
+check produces a gap. A reported error excludes that list from handoff
+counts and identifies the phase and error category.
+
+In automatic mode the instancing demo pauses for 80 ms on update four
+and exits after eight updates. Find `instanced.demo_hitch` in the capture
+and check for one indexed draw with 100 instances. Add
+`lambda-rs/profiling-render-errors` to the features and append
+`-- --render-errors` to repeat with diagnostics.
+
+```sh
+LAMBDA_PROFILE=automatic cargo run -p lambda-demos-render --bin \
+  instanced_quads --features \
+  lambda-rs/profiling-render,lambda-rs/profiling-runtime
+```
+
+To inspect command order, add `lambda-rs/profiling-render-detail` to the
+demo features and append `-- --render-detail`. Look for the viewport,
+pipeline, buffer bindings, and `render.command.draw_indexed` under
+`render.pass/instanced-grid`.
+
+Use the `instanced` and `offscreen` benchmark scenes for timing comparisons
+without the artificial hitch. Run `--mode off` in a default build, then
+`--mode inactive`, `--mode rolling`, and `--mode automatic` with
+`profiling-render` and `profiling-runtime`. Use `--mode errors` with
+`profiling-render-errors` for a separate rolling run with diagnostics.
+Use `--mode detail` with `profiling-render-detail` to measure command
+timings separately.
+
+Keep the benchmark window visible. Each run uses
+`RenderContext::try_render` to verify 256 warmup presentations and every
+subsequent update, even in a compiled-out control. An occluded surface,
+skipped presentation, or rendering error invalidates the run. Repeat the
+matched runs together. The extra update closes the last measured interval.
+A presentation means the renderer called `present`. It cannot confirm
+that the display showed the frame.
+
+Enable `profiling-gpu` and attach a profiler before device creation to
+measure render passes independently of CPU phase timing. The two-pass
+demo records 60 updates with this feature and prints the session path.
+
+```sh
+cargo run -p lambda-demos-render --bin offscreen_post --features \
+  lambda-rs/profiling-gpu,lambda-rs/profiling-runtime
+```
+
+Inspect `gpu` in `summary.json` for counts and total nanoseconds per label.
+In `trace.json`, `lambda.gpu_passes` links each duration to its session,
+frame, submission, and pass. A device duration alone cannot place the
+pass on the CPU timeline. Check `Recording::pending_gpu_passes()` during
+recording. The worker allows up to 250 ms for final readbacks and reports
+timeouts, invalid results, exhausted queries, and failed maps separately.
+A full handoff queue or capture buffer produces a gap.
+
+Append `-- --no-timestamps` to exercise
+`ProfilerBuilder::with_gpu_timestamps(false)`. The demo keeps the CPU
+trace and marks pass timing disabled. An adapter without timestamp
+support reports unsupported passes. Use `-- --inactive` to prepare a
+device without recording. The optional `--frames N` argument also prints
+update intervals for comparison with a build that omits profiling.
+
+Enable `profiling-gpu-detail` and select
+`ProfilerBuilder::with_detail(&[ProfileStream::Gpu])` to check whether
+the device can measure individual draws. The feature enables
+`profiling-gpu`. The runtime requests the extra capability at device
+creation. To check a device with the same two-pass scene, run
+
+```sh
+cargo run -p lambda-demos-render --bin offscreen_post --features \
+  lambda-rs/profiling-gpu-detail -- --gpu-detail
+```
+
+Read `PassStatistics::draw_support` through `ProfileSnapshot::gpu_pass`,
+or look for `draw_support` alongside each pass in the summary and trace.
+Without a detail request the field is absent. A pass-only device reports
+`unsupported` alongside its measured pass duration. `--no-timestamps`
+reports `disabled`. An unusable clock reports `invalid_period` and a label
+with different reports across devices shows `mixed` in aggregates.
+`available` confirms device support. This stage records capabilities
+only. It allocates no draw query storage and emits no draw durations.
+[Diagnostic replay](specs/runtime/profiler.md#diagnostic-replay-on-apple-silicon)
+remains a separate experiment.
+
+Keep the two-pass demo visible during release comparisons. On macOS,
+prefix the benchmark command with `caffeinate -d` to prevent display
+sleep during the run. Check every run for render errors, including the
+inactive and compiled-out controls. If the renderer reports
+`Surface(Occluded)`, discard the comparison and repeat with the window
+visible. The runtime can finish all updates without submitting any GPU
+work. For a supported recording of `N` updates, verify `N` measured
+durations for each pass and zero gaps before comparing frame intervals.
+
+Enable `profiling-physics` alongside `physics-2d` to time each public
+`PhysicsWorld2D::step`. Neither profiling feature enables the simulation.
+Each step adds one to `physics.steps` and counts new contact starts and
+ends in `physics.collisions` before the application reads them.
+`physics.bodies` reports the latest live count for the world that stepped,
+including fixed and sleeping bodies. It stays at two if the same two
+bodies advance four times in one update.
+
+Enable `profiling-physics-detail` and select
+`.with_detail(&[ProfileStream::Physics])` to time each backend substep,
+point query, bounding box query, and raycast. The collision demo selects
+detail when compiled and launched in automatic mode.
+
+```sh
+LAMBDA_PROFILE=automatic cargo run -p lambda-demos-physics --bin \
+  physics_collision_events_2d --features \
+  lambda-rs/profiling-physics-detail,lambda-rs/profiling-runtime
+```
+
+Find `physics.demo_hitch` in update 60 of the 90-update capture. The demo
+pauses for 80 ms before four world steps. Each step contains four
+`physics.substep` spans. The delay falls outside those spans. Update 75
+launches the ball so the trace includes contact and separation. Without
+automatic capture the demo keeps its interactive controls.
+
+For a repeatable headless comparison, run the `profiler_overhead` benchmark
+with `--scene physics --frames 10000`. Build with `physics-2d` for
+`--mode off`, add `profiling-physics` for `--mode inactive` and
+`--mode recording`, then add `profiling-physics-detail` for `--mode detail`.
+After 256 warmup steps, each interval covers one step with four substeps,
+a raycast, and event delivery. Check the final state checksum, collision
+count, and recording gaps before comparing the intervals.
+
+Enable `profiling-audio` with the audio paths your application uses.
+Neither audio profiling feature enables a decoder or opens a device.
+
+- With `audio-sound-buffer-wav` or `audio-sound-buffer-vorbis`, inspect
+  `audio.decode_wav` and `audio.decode_ogg`. Timings include failed decode
+  attempts. Reads from disk precede decoding.
+- With `audio-output-device`, inspect `audio.enumerate_devices` and
+  `audio.device_init`. The **Audio callbacks** track records each completed
+  buffer's duration and budget. The summary reports the maximum
+  `audio.callback_ns`, latest `audio.budget_ns`, total `audio.callbacks`,
+  and total `audio.overrun_risks`. A 480-frame stereo buffer at 48,000
+  frames per second allows 10 ms. Exceeding that budget signals risk.
+  Confirm an underrun separately with the output backend.
+- With `audio-playback`, `audio.plays` counts accepted play and resume
+  commands. `audio.queue_failures` counts rejected commands, including
+  best-effort controls. Enable `profiling-audio-detail` and select
+  `.with_detail(&[ProfileStream::Audio])` to time individual playback
+  calls, including volume, pitch, looping, and transport controls.
+
+The callback checks one flag while inactive. While recording, it reads
+the clock twice and publishes a fixed-size record. The worker computes
+the budget and updates the counters. Each session can hold 128 pending
+buffer records shared across devices. Full storage drops a measurement
+and reports an audio gap. Four separate buffers allow a new session to
+begin while older sessions drain. If all four are busy, wait for a
+previous recording to finish before starting another.
+
+Run a windowless manual recording to hear a two-second 440 Hz tone. The
+demo closes the device and prints the session directory after publication.
+
+```sh
+LAMBDA_PROFILE=manual cargo run -p lambda-demos-audio --bin sine_wave \
+  --features lambda-rs/profiling-audio
+```
+
+Enable `profiling-resources` to sample process memory without installing
+an allocator wrapper. The recorder requests a sample at startup and waits
+one second after each result by default. Adjust the interval with
+`ProfilerBuilder::with_process_memory_interval`. The minimum is one
+millisecond. Shorter intervals increase system calls and trace volume.
+Selecting streams without `ProfileStream::Resources` skips the worker.
+
+`ProfileSnapshot::process_memory()` reports the platform metric, bytes,
+interval, and age at publication. A reading older than one interval is
+stale. A pending first query, an unavailable reading, or an unsupported
+platform has no byte value. A failed query leaves earlier counter samples
+in the trace. The worker handles one query at a time so a slow call
+cannot block frame processing or trigger a burst of overdue samples.
+
+macOS reports resident size, Linux reports the resident set from
+`VmRSS`, and Windows reports the process working set. Compare the same
+measure across runs. These values can include shared pages and memory
+outside the allocator. Adding them to heap totals would double count
+some memory.
+
+The same stream counts logical storage created on the recording thread
+during the session. Read `memory.logical.tracked_bytes` through
+`ProfileSnapshot::counter` with `SnapshotWindow::Cumulative`. The
+`memory.logical.partial` flag is 1 because preexisting allocations and
+other threads are outside this count. Start recording before building the
+renderer to include startup resources. Check for resource gaps before
+using a total.
+
+The gauges under `memory.logical` distinguish `buffer_bytes` (initialized
+payload), `texture_bytes` (sampled textures), `resolve_bytes` (single-sample
+color targets), `color_bytes` (color attachments), and `depth_bytes`.
+The profiler estimates four bytes per depth sample, including stencil
+when present. These sizes exclude driver padding and physical residency.
+
+Creation and final release update the affected gauge and total. Views and
+cloned handles share one charge. A bind group retains its tracked backing
+handles until its last clone drops. Recording adds metadata to the
+resource handles and retains the relevant binding lists. It never scans
+resources during a frame. A restart excludes releases from older sessions.
+
+Enable `profiling-allocator` to wrap the application's global allocator.
+If the application already installs one, wrap that allocator in its existing
+declaration. For example, an application using Rust's system allocator
+can install the wrapper once at crate scope.
+
+```rust
+use std::alloc::System;
+use lambda::profiling::ProfilingAllocator;
+
+#[global_allocator]
+static ALLOCATOR: ProfilingAllocator<System> =
+  ProfilingAllocator::new(System);
+```
+
+The installed wrapper checks activity while idle. During recording, it
+guards against recursive observation with fixed thread-local storage
+and forwards every request to the inner allocator. The wrapper alone
+does not collect allocation totals or stacks.
+
+Enable `profiling-allocations` to count successful heap requests across
+threads. Call `ProfilerBuilder::with_allocation_totals(true)` or include
+`ProfileStream::Allocations` in an explicit stream list. Both standard
+and zeroed requests count once. A successful resize releases the old size
+and allocates the new size. Failed requests leave the counts unchanged.
+
+Start recording outside time-sensitive callbacks. Heap capture waits for
+the profiler's worker threads to initialize before counting requests.
+Rolling and automatic heap captures reuse a prepared writer so saving a
+window does not start a new thread during measurement.
+
+Run the [level buffer example](../crates/lambda-rs/examples/profile_level.rs)
+to record a one-mebibyte allocation and release.
+
+```sh
+cargo run -p lambda-rs --example profile_level --features profiling-allocations
+```
+
+Read `ProfileSnapshot::allocation_totals()` for cumulative requests, frees,
+and bytes. The `heap` field in `summary.json` preserves integer counts.
+On-demand tracking leaves the starting and ending balances unknown.
+Freeing storage allocated before recording can make the net change negative.
+Before starting, check `Profiler::allocator_diagnostic()`. A message means
+the selected heap streams need a request through `ProfilingAllocator`.
+If the wrapper is missing, install it around the global allocator and
+restart the application. The affected streams report unsupported coverage.
+Process memory and logical resources continue recording independently.
+The diagnostic returns `None` if no heap stream needs the wrapper or the
+profiler has observed a wrapped request.
+
+The hook updates fixed atomic counters. The worker publishes cumulative
+`heap.*` trace counters when totals change. Their timestamps identify
+the observation of a batch. Check `skipped` and the stream gaps for
+incomplete observations. Four sessions can retain counters while their
+workers finish. Wait for an earlier completion if all four are busy.
+
+To find where allocations originate, enable `profiling-allocation-scopes`,
+install the wrapper, and select `ProfileStream::AllocationScopes` with
+`with_streams`. Selecting that stream alone keeps application timing, heap
+totals, and stack tracing off. Bind the result of `profiling::scope!` until
+the work finishes. Standard phases of compiled runtime, rendering, audio,
+and physics probes also supply scope names with their timing streams off.
+
+Read `ProfileSnapshot::allocation_scopes()` for cumulative counts and
+requested bytes by subsystem and label. For example, if a loader requests
+32 bytes, its child requests 128 bytes, and the loader then requests 64
+bytes, the loader accounts for 96 bytes and the child for 128. Each
+successful resize counts its new size once. A free on another thread adds
+no allocation. Requests outside a registered scope share an unscoped group.
+
+The profiler reserves 256 distinct subsystem and label pairs per session.
+It assigns a slot on scope entry, then reads the thread-local slot during
+allocation. Invalid labels or an exhausted registry cause visible gaps.
+Inspect `dropped(ProfileStream::AllocationScopes)` for missing observations.
+The session summary and full manual trace preserve `allocation_scopes`.
+A shorter rolling window omits these session-wide aggregates.
+
+To identify individual allocation sites, enable
+`profiling-allocation-stacks`, install the wrapper, and select
+`ProfileStream::AllocationStacks`. By default, this samples the first
+request in each block of 1,024 eligible requests. For a focused capture,
+use a policy to walk every request of at least 64 KiB inside a texture
+loader. Include the stack stream in any explicit stream list.
+
+```rust
+use lambda::profiling::{AllocationStackPolicy, ProfilerBuilder};
+
+let profiler = ProfilerBuilder::new()
+  .with_allocation_stacks(AllocationStackPolicy {
+    every: 1,
+    minimum_bytes: 64 * 1024,
+    scope: Some("game.texture"),
+    ..Default::default()
+  })
+  .build()?;
+```
+
+The allocator excludes audio callbacks and filters successful requests by
+size and innermost scope before sampling. The zero-based sample position
+is `seed % every` in each block. Concurrent requests can arrive in different
+orders. Scope filtering works with timing and attribution disabled.
+Enabling stacks leaves heap totals independent.
+
+Each recording allows up to 256 attempts and 32 frames per walk. Lower
+`capacity` or `depth` to reduce work. Further selections increment
+`dropped` without walking. A worker resolves symbols and preserves raw
+addresses when names are unavailable. Only macOS on Apple Silicon has a
+verified walker. Other targets report unsupported selections.
+
+Inspect `ProfileSnapshot::allocation_stacks()` for eligibility, selected
+requests, truncated samples, failures, and excluded callbacks. The summary
+and full manual trace store the policy and samples in `allocation_stacks`.
+Keep these files local because addresses and symbol names can identify
+application code. Rolling windows omit session-wide stack samples.
+
+To track live requested bytes between recordings, enable
+`profiling-heap-baseline` and opt in when installing the global allocator.
+This feature works independently of `profiling-allocations`.
+
+```rust
+use std::alloc::System;
+use lambda::profiling::ProfilingAllocator;
+
+#[global_allocator]
+static ALLOCATOR: ProfilingAllocator<System> =
+  ProfilingAllocator::new(System).with_startup_accounting();
+```
+
+Read `ALLOCATOR.startup_heap()` even when no session is running.
+`StartupHeap::Live(bytes)` counts storage requested through the wrapper
+across all threads, including the Rust runtime and profiler. Each successful
+operation updates the balance, including calls between captures. A wrapper
+created without the startup option returns `StartupHeap::Disabled`.
+
+With allocation totals enabled, `starting_bytes` records the balance on
+entry to `Profiler::start`, before recorder setup. `ending_bytes` adds the
+observed session change to that balance. This excludes setup, background
+recorder work, and teardown from the change. A session starting at 500 MB
+that allocates 80 MB and frees 100 MB ends at 480 MB. Earlier allocation
+sites remain unknown.
+
+A missed operation or invalid balance makes `startup_heap()` return
+`StartupHeap::Incomplete` for the rest of the process. Affected snapshots
+and saved totals set `startup_incomplete` and leave both balances unknown.
+Session counts remain available. Check `skipped` for gaps during capture.
+
+For the simulation benchmark, run `profiler_overhead` with `--mode off`
+in the default build. Build with `profiling-runtime` to compare
+`--mode inactive` and `--mode recording` using the same inputs. This
+workload measures one application scope per simulation step. Compare
+absolute times alongside percentage changes when a clock tick represents
+a significant fraction of the step. The [release benchmarks](specs/runtime/profiler.md#performance-considerations)
+also cover standard engine probes and frame pacing.
+
+Applications enable `profiling` for standard measurements or select
+individual features. Each profiling feature automatically enables
+`profiling-core` through its Cargo dependencies. Each detail feature also
+enables the corresponding standard feature. For example, selecting
+`profiling-render-detail` also enables `profiling-render` and `profiling-core`.
+
+The profiler measures central processing unit (CPU) time, graphics
+processing unit (GPU) time, and memory. Audio and physics probes apply
+only to subsystems already enabled by the application. Allocation totals,
+scope attribution, call stacks, and startup accounting each enable
+`profiling-allocator` independently. See the
+[profiler specification](specs/runtime/profiler.md#cargo-features)
+for the complete feature relationships.
+
+| Feature                       | Purpose                                                                                             | Expected runtime cost                                      |
+| ----------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `profiling-core`              | Capture controls, application probes, snapshots, short traces. Enables `lambda-rs-profiler/record`. | Per-event recording and background aggregation.            |
+| `profiling-runtime`           | Frame intervals, waits, component phases.                                                           | Clock reads and events per phase.                          |
+| `profiling-runtime-detail`    | Individual dispatches and operations.                                                               | Additional timings per operation.                          |
+| `profiling-render`            | CPU rendering phases, draws, instances.                                                             | Phase timings and count updates.                           |
+| `profiling-render-errors`     | Check encoding and submission for backend errors via `profile-render-errors`.                       | Error scopes and checks per phase when requested.          |
+| `profiling-render-detail`     | Draw encoding, state, uploads.                                                                      | Events per command and upload.                             |
+| `profiling-gpu`               | Pass timings via `profile-gpu-timestamps`.                                                          | Query pairs, pooled storage, asynchronous readback.        |
+| `profiling-gpu-detail`        | Report native draw support via `profile-gpu-draw-timestamps`.                                       | Device negotiation and a capability per pass.              |
+| `profiling-physics`           | Step, body, and collision statistics with `physics-2d`.                                             | Per-step timings and counts.                               |
+| `profiling-physics-detail`    | Substep and spatial query timings.                                                                  | Extra events per substep and query.                        |
+| `profiling-audio`             | Decode, device, callback, and playback statistics for enabled audio paths.                          | Timing and bounded callback summaries.                     |
+| `profiling-audio-detail`      | Individual playback operation timings.                                                              | Additional events per operation.                           |
+| `profiling-resources`         | Process sampling via `profile-process-memory` and logical resource accounting.                      | Periodic sampling and resource lifetime updates.           |
+| `profiling-allocator`         | Expose the opt-in global allocator wrapper.                                                         | Dispatch and activity checks only when installed.          |
+| `profiling-allocations`       | Count requests, frees, and bytes.                                                                   | Updates per allocator operation.                           |
+| `profiling-allocation-scopes` | Attribute allocation volume to the active scope.                                                    | Scope tracking and lookup per allocation.                  |
+| `profiling-allocation-stacks` | Collect selected stacks via `profile-stack-capture`.                                                | Filtering and potentially expensive stack walks.           |
+| `profiling-heap-baseline`     | Optional live byte totals from startup.                                                             | Accounting on every operation, including between sessions. |
+| `profiling-continuous`        | Enable `lambda-rs-profiler/segments` for continuous recording.                                      | Queue memory and sustained background disk writes.         |
+| `profiling`                   | Combine standard probes, resource tracking, and continuous recording support.                       | Selected constituent costs only.                           |
+| `profiling-all`               | Compose `profiling`, all detail features, and all allocator features.                               | Selected constituent costs only.                           |
+
+#### Manual scope measurements
+
+On December 19, 2026, the [simulation benchmark](../crates/lambda-rs/benches/profiler_overhead/workload.rs)
+ran on an Apple M4 Max with macOS 27.0 and Rust 1.92.0. Each of 30 matched
+release trials alternated the three modes, advanced 4,096 bodies for 256
+warmup steps, and measured 10,000 steps. The table reports the median of
+the paired changes relative to the compiled-out build at the median and
+99th percentile (p99). The compiled-out median step took 1,625 ns.
+
+| Mode             | Median change | p99 change | Median cost per step |
+| ---------------- | ------------- | ---------- | -------------------- |
+| Inactive         | 0.00%         | −0.05%     | 0 ns                 |
+| Manual recording | +2.52%        | +1.86%     | +41 ns               |
+
+All 300,000 recorded scopes reached the saved summaries. The small negative
+change falls within measurement noise. The manual recording added about one
+clock tick per step. In nine separate paired tests of isolated probes,
+the median time per loop iteration fell from 2.29 ns to 0.25 ns when idle
+and from 62.50 ns to 32.77 ns when recording. The empty loop took 0.26 ns.
+
+This workload measures one optional application scope. Its median increase
+exceeds the 1% target. Step 36 still requires [standard recording](specs/runtime/profiler.md#performance-considerations)
+to add at most **1% at the median and 3% at p99** on each workload with
+**zero unexpected event loss**.
+
 ## lambda-rs-platform
 
 This crate provides platform and dependency abstractions for `lambda-rs`.
@@ -179,7 +863,156 @@ Physics
   backend (currently backed by `rapier2d`). Applications MUST NOT depend on
   `rapier2d` directly via this crate.
 
+### Profiling probes
+
+The internal `profile-gpu-timestamps` feature enables `wgpu` and lets the
+engine request pass timestamps with `GpuBuilder::with_pass_timestamps(true)`.
+The `profile-gpu-draw-timestamps` feature enables `profile-gpu-timestamps`.
+With pass timing enabled, `GpuBuilder::with_draw_timestamps(true)`
+requests in-pass support. Inspect `Gpu::draw_timestamps()` separately.
+The `profile-probes` bundle enables `profile-gpu-timestamps`,
+`profile-gpu-draw-timestamps`, `profile-render-errors`,
+`profile-process-memory`, and `profile-stack-capture`. All six features
+default to **off in debug and release**. The `profile-render-errors`
+feature requires `wgpu`. Each requested check opens three error scopes
+and polls each result once without waiting for the device.
+The `profile-process-memory` probe reads process memory in bytes on a
+dedicated worker during recording.
+
+The builder checks required rendering features first. If the adapter lacks
+timestamp support, rendering continues and `Gpu::pass_timestamps()` returns
+`Unsupported`. A supported request reports nanoseconds per device tick or
+`InvalidPeriod` for an unusable clock. Without a request, the result is
+`Disabled` and the builder skips the clock lookup. A supported request
+reserves eight batches of 32 pass pairs per device. Each batch uses a
+query set and two 512-byte buffers. Lambda resolves all written pairs in
+one batch per submission. On Metal, resolving in the render command buffer
+can read an earlier frame's end timestamp. The worker waits for a queue
+completion callback before it submits a separate resolve and copy on Metal.
+It polls without blocking and maps the results asynchronously. If all
+slots are busy, rendering proceeds and the profiler reports the gap.
+
+On Apple silicon running macOS, `profile-stack-capture` lets a caller
+record up to 32 return addresses in a prepared slot. An extra address
+detects truncation. A worker resolves symbols later, outside the allocator.
+A missing frame chain reports `Unavailable`. Other targets report
+`Unsupported` until their walkers pass the allocator checks. Without the
+feature, capture reports `Disabled`. Compiling the walker alone does not
+install an allocator or initiate sampling.
+
+Run the isolated [allocator test](../crates/lambda-rs/tests/profiling/stack_capture.rs)
+with both features to check the known site, full slots, and thread exit.
+
+```sh
+cargo test -p lambda-rs --test profiling_stack_capture \
+  --features profiling-allocator,lambda-rs-platform/profile-stack-capture
+```
+
+On macOS, run the [debugger commands](../crates/lambda-rs/tests/profiling/stack_capture.lldb)
+with `lldb -b -s crates/lambda-rs/tests/profiling/stack_capture.lldb -- <binary>`.
+Use the test binary path Cargo printed. Confirm both observation boundaries
+stop once and both native breakpoint groups resolve with zero hits. The
+first group checks allocation functions and the second checks locks and
+waits. Repeat on each newly supported system.
+
+| Feature                       | Purpose                                               | Expected runtime cost                     |
+| ----------------------------- | ----------------------------------------------------- | ----------------------------------------- |
+| `profile-render-errors`       | Check for backend errors during a render phase.       | Three error scopes per checked phase.     |
+| `profile-gpu-timestamps`      | Measure pass durations with optional queries.         | Pooled queries and asynchronous readback. |
+| `profile-gpu-draw-timestamps` | Negotiate optional in-pass timestamp support.         | One device capability check.              |
+| `profile-process-memory`      | Process memory measurement.                           | Platform calls at the sample interval.    |
+| `profile-stack-capture`       | Bounded platform stack walker.                        | Work proportional to sampled stack depth. |
+| `profile-probes`              | Compose available platform probes.                    | Selected constituent costs only.          |
+
+## lambda-rs-profiler
+
+The shared crate reads summaries without linking the engine or starting
+a recorder. Both recording features default to **off in debug and release**.
+Enabling `record` compiles the recorder. Creating it reserves one fixed
+buffer and per-stream loss counters for each configured thread slot.
+The consumer runs on one background thread. A full buffer rejects events
+and reports the count and timestamps without delaying the producer.
+
+Manual capture also reserves space for retained events. At the event limit,
+the recorder counts further losses by thread and stream. When recording
+stops, the consumer sorts and aggregates the events, encodes JavaScript
+Object Notation (JSON), and writes the files. Wait for completion outside
+callbacks before opening
+`summary.json` or the Chrome Trace file `trace.json`.
+
+| Feature      | Purpose                                            | Expected runtime cost                        |
+| ------------ | -------------------------------------------------- | -------------------------------------------- |
+| `record`     | Collect events from registered threads.            | Fixed buffers, atomics, and a worker thread. |
+| `record-all` | Combine `record` and `segments`.                   | Selected constituent costs only.             |
+| `segments`   | Extend `record` with the binary writer.            | Encoding, queue memory, and disk writes.     |
+
+Continuous mode uses a second worker and at most six batches of record
+storage, including the batch under construction and the one being written.
+Each `segments/<number>.lps` file carries its own metric and thread
+dictionary, session identity, time and frame bounds, ordered measurements,
+and Adler-32 checksum. Open one with `Segment::open` or read the session
+through `SessionReader` without enabling any recorder features.
+
 ## Changelog
+- 0.1.48 (2026-12-20) — Describe continuous storage budgets, unsaved records,
+  and read-only segment recovery.
+- 0.1.47 (2026-12-20) — Describe continuous launch, segment rotation, bounded
+  writer queues, and offline inspection.
+- 0.1.46 (2026-12-20) — Document finalized session lookup, frame trends,
+  bounded percentile estimates, and exact trace queries.
+- 0.1.45 (2026-12-20) — Explain how to check allocator availability before
+  recording and which measurements remain usable without the wrapper.
+- 0.1.44 (2026-12-20) — Document opt-in allocation stack sampling, size
+  and scope filters, bounded storage, and platform support.
+- 0.1.43 (2026-12-20) — Document exclusive allocation counts and bytes by scope,
+  independent stream selection, and attribution limits.
+- 0.1.42 (2026-12-20) — Document opt-in startup heap accounting, session
+  balances, and incomplete coverage.
+- 0.1.41 (2026-12-20) — Document on-demand allocation totals, resize accounting,
+  and the level buffer example.
+- 0.1.40 (2026-12-20) — Explain logical resource gauges, shared storage,
+  and partial coverage on late activation.
+- 0.1.39 (2026-12-20) — Document process memory sampling, platform measures,
+  query intervals, and stale or missing readings.
+- 0.1.38 (2026-12-20) — Document audio timings, callback budgets, queue failures,
+  and the manual sine wave recording.
+- 0.1.37 (2026-12-20) — Document physics step and query probes, the automatic
+  collision capture, and the fixed physics benchmark.
+- 0.1.36 (2026-12-20) — Explain optional GPU draw negotiation and the
+  independent fallback to whole-pass timings.
+- 0.1.35 (2026-12-20) — Document render detail selection, command order,
+  pass labels, upload timings, and the instancing demo.
+- 0.1.34 (2026-12-20) — Describe CPU rendering phases, draw counts, and
+  optional backend diagnostics.
+- 0.1.33 (2026-12-20) — Describe frame intervals, wait accounting, actual
+  presentations, and opt-in dispatch timings.
+- 0.1.32 (2026-12-20) — Document automatic hitch capture, timing controls,
+  runtime costs, and linked trace parts.
+- 0.1.31 (2026-12-20) — Describe rolling launch, bounded history, asynchronous
+  capture saves, and retained coverage.
+- 0.1.30 (2026-12-20) — Describe live snapshots, publication cadence, reader
+  limits, and final timing reconciliation.
+- 0.1.29 (2026-12-20) — Document launch settings, stream selection, storage
+  limits, and recording ownership at runtime exit.
+- 0.1.28 (2026-12-20) — Document bounded stack collection, platform coverage,
+  and the isolated allocation and lock checks.
+- 0.1.27 (2026-12-19) — Document opt-in allocator installation, forwarding,
+  and the cost of idle and active checks.
+- 0.1.26 (2026-12-19) — Document GPU pass recording, pooled readback,
+  Metal completion ordering, and two-pass demo verification.
+- 0.1.25 (2026-12-19) — Document optional pass timestamp negotiation,
+  capability reports, and the initial platform probe bundle.
+- 0.1.24 (2026-12-19) — Describe idle probe checks, session clocks, runtime
+  component timings, fixed-length demo captures, and measured scope costs.
+- 0.1.23 (2026-12-19) — Describe manual application probes, counter aggregation,
+  and the initial profiling bundles.
+- 0.1.22 (2026-12-19) — Document manual capture limits and background output costs.
+- 0.1.21 (2026-12-19) — Describe thread buffer costs and the recording features
+  enabled by the current shared crate.
+- 0.1.20 (2026-12-19) — Group profiling features by crate and clarify
+  automatic dependencies and runtime activation.
+- 0.1.19 (2026-12-19) — Document profiler features, defaults, dependencies,
+  and runtime costs.
 - 0.1.18 (2026-03-25): Expand `physics-2d` documentation to include collision
   events, collision filtering, and spatial queries.
 - 0.1.17 (2026-03-14): Update `physics-2d` coverage to include 2D colliders.

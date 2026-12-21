@@ -1,0 +1,298 @@
+//! Assemble hitch windows in producer order. Once published, a part is
+//! immutable. A later overlap can still extend the same logical capture.
+
+use super::{
+  write_window,
+  Entry,
+  History,
+  Outcome,
+  Output,
+  Pending,
+  SessionError,
+  VecDeque,
+  Window,
+  Writer,
+};
+use crate::FrameId;
+
+/// Measurement used to distinguish a hitch from intentional sleep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HitchBasis {
+  /// Start-to-start pacing during continuous polling.
+  Interval,
+  /// Pacing after subtracting the measured wait for events.
+  ExcludingWait,
+  /// Pacing after subtracting the measured scheduled sleep.
+  ExcludingWaitUntil,
+  /// Measured work only while waiting for events between updates.
+  ActiveWait,
+  /// Measured work only while waiting for a scheduled wakeup.
+  ActiveWaitUntil,
+}
+
+/// Fixed-size reason recorded at the next update start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Hitch {
+  /// Update that just finished.
+  pub frame: FrameId,
+  /// Session time at the next update start.
+  pub at_ns: u64,
+  /// Unadjusted start-to-start time including any idle wait.
+  pub interval_ns: u64,
+  /// Measurement compared with the inclusive threshold.
+  pub measured_ns: u64,
+  /// Source of the measurement.
+  pub basis: HitchBasis,
+  /// Minimum duration that triggers a save.
+  pub threshold_ns: u64,
+  /// Requested time after this trigger.
+  pub tail_ns: u64,
+}
+
+/// A session-local chain. Each trigger and observation appears in one part.
+#[derive(serde::Serialize)]
+pub(super) struct Link {
+  capture: u64,
+  previous_part: Option<u64>,
+  continues: bool,
+  reasons: Vec<Hitch>,
+}
+
+struct Part {
+  capture: u64,
+  previous_part: Option<u64>,
+  requested_start: i128,
+  start: u64,
+  end: u64,
+  items: VecDeque<Entry>,
+  reasons: Vec<Hitch>,
+}
+
+#[derive(Default)]
+pub(super) struct Automatic {
+  pub(super) watermark: u64,
+  active: Option<Part>,
+  // Keep only the last completed tail. Monotonic trigger times and a
+  // fixed history mean no older, disjoint group can overlap again.
+  last: Option<(u64, u64, u64)>,
+  publisher: Writer,
+  writer: Option<Pending<Outcome>>,
+  error: Option<SessionError>,
+}
+
+impl History {
+  /// Merge a live tail or link to an immutable part without replaying
+  /// observations already covered by that part.
+  pub(in crate::recording) fn trigger(
+    &mut self,
+    hitch: Hitch,
+    output: Output<'_>,
+  ) {
+    let automatic = &mut self.automatic;
+    if automatic.error.is_some() {
+      return;
+    }
+    let requested_start =
+      i128::from(hitch.at_ns) - i128::from(self.duration_ns);
+    let end = hitch.at_ns.saturating_add(hitch.tail_ns);
+    if let Some(part) = &automatic.active {
+      if hitch.at_ns >= part.end {
+        automatic.seal(
+          part.end,
+          false,
+          output.gpu_enabled,
+          output,
+          &mut self.number,
+        );
+      } else if part.reasons.len() == self.limit {
+        automatic.seal(hitch.at_ns, true, true, output, &mut self.number);
+      }
+    }
+    if automatic.error.is_some() {
+      return;
+    }
+    if let Some(part) = &mut automatic.active {
+      part.end = part.end.max(end);
+      part.reasons.push(hitch);
+      return;
+    }
+    let previous = automatic
+      .last
+      .filter(|(_, _, until)| requested_start < i128::from(*until));
+    let (capture, previous_part, covered) = match previous {
+      Some((capture, number, until)) => (capture, Some(number), until),
+      None => (self.number + 1, None, 0),
+    };
+    let start = hitch
+      .at_ns
+      .saturating_sub(self.duration_ns)
+      .max(covered)
+      .max(self.floor)
+      .min(end);
+    let mut items = VecDeque::new();
+    if items.try_reserve_exact(self.limit).is_err() {
+      automatic.error = Some(SessionError::Invalid(
+        "insufficient memory for hitch history",
+      ));
+      return;
+    }
+    items.extend(
+      self
+        .entries
+        .iter()
+        .filter(|entry| {
+          let time = entry.time();
+          return time >= start && time < end;
+        })
+        .cloned(),
+    );
+    automatic.active = Some(Part {
+      capture,
+      previous_part,
+      requested_start,
+      start,
+      end,
+      items,
+      reasons: vec![hitch],
+    });
+  }
+}
+
+impl Automatic {
+  /// Share any prestarted writer with explicit rolling saves.
+  pub(super) fn new(publisher: Writer) -> Self {
+    return Self {
+      publisher,
+      ..Self::default()
+    };
+  }
+
+  /// Split full detail on the consumer. Equal timestamps can straddle
+  /// parts, so each part owns distinct records within the logical range.
+  pub(super) fn observe(
+    &mut self,
+    entry: &Entry,
+    limit: usize,
+    output: Output<'_>,
+    number: &mut u64,
+  ) {
+    let Some(part) = &self.active else { return };
+    let time = entry.time();
+    if time < part.start || time >= part.end {
+      return;
+    }
+    if part.items.len() == limit {
+      self.seal(time, true, true, output, number);
+    }
+    if let Some(part) = &mut self.active {
+      part.items.push_back(entry.clone());
+    }
+  }
+
+  /// A stop cuts the tail at the recording boundary. A completed tail
+  /// can be published even if the application is now idle.
+  pub(super) fn poll(
+    &mut self,
+    now: u64,
+    pending: bool,
+    finished: bool,
+    output: Output<'_>,
+    number: &mut u64,
+  ) {
+    if let Some(part) = &self.active {
+      if finished || now >= part.end {
+        self.seal(now.min(part.end), false, pending, output, number);
+      }
+    }
+  }
+
+  /// Hand off at most one part at a time. Only the background consumer
+  /// joins the prior writer. Producers always use their bounded rings.
+  fn seal(
+    &mut self,
+    boundary: u64,
+    split: bool,
+    pending: bool,
+    output: Output<'_>,
+    number: &mut u64,
+  ) {
+    let Some(mut part) = self.active.take() else {
+      return;
+    };
+    if let Err(error) = self.finish() {
+      self.error = Some(error);
+      return;
+    }
+    let Ok(names) = output.names.lock().map(|values| values.clone()) else {
+      self.error = Some(SessionError::Invalid("thread registry unavailable"));
+      return;
+    };
+    *number += 1;
+    let summary = output.summary.clone();
+    let directory = output
+      .root
+      .join(summary.session.0.to_string())
+      .join("captures")
+      .join(number.to_string());
+    let items = std::mem::take(&mut part.items);
+    // A late device result may have an earlier timestamp than an event
+    // already in the part. Preserve all accepted records across a split.
+    let end = if split {
+      items
+        .iter()
+        .map(|entry| entry.time().saturating_add(1))
+        .max()
+        .unwrap_or(boundary)
+        .max(boundary)
+        .min(part.end)
+    } else {
+      boundary
+    };
+    let window = Window {
+      requested_start_ns: part.requested_start,
+      requested_end_ns: part.end,
+      actual_start_ns: part.start.min(end),
+      actual_end_ns: end,
+      gpu_pending: pending && output.gpu_enabled,
+      automatic: Some(Link {
+        capture: part.capture,
+        previous_part: part.previous_part,
+        continues: split,
+        reasons: std::mem::take(&mut part.reasons),
+      }),
+    };
+    if split {
+      part.previous_part = Some(*number);
+      if part.items.try_reserve_exact(items.capacity()).is_ok() {
+        self.active = Some(part);
+      } else {
+        self.error = Some(SessionError::Invalid(
+          "insufficient memory to extend hitch history",
+        ));
+      }
+    } else {
+      self.last = Some((part.capture, *number, part.end));
+    }
+    let catalog = self.publisher.1.clone();
+    match self.publisher.submit("lambda-hitch", move || {
+      return write_window(
+        &catalog, &directory, summary, &names, items, window,
+      );
+    }) {
+      Ok(worker) => self.writer = Some(worker),
+      Err(cause) => self.error = Some(SessionError::Recorder(cause)),
+    }
+  }
+
+  /// Report a failed part while allowing publication of the session summary.
+  pub(super) fn finish(&mut self) -> Result<(), SessionError> {
+    if let Some(writer) = self.writer.take() {
+      writer.finish()??;
+    }
+    if let Some(error) = self.error.take() {
+      return Err(error);
+    }
+    return Ok(());
+  }
+}

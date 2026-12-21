@@ -1,0 +1,477 @@
+//! Fixed surface workloads. The runtime's independent start-to-start clock
+//! includes submission, presentation and any queue back pressure.
+
+use std::{
+  cell::RefCell,
+  error::Error,
+  num::NonZeroU64,
+  rc::Rc,
+  time::Duration,
+};
+
+use lambda::{
+  component::Component,
+  logging::{
+    LogLevel,
+    Logger,
+  },
+  profiling::{
+    CaptureMode,
+    ProfileStream,
+    ProfilerBuilder,
+  },
+  render::{
+    command::{
+      RenderCommand,
+      RenderDestination,
+    },
+    pipeline::{
+      CullingMode,
+      RenderPipelineBuilder,
+    },
+    render_pass::RenderPassBuilder,
+    shader::{
+      ShaderBuilder,
+      ShaderKind,
+      VirtualShader,
+    },
+    targets::offscreen::OffscreenTargetBuilder,
+    viewport::ViewportBuilder,
+    RenderContext,
+    RenderError,
+  },
+  runtime::Runtime,
+  runtimes::{
+    application::ComponentResult,
+    ApplicationRuntimeBuilder,
+  },
+};
+use serde_json::{
+  json,
+  Value,
+};
+
+use super::WARMUP_FRAMES;
+
+/// A grid of triangles drawn without vertex uploads. The two-pass scene
+/// instead draws one triangle per destination with the same shader.
+const VERTEX: &str = r#"
+#version 450
+vec2 positions[3];
+void main() {
+  positions[0] = vec2(0.0, -0.08);
+  positions[1] = vec2(-0.08, 0.08);
+  positions[2] = vec2(0.08, 0.08);
+  vec2 cell = vec2(float(gl_InstanceIndex % 10), float(gl_InstanceIndex / 10));
+  gl_Position = vec4(positions[gl_VertexIndex] + cell * 0.2 - vec2(0.9), 0.0, 1.0);
+}
+"#;
+
+#[derive(Default)]
+struct Scene {
+  offscreen: bool,
+  commands: Vec<RenderCommand>,
+  last_interval: Duration,
+  samples: Rc<RefCell<Samples>>,
+}
+
+/// Require a full, uninterrupted warmup and one presentation per update.
+/// The same guard runs in the compiled-out control and every recording.
+#[derive(Default)]
+struct Samples {
+  presented: usize,
+  intervals: Vec<u128>,
+  failure: Option<String>,
+}
+
+impl Samples {
+  /// Never replace a missed presentation with a later, faster sample.
+  fn observe(
+    &mut self,
+    outcome: Result<bool, RenderError>,
+    interval: Duration,
+  ) {
+    if self.failure.is_some() {
+      return;
+    }
+    let reason = match outcome {
+      Ok(true) => {
+        // The interval at the first measured start still covers warmup.
+        if self.presented > WARMUP_FRAMES {
+          self.intervals.push(interval.as_nanos());
+        }
+        self.presented += 1;
+        return;
+      }
+      Ok(false) => "no surface presentation".to_string(),
+      Err(error) => format!("Render error: {error:?}"),
+    };
+    self.failure = Some(format!(
+      "update {} failed after {} visible presentations: {reason}",
+      self.presented + 1,
+      self.presented
+    ));
+  }
+
+  /// A shortened run or any surface error invalidates the whole report.
+  fn complete(&self, frames: usize) -> Result<&[u128], String> {
+    if let Some(reason) = &self.failure {
+      return Err(reason.clone());
+    }
+    let expected = WARMUP_FRAMES + frames + 1;
+    if self.presented != expected || self.intervals.len() != frames {
+      return Err(format!(
+        "expected {expected} surface presentations, got {}",
+        self.presented
+      ));
+    }
+    return Ok(&self.intervals);
+  }
+}
+
+/// Reject occlusion at startup, the warmup boundary, and the final frame.
+/// The uninstrumented control must also reject a skipped presentation.
+#[test]
+fn visibility_is_required_before_and_during_measurement() {
+  use lambda::render::targets::surface::SurfaceError;
+  let updates = WARMUP_FRAMES + 3;
+  for missed in [0, WARMUP_FRAMES - 1, WARMUP_FRAMES, updates - 1, updates] {
+    let mut samples = Samples::default();
+    for index in 0..updates {
+      let outcome = if index == missed {
+        Err(RenderError::Surface(SurfaceError::Occluded))
+      } else {
+        Ok(true)
+      };
+      samples.observe(outcome, Duration::from_nanos(index as u64));
+    }
+    let result = samples.complete(2);
+    if missed < updates {
+      assert!(result.unwrap_err().contains("Occluded"));
+      assert_eq!(samples.presented, missed);
+    } else {
+      assert_eq!(result.unwrap(), &[257, 258]);
+    }
+  }
+  let mut skipped = Samples::default();
+  skipped.observe(Ok(false), Duration::ZERO);
+  assert!(skipped.complete(1).unwrap_err().contains("no surface"));
+}
+
+impl Component<ComponentResult, String> for Scene {
+  /// Build fixed resources and command templates before collecting samples.
+  fn on_attach(
+    &mut self,
+    context: &mut RenderContext,
+  ) -> Result<ComponentResult, String> {
+    let (width, height) = context.surface_size();
+    let mut shaders = ShaderBuilder::new();
+    let mut compile = |source: &str, kind| {
+      shaders.build(VirtualShader::Source {
+        source: source.into(),
+        name: "benchmark".into(),
+        kind,
+        entry_point: "main".into(),
+      })
+    };
+    let vertex = compile(VERTEX, ShaderKind::Vertex);
+    let fragment = compile(
+      include_str!("../../assets/shaders/triangle.frag"),
+      ShaderKind::Fragment,
+    );
+    let mut destinations = Vec::new();
+    if self.offscreen {
+      let target = OffscreenTargetBuilder::new()
+        .with_color(context.surface_format(), width, height)
+        .build(context.gpu())
+        .map_err(|error| format!("{error:?}"))?;
+      let target = context.attach_offscreen_target(target);
+      destinations.push(("offscreen", RenderDestination::Offscreen(target)));
+    }
+    destinations.push(("surface", RenderDestination::Surface));
+    for (name, destination) in destinations {
+      let pass = RenderPassBuilder::new().with_label(name).build(
+        context.gpu(),
+        context.surface_format(),
+        context.depth_format(),
+      );
+      let pipeline = RenderPipelineBuilder::new()
+        .with_label(name)
+        .with_culling(CullingMode::None)
+        .build(
+          context.gpu(),
+          context.surface_format(),
+          context.depth_format(),
+          &pass,
+          &vertex,
+          Some(&fragment),
+        );
+      self.commands.extend([
+        RenderCommand::BeginRenderPassTo {
+          render_pass: context.attach_render_pass(pass),
+          viewport: ViewportBuilder::new().build(width, height),
+          destination,
+        },
+        RenderCommand::SetPipeline {
+          pipeline: context.attach_pipeline(pipeline),
+        },
+        RenderCommand::Draw {
+          vertices: 0..3,
+          instances: 0..if self.offscreen { 1 } else { 100 },
+        },
+        RenderCommand::EndRenderPass,
+      ]);
+    }
+    return Ok(ComponentResult::Success);
+  }
+
+  fn on_detach(
+    &mut self,
+    _: &mut RenderContext,
+  ) -> Result<ComponentResult, String> {
+    return Ok(ComponentResult::Success);
+  }
+
+  fn on_update(
+    &mut self,
+    last_frame: &Duration,
+  ) -> Result<ComponentResult, String> {
+    self.last_interval = *last_frame;
+    return Ok(ComponentResult::Success);
+  }
+
+  fn on_render(&mut self, context: &mut RenderContext) -> Vec<RenderCommand> {
+    // Submit once here so even an unprofiled run observes the result.
+    // Return an empty list to prevent a second submission by the runtime.
+    let mut samples = self.samples.borrow_mut();
+    if samples.failure.is_none() {
+      let outcome = context.try_render(self.commands.clone());
+      samples.observe(outcome, self.last_interval);
+    }
+    return Vec::new();
+  }
+}
+
+/// Require the full workload to reach the queue. An occluded window or a
+/// failed command list must never appear as a faster instrumented run.
+fn validate(
+  summary: &Value,
+  updates: usize,
+  offscreen: bool,
+  errors: bool,
+) -> Result<(), Box<dyn Error>> {
+  if summary["gaps"] != json!([]) {
+    return Err("render capture has missing observations".into());
+  }
+  let metrics = summary["metrics"].as_array().ok_or("missing metrics")?;
+  let counters = summary["counters"].as_array().ok_or("missing counters")?;
+  let check = |name: &str, expected: usize| -> Result<(), String> {
+    let actual = metrics
+      .iter()
+      .find(|metric| metric["key"] == name)
+      .and_then(|metric| {
+        counters
+          .iter()
+          .find(|counter| counter["metric"] == metric["id"])
+      })
+      .and_then(|counter| counter["value"].as_f64());
+    if actual != Some(expected as f64) {
+      return Err(format!("{name} expected {expected}, got {actual:?}"));
+    }
+    return Ok(());
+  };
+  check("render.draws", updates * if offscreen { 2 } else { 1 })?;
+  check(
+    "render.instances",
+    updates * if offscreen { 2 } else { 100 },
+  )?;
+  check("render.failed_lists", 0)?;
+  if errors {
+    check("render.backend_checks", 2 * updates)?;
+    check("render.backend_errors", 0)?;
+  }
+  return Ok(());
+}
+
+/// Verify both the number of timed draws and the absence of detail
+/// overhead in standard runs, including builds with the probes available.
+fn validate_detail(
+  summary: &Value,
+  updates: usize,
+  offscreen: bool,
+  detail: bool,
+) -> Result<(), Box<dyn Error>> {
+  let metrics = summary["metrics"].as_array().ok_or("missing metrics")?;
+  let scopes = summary["scopes"].as_array().ok_or("missing scopes")?;
+  let passes = if offscreen { updates * 2 } else { updates };
+  for (key, count) in [
+    ("render.pass/surface", updates),
+    ("render.pass/offscreen", if offscreen { updates } else { 0 }),
+    ("render.command.set_pipeline", passes),
+    ("render.command.set_viewport", passes),
+    ("render.command.draw", passes),
+  ] {
+    let metric = metrics.iter().find(|metric| metric["key"] == key);
+    if !detail || count == 0 {
+      if metric.is_some() {
+        return Err(format!("unexpected render detail for {key}").into());
+      }
+      continue;
+    }
+    let actual = metric
+      .and_then(|metric| {
+        scopes.iter().find(|scope| scope["metric"] == metric["id"])
+      })
+      .and_then(|scope| scope["count"].as_u64());
+    if actual != Some(count as u64) {
+      return Err(
+        format!("{key} expected {count} scopes, got {actual:?}").into(),
+      );
+    }
+  }
+  return Ok(());
+}
+
+/// An early return from surface acquisition must fail the run even if
+/// every observation that did arrive was recorded correctly.
+#[test]
+fn incomplete_render_workload_is_never_a_baseline() {
+  let mut summary = json!({
+    "gaps": [],
+    "metrics": [
+      {"id": 1, "key": "render.draws"},
+      {"id": 2, "key": "render.instances"},
+      {"id": 3, "key": "render.failed_lists"},
+    ],
+    "counters": [
+      {"metric": 1, "value": 3.0},
+      {"metric": 2, "value": 300.0},
+      {"metric": 3, "value": 0.0},
+    ]
+  });
+  assert!(validate(&summary, 3, false, false).is_ok());
+  assert!(validate(&summary, 4, false, false).is_err());
+  assert!(validate(&summary, 3, false, true).is_err());
+  assert!(validate(&summary, 3, true, false).is_err());
+  summary["gaps"] = json!([{"stream": "render"}]);
+  assert!(validate(&summary, 3, false, false).is_err());
+}
+
+/// Use one extra update to close the last measured interval. Recording
+/// spans setup and warmup, so totals include all updates.
+pub(super) fn measure(
+  scene: &str,
+  mode: &str,
+  frames: usize,
+) -> Result<Value, Box<dyn Error>> {
+  Logger::global().set_level(LogLevel::ERROR);
+  let updates = WARMUP_FRAMES + frames + 1;
+  let samples = Rc::new(RefCell::new(Samples {
+    intervals: Vec::with_capacity(frames),
+    ..Samples::default()
+  }));
+  let offscreen = scene == "offscreen";
+  let errors = mode == "errors";
+  let mut runtime = ApplicationRuntimeBuilder::new("Profiler render benchmark")
+    .with_frame_limit(NonZeroU64::new(updates as u64).ok_or("empty run")?)
+    .with_window_configured_as(|window| {
+      window
+        .with_dimensions(800, 600)
+        .with_name("Profiler render benchmark")
+    })
+    .with_renderer_configured_as(|renderer| renderer.with_vsync(false))
+    .with_component(|runtime, mut component: Scene| {
+      component.offscreen = offscreen;
+      component.samples = samples.clone();
+      return (runtime, component);
+    });
+  let mut recording = None;
+  if mode != "off" {
+    let policy = match mode {
+      "automatic" => CaptureMode::Automatic,
+      "inactive" => CaptureMode::Manual,
+      _ => CaptureMode::Rolling,
+    };
+    let profiler = ProfilerBuilder::new()
+      .with_mode(policy)
+      .with_detail(if mode == "detail" {
+        &[ProfileStream::Render]
+      } else {
+        &[]
+      })
+      .with_render_error_tracking(errors)
+      .build()?;
+    if mode != "inactive" {
+      recording = Some(profiler.start()?);
+    }
+    runtime = runtime.with_profiler(profiler);
+  }
+  let result = runtime.build().run();
+  let directory = recording
+    .map(|recording| recording.stop().and_then(|completion| completion.wait()))
+    .transpose()?;
+  result?;
+  let samples = samples.borrow();
+  let intervals = samples.complete(frames)?;
+  let capture = if let Some(directory) = directory {
+    let summary: Value = serde_json::from_reader(std::fs::File::open(
+      directory.join("summary.json"),
+    )?)?;
+    validate(&summary, updates, offscreen, errors)?;
+    validate_detail(&summary, updates, offscreen, mode == "detail")?;
+    Some(json!({"directory":directory, "gaps":summary["gaps"]}))
+  } else {
+    None
+  };
+  return report(scene, mode, intervals, capture);
+}
+
+/// Build the JSON report after timing to exclude sorting and conversion
+/// costs. Only complete, post-warmup intervals enter the distribution.
+fn report(
+  scene: &str,
+  mode: &str,
+  intervals: &[u128],
+  capture: Option<Value>,
+) -> Result<Value, Box<dyn Error>> {
+  let frames = intervals.len();
+  if frames == 0 {
+    return Err("expected at least one measured frame".into());
+  }
+  let updates = WARMUP_FRAMES + frames + 1;
+  let intervals = intervals
+    .iter()
+    .map(|&interval| {
+      u64::try_from(interval)
+        .map_err(|_| "frame interval exceeds the nanosecond range")
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+  let mut ordered = intervals.clone();
+  ordered.sort_unstable();
+  let percentile = |rank: usize| ordered[(rank * frames).div_ceil(100) - 1];
+  let worst = percentile(100);
+  return Ok(json!({
+    "scene": scene, "mode": mode, "capture": capture, "frames": frames,
+    "warmup_frames": WARMUP_FRAMES, "updates": updates,
+    "presentations": updates, "intervals_ns": intervals,
+    "median_ns": percentile(50), "p99_ns": percentile(99), "worst_ns": worst,
+    "slowest_frame": intervals.iter().position(|&value|value==worst).map(|index|index+1),
+  }));
+}
+
+/// The workspace serializer rejects u128 even for a small positive sample.
+/// Exercise the actual JSON path, including the largest lossless sample.
+#[test]
+fn render_report_preserves_nanoseconds_and_rejects_overflow() {
+  let maximum = u128::from(u64::MAX);
+  let result = report("instanced", "off", &[7, maximum, 8], None).unwrap();
+  let encoded = serde_json::to_string(&result).unwrap();
+  let saved: Value = serde_json::from_str(&encoded).unwrap();
+  assert_eq!(saved["intervals_ns"], json!([7, u64::MAX, 8]));
+  assert_eq!(saved["median_ns"], 8);
+  assert_eq!(saved["p99_ns"], u64::MAX);
+  assert_eq!(saved["worst_ns"], u64::MAX);
+  assert_eq!(saved["slowest_frame"], 2);
+  let error = report("offscreen", "off", &[maximum + 1], None).unwrap_err();
+  assert!(error.to_string().contains("nanosecond range"));
+}

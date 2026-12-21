@@ -1592,14 +1592,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "lambda-profile-tool"
+version = "2023.1.30"
+dependencies = [
+ "lambda-rs-args",
+ "lambda-rs-profiler",
+ "serde_json",
+]
+
+[[package]]
 name = "lambda-rs"
 version = "2023.1.30"
 dependencies = [
  "cargo-audit",
  "cargo-tarpaulin",
+ "lambda-rs-args",
  "lambda-rs-logging",
  "lambda-rs-platform",
+ "lambda-rs-profiler",
  "mockall",
+ "serde_json",
 ]
 
 [[package]]
@@ -1616,6 +1628,7 @@ version = "2023.1.30"
 dependencies = [
  "cpal",
  "lambda-rs-logging",
+ "libc",
  "mockall",
  "naga",
  "obj-rs",
@@ -1626,6 +1639,14 @@ dependencies = [
  "wgpu",
  "windows",
  "winit",
+]
+
+[[package]]
+name = "lambda-rs-profiler"
+version = "2023.1.30"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

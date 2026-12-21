@@ -37,6 +37,9 @@ rapier2d = { version = "=0.32.0", optional = true }
 [target.'cfg(windows)'.dependencies]
 windows = "0.62"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { version = "0.2", optional = true }
+
 [dev-dependencies]
 mockall = "=0.14.0"
 
@@ -56,6 +59,20 @@ wgpu-with-vulkan = ["wgpu"]
 wgpu-with-metal = ["wgpu", "wgpu/metal"]
 wgpu-with-dx12 = ["wgpu", "wgpu/dx12"]
 wgpu-with-gl = ["wgpu", "wgpu/webgl"]
+
+# -------------------------------- PROFILING ----------------------------------
+
+profile-gpu-timestamps = ["wgpu"]
+profile-gpu-draw-timestamps = ["profile-gpu-timestamps"]
+profile-render-errors = ["wgpu"]
+profile-stack-capture = []
+profile-process-memory = [
+  "dep:libc",
+  "windows/Win32_Foundation",
+  "windows/Win32_System_ProcessStatus",
+  "windows/Win32_System_Threading",
+]
+profile-probes = ["profile-process-memory", "profile-gpu-timestamps", "profile-gpu-draw-timestamps", "profile-render-errors", "profile-stack-capture"]
 
 # ---------------------------------- AUDIO ------------------------------------
 

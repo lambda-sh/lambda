@@ -62,7 +62,6 @@ use lambda::{
     viewport::ViewportBuilder,
     ResourceId,
   },
-  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -687,8 +686,8 @@ impl Default for RigidBodies2DDemo {
   }
 }
 
-fn main() {
-  let runtime = ApplicationRuntimeBuilder::new("Physics: 2D Rigid Bodies")
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let builder = ApplicationRuntimeBuilder::new("Physics: 2D Rigid Bodies")
     .with_renderer_configured_as(move |render_context_builder| {
       return render_context_builder.with_render_timeout(1_000_000_000);
     })
@@ -699,8 +698,7 @@ fn main() {
     })
     .with_component(move |runtime, demo: RigidBodies2DDemo| {
       return (runtime, demo);
-    })
-    .build();
+    });
 
-  start_runtime(runtime);
+  return lambda_demos_physics::run_demo(builder);
 }

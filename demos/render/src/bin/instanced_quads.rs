@@ -7,6 +7,12 @@
 //! exercises `RenderPipelineBuilder::with_instance_buffer` and
 //! `RenderCommand::DrawIndexed` with a non-trivial instance range.
 
+use std::{
+  error::Error,
+  num::NonZeroU64,
+  time::Duration,
+};
+
 use lambda::{
   component::Component,
   events::{
@@ -14,6 +20,11 @@ use lambda::{
     WindowEvent,
   },
   logging,
+  profiling::{
+    CaptureMode,
+    ProfileStream,
+    ProfilerBuilder,
+  },
   render::{
     buffer::{
       BufferBuilder,
@@ -45,10 +56,9 @@ use lambda::{
     RenderContext,
     ResourceId,
   },
-  runtime::start_runtime,
+  runtime::Runtime,
   runtimes::{
     application::ComponentResult,
-    ApplicationRuntime,
     ApplicationRuntimeBuilder,
   },
 };
@@ -116,6 +126,7 @@ pub struct InstancedQuadsExample {
   instance_count: u32,
   width: u32,
   height: u32,
+  hitch_countdown: Option<u32>,
 }
 
 impl Component<ComponentResult, String> for InstancedQuadsExample {
@@ -123,11 +134,12 @@ impl Component<ComponentResult, String> for InstancedQuadsExample {
     &mut self,
     render_context: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
-    let render_pass = RenderPassBuilder::new().build(
-      render_context.gpu(),
-      render_context.surface_format(),
-      render_context.depth_format(),
-    );
+    let render_pass =
+      RenderPassBuilder::new().with_label("instanced-grid").build(
+        render_context.gpu(),
+        render_context.surface_format(),
+        render_context.depth_format(),
+      );
 
     // Quad geometry in clip space centered at the origin.
     let quad_vertices: Vec<QuadVertex> = vec![
@@ -279,7 +291,14 @@ impl Component<ComponentResult, String> for InstancedQuadsExample {
     &mut self,
     _last_frame: &std::time::Duration,
   ) -> Result<ComponentResult, String> {
-    // This example uses static instance data; no per-frame updates required.
+    // Exercise automatic capture once without changing the scene or its draw.
+    if let Some(remaining) = self.hitch_countdown {
+      self.hitch_countdown = remaining.checked_sub(1);
+      if remaining == 0 {
+        lambda::profiling::marker!("instanced.demo_hitch");
+        std::thread::sleep(Duration::from_millis(80));
+      }
+    }
     return Ok(ComponentResult::Success);
   }
 
@@ -368,25 +387,62 @@ impl Default for InstancedQuadsExample {
       instance_count: 0,
       width: 800,
       height: 600,
+      hitch_countdown: None,
     };
   }
 }
 
-fn main() {
-  let runtime: ApplicationRuntime =
-    ApplicationRuntimeBuilder::new("Instanced Quads Example")
-      .with_window_configured_as(|window_builder| {
-        return window_builder
-          .with_dimensions(800, 600)
-          .with_name("Instanced Quads Example");
+/// Keep interactive launches unchanged. Automatic launches inject an 80 ms
+/// hitch on update four and exit after eight updates unless overridden.
+fn main() -> Result<(), Box<dyn Error>> {
+  let mut arguments = std::env::args().skip(1);
+  let mut frames: Option<NonZeroU64> = None;
+  let mut errors = false;
+  let mut detail = false;
+  while let Some(argument) = arguments.next() {
+    match argument.as_str() {
+      "--frames" if frames.is_none() => {
+        frames = Some(arguments.next().ok_or("missing frame count")?.parse()?);
+      }
+      "--render-errors" => errors = true,
+      "--render-detail" => detail = true,
+      _ => return Err(format!("unexpected argument {argument}").into()),
+    }
+  }
+  let mut builder = ApplicationRuntimeBuilder::new("Instanced Quads Example");
+  let mut automatic = false;
+  if std::env::var_os("LAMBDA_PROFILE").is_some() || errors || detail {
+    let profiler = ProfilerBuilder::from_env()
+      .with_detail(if detail {
+        &[ProfileStream::Render]
+      } else {
+        &[]
       })
-      .with_renderer_configured_as(|render_builder| {
-        return render_builder.with_render_timeout(1_000_000_000);
-      })
-      .with_component(|runtime, example: InstancedQuadsExample| {
-        return (runtime, example);
-      })
-      .build();
-
-  start_runtime(runtime);
+      .with_render_error_tracking(errors)
+      .build()?;
+    automatic = profiler.mode() == CaptureMode::Automatic;
+    if automatic {
+      frames = frames.or(NonZeroU64::new(8));
+    }
+    builder = builder.with_profiler(profiler);
+  }
+  if let Some(limit) = frames {
+    builder = builder.with_frame_limit(limit);
+  }
+  builder
+    .with_window_configured_as(|window_builder| {
+      return window_builder
+        .with_dimensions(800, 600)
+        .with_name("Instanced Quads Example");
+    })
+    .with_renderer_configured_as(|render_builder| {
+      return render_builder.with_render_timeout(1_000_000_000);
+    })
+    .with_component(|runtime, mut example: InstancedQuadsExample| {
+      example.hitch_countdown = automatic.then_some(3);
+      return (runtime, example);
+    })
+    .build()
+    .run()?;
+  return Ok(());
 }

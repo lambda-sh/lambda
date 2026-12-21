@@ -418,7 +418,7 @@ impl RenderPassBuilder {
       multiview_mask: None,
     };
 
-    let pass = encoder.begin_render_pass_raw(&desc);
+    let pass = encoder.begin_render_pass_raw(desc);
     return RenderPass { raw: pass };
   }
 }

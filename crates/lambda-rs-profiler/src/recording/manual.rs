@@ -1,0 +1,1358 @@
+//! Process-wide manual capture with background finalization.
+
+use std::{
+  collections::BTreeMap,
+  error::Error,
+  fmt,
+  io,
+  path::PathBuf,
+  sync::{
+    atomic::{
+      AtomicBool,
+      AtomicU64,
+      Ordering,
+    },
+    Arc,
+    Mutex,
+    OnceLock,
+  },
+  time::{
+    Duration,
+    Instant,
+    SystemTime,
+    UNIX_EPOCH,
+  },
+};
+
+use super::{
+  dictionary::Dictionary,
+  heap,
+  process,
+  rolling::{
+    History,
+    HistoryLimits,
+    Output,
+    SaveHandle,
+  },
+  shutdown::Stop,
+  snapshot::{
+    Publisher,
+    Snapshots,
+  },
+  trace,
+  Event,
+  GpuPass,
+  GpuSource,
+  Observation,
+  Producer,
+  Recorder,
+  RecorderError,
+  Sink,
+};
+use crate::{
+  Gap,
+  MetricDefinition,
+  SessionId,
+  Stream,
+  Summary,
+  SummaryError,
+  ThreadId,
+  SUMMARY_VERSION,
+};
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static LAST_SESSION: AtomicU64 = AtomicU64::new(0);
+
+/// Configuration for an explicit start-to-stop capture.
+#[derive(Clone, Debug)]
+pub struct ManualConfig {
+  /// Parent directory for local sessions.
+  pub directory: PathBuf,
+  /// Maximum simultaneous thread buffers.
+  pub threads: usize,
+  /// Fixed entries in each producer buffer.
+  pub capacity: usize,
+  /// Stream successive segments instead of retaining one manual capture.
+  /// Requires the `segments` feature and excludes rolling history.
+  pub continuous: bool,
+  /// Maximum total published segment bytes, including headers and checksums.
+  pub segment_byte_limit: Option<u64>,
+  /// Maximum detailed events in a manual capture or continuous batch.
+  pub max_events: usize,
+  /// Optional application identity and detail settings. Effective limits,
+  /// units, platform and stream selections are filled in at startup.
+  pub metadata: crate::SessionMetadata,
+  /// Definitions registered before the first event.
+  pub metrics: Vec<MetricDefinition>,
+}
+
+impl Default for ManualConfig {
+  fn default() -> Self {
+    return Self {
+      directory: PathBuf::from(".cache/lambda/profiles"),
+      threads: 16,
+      capacity: 1024,
+      max_events: 65_536,
+      continuous: false,
+      segment_byte_limit: None,
+      metadata: crate::SessionMetadata::default(),
+      metrics: Vec::new(),
+    };
+  }
+}
+
+impl ManualConfig {
+  /// Check all storage sizes before creating a worker or allocating buffers.
+  ///
+  /// # Returns
+  /// Success for representable capacities within the thread registry limit.
+  ///
+  /// # Errors
+  /// Reports the invalid field and its supported range.
+  pub fn validate_limits(&self) -> Result<(), SessionError> {
+    if self.segment_byte_limit.is_some()
+      && (!self.continuous || self.segment_byte_limit == Some(0))
+    {
+      return Err(SessionError::Invalid(
+        "segment byte limit requires continuous mode and a positive byte count",
+      ));
+    }
+    if !(1..=4096).contains(&self.threads) {
+      return Err(SessionError::Invalid("threads must be between 1 and 4096"));
+    }
+    if self.capacity == 0
+      || !super::buffer::Ring::fits(self.threads, self.capacity)
+    {
+      return Err(SessionError::Invalid(
+        "capacity must be positive and all thread buffers must fit in addressable memory",
+      ));
+    }
+    if self.max_events == 0
+      || std::alloc::Layout::array::<(ThreadId, Event)>(self.max_events)
+        .is_err()
+    {
+      return Err(SessionError::Invalid(
+        "max_events must be positive and fit in addressable memory",
+      ));
+    }
+    return Ok(());
+  }
+}
+
+/// A setup, registration, recording or persistence failure.
+#[derive(Debug)]
+pub enum SessionError {
+  /// A session is already accepting events.
+  Busy,
+  /// The supplied configuration exceeds a recording limit.
+  Invalid(&'static str),
+  /// A segment, checkpoint or summary could not be published.
+  Continuous {
+    /// Original failure including the artifact location.
+    cause: Box<SessionError>,
+    /// Half-open nanosecond range of the last published file.
+    last_saved: Option<(u64, u64)>,
+  },
+  /// Registration, worker startup or draining failed.
+  Recorder(RecorderError),
+  /// A measurement cannot be represented in the summary.
+  Summary(SummaryError),
+  /// Creating or publishing a session file failed.
+  Storage {
+    /// Directory or file that failed.
+    path: PathBuf,
+    /// Underlying filesystem error.
+    cause: io::Error,
+  },
+}
+
+impl fmt::Display for SessionError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    return match self {
+      Self::Busy => formatter
+        .write_str("a recording is active, reuse its handle or stop it first"),
+      Self::Invalid(reason) => formatter.write_str(reason),
+      Self::Continuous { cause, last_saved } => {
+        write!(formatter, "{cause}. ")?;
+        if let Some((start, end)) = last_saved {
+          write!(formatter, "Last saved range [{start}, {end}) ns. ")?;
+        } else {
+          formatter.write_str("No segment saved. ")?;
+        }
+        formatter.write_str(
+          "Check the byte limit, free space or choose a writable directory.",
+        )
+      }
+      Self::Recorder(error) => error.fmt(formatter),
+      Self::Summary(error) => error.fmt(formatter),
+      Self::Storage { path, cause } => write!(
+        formatter,
+        "cannot save recording at {}: {cause}",
+        path.display()
+      ),
+    };
+  }
+}
+
+impl Error for SessionError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    return match self {
+      Self::Storage { cause, .. } => Some(cause),
+      Self::Continuous { cause, .. } => Some(cause.as_ref()),
+      Self::Recorder(error) => Some(error),
+      Self::Summary(error) => Some(error),
+      _ => None,
+    };
+  }
+}
+
+/// Release admission on setup failure, explicit stop or early drop.
+struct Reservation;
+
+impl Drop for Reservation {
+  fn drop(&mut self) {
+    ACTIVE.store(false, Ordering::Release);
+  }
+}
+
+pub(super) type Names = Arc<Mutex<BTreeMap<ThreadId, String>>>;
+type Outcome = Result<PathBuf, SessionError>;
+
+/// One elapsed-time source shared by producers and session finalization.
+#[derive(Clone, Copy)]
+pub struct SessionClock {
+  origin: Instant,
+  native: Option<(fn() -> u64, u64)>,
+}
+
+impl SessionClock {
+  /// Anchor the selected source once, before registering producers.
+  pub(super) fn new(read_nanoseconds: Option<fn() -> u64>) -> Self {
+    return Self {
+      origin: Instant::now(),
+      native: read_nanoseconds.map(|read| (read, read())),
+    };
+  }
+
+  /// Read the elapsed nanoseconds on this session's monotonic clock.
+  ///
+  /// # Returns
+  /// An integer offset from the recording origin.
+  #[inline]
+  pub fn elapsed_ns(&self) -> u64 {
+    if let Some((read, origin)) = self.native {
+      return read().saturating_sub(origin);
+    }
+    return self.origin.elapsed().as_nanos() as u64;
+  }
+}
+
+/// Preallocated observations collected outside registered application threads.
+///
+/// The consumer owns this source. Its logical track uses identifier zero,
+/// separate from application producers which are numbered from one.
+pub trait SampleSource: Send {
+  /// Name the aggregate track in traces.
+  ///
+  /// # Returns
+  /// A static display label identifying the source.
+  fn name(&self) -> &'static str;
+
+  /// Drain a bounded batch of completed measurements on the worker.
+  ///
+  /// # Arguments
+  /// - `submit` - Accept a named event or loss report on track zero.
+  ///
+  /// # Returns
+  /// True when a publication is still in flight at shutdown.
+  fn drain(&mut self, submit: &mut dyn FnMut(Observation)) -> bool;
+}
+
+/// Exclusive active recording. Each start creates entirely new buffers.
+pub struct ManualSession {
+  saver: Option<SaveHandle>,
+  recorder: Recorder,
+  result: Arc<OnceLock<Outcome>>,
+  stopped: Arc<OnceLock<Stop>>,
+  names: Names,
+  clock: SessionClock,
+  session: SessionId,
+  // Drop the recorder before releasing admission on an implicit stop.
+  _reservation: Reservation,
+}
+
+impl ManualSession {
+  /// Check whether a session holds the process-wide recording reservation.
+  ///
+  /// This check only lets idle probes skip thread-local access. A reservation
+  /// includes setup time and never grants permission to write. Producers
+  /// still need their own registration and the normal admission checks.
+  ///
+  /// # Returns
+  /// True while a session is starting or recording.
+  #[inline]
+  pub fn is_reserved() -> bool {
+    return ACTIVE.load(Ordering::Relaxed);
+  }
+
+  /// Start the process's single active manual recording.
+  ///
+  /// # Arguments
+  /// - `config` - Buffer limits, output location and metric dictionary.
+  ///
+  /// # Returns
+  /// The active recording with its own monotonic clock.
+  ///
+  /// # Errors
+  /// Reports competing starts, invalid configuration and setup failures.
+  pub fn start(config: ManualConfig) -> Result<Self, SessionError> {
+    return Self::start_with_clock(config, None);
+  }
+
+  /// Start a recording with a platform time source when available.
+  ///
+  /// # Arguments
+  /// - `config` - Limits, output location and metric dictionary.
+  /// - `read_nanoseconds` - Nonblocking monotonic nanosecond reader shared
+  ///   by all threads. Pass `None` to measure elapsed time with `Instant`.
+  ///
+  /// # Returns
+  /// An active session whose producers and consumer use the same clock.
+  ///
+  /// # Errors
+  /// Reports competing starts, invalid configuration and setup failures.
+  pub fn start_with_clock(
+    config: ManualConfig,
+    read_nanoseconds: Option<fn() -> u64>,
+  ) -> Result<Self, SessionError> {
+    return Self::start_with_source(config, read_nanoseconds, None);
+  }
+
+  /// Start a recording with an optional asynchronous device source.
+  ///
+  /// # Arguments
+  /// - `config` - Storage limits, location and registered metrics.
+  /// - `read_nanoseconds` - Optional host clock for this session.
+  /// - `source` - Device results polled exclusively on the worker.
+  ///
+  /// # Returns
+  /// A new session with an independent final drain.
+  ///
+  /// # Errors
+  /// Reports competing starts, invalid configuration and setup failures.
+  pub fn start_with_source(
+    config: ManualConfig,
+    read_nanoseconds: Option<fn() -> u64>,
+    source: Option<Box<dyn GpuSource>>,
+  ) -> Result<Self, SessionError> {
+    return Self::start_publishing(
+      config,
+      read_nanoseconds,
+      source,
+      None,
+      None,
+    );
+  }
+
+  /// Start a session that can publish aggregate views to a shared mailbox.
+  ///
+  /// # Arguments
+  /// - `config` - Limits, directory and initial metric definitions.
+  /// - `read_nanoseconds` - Optional session clock source.
+  /// - `source` - Optional asynchronous device results.
+  /// - `snapshots` - Reader mailbox and streams enabled from session start.
+  /// - `rolling` - Optional retention bounds for explicit window saves.
+  ///
+  /// # Returns
+  /// A process-exclusive session with its own publication sequence.
+  ///
+  /// # Errors
+  /// Reports competing starts, invalid limits and recorder setup failures.
+  pub fn start_publishing(
+    config: ManualConfig,
+    read_nanoseconds: Option<fn() -> u64>,
+    source: Option<Box<dyn GpuSource>>,
+    snapshots: Option<(&Snapshots, &[Stream])>,
+    rolling: Option<HistoryLimits>,
+  ) -> Result<Self, SessionError> {
+    return Self::start_with_samples(
+      config,
+      read_nanoseconds,
+      source,
+      snapshots,
+      rolling,
+      heap::BackgroundSources::default(),
+    );
+  }
+
+  /// Start a session with an optional background measurement source.
+  ///
+  /// # Arguments
+  /// - `config` - Limits, directory and initial metric definitions.
+  /// - `read_nanoseconds` - Optional session clock source.
+  /// - `source` - Optional asynchronous device results.
+  /// - `snapshots` - Reader mailbox and selected streams.
+  /// - `rolling` - Optional retention bounds.
+  /// - `background` - Optional callback, process and heap sources.
+  ///
+  /// # Returns
+  /// A session that finalizes both ordinary and background measurements.
+  ///
+  /// # Errors
+  /// Reports competing starts, invalid limits and recorder setup failures.
+  pub fn start_with_samples(
+    config: ManualConfig,
+    read_nanoseconds: Option<fn() -> u64>,
+    source: Option<Box<dyn GpuSource>>,
+    snapshots: Option<(&Snapshots, &[Stream])>,
+    rolling: Option<HistoryLimits>,
+    background: heap::BackgroundSources,
+  ) -> Result<Self, SessionError> {
+    ACTIVE
+      .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+      .map_err(|_| SessionError::Busy)?;
+    let reservation = Reservation;
+    config.validate_limits()?;
+    if config.metrics.len() > 65_536 {
+      return Err(SessionError::Invalid("specify at most 65536 metrics"));
+    }
+    if config.continuous && (!cfg!(feature = "segments") || rolling.is_some()) {
+      return Err(SessionError::Invalid(
+        "continuous output requires segments and excludes rolling history",
+      ));
+    }
+    if config.continuous
+      && config
+        .metrics
+        .iter()
+        .any(|metric| metric.key.len() > 256 || metric.unit.len() > 256)
+    {
+      return Err(SessionError::Invalid(
+        "continuous metric names and units must fit in 256 bytes each",
+      ));
+    }
+    let session = next_session()?;
+    let mut metadata = config.metadata;
+    metadata.platform =
+      format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    metadata.time_unit = "ns".into();
+    metadata.threads = config.threads;
+    metadata.capacity = config.capacity;
+    metadata.max_events = config.max_events;
+    if source.is_some() && !metadata.streams.contains(&Stream::Gpu) {
+      metadata.streams.push(Stream::Gpu);
+    }
+    if config.continuous {
+      metadata.mode = "continuous".into();
+    } else if metadata.mode.is_empty() {
+      metadata.mode = if rolling.is_some() {
+        "rolling"
+      } else {
+        "manual"
+      }
+      .into();
+    }
+    if let Some(limits) = rolling {
+      metadata.history_ns = Some(limits.duration.as_nanos() as u64);
+      metadata.history_bytes = Some(limits.bytes);
+    }
+    if let Some((_, enabled)) = snapshots {
+      for &stream in enabled {
+        if !metadata.streams.contains(&stream) {
+          metadata.streams.push(stream);
+        }
+      }
+    }
+    for metric in &config.metrics {
+      if !metadata.streams.contains(&metric.stream) {
+        metadata.streams.push(metric.stream);
+      }
+    }
+    let interval_metric = config
+      .metrics
+      .iter()
+      .find(|metric| {
+        metric.key == "runtime.interval_ns"
+          && metric.stream == Stream::Runtime
+          && metric.kind == crate::MetricKind::Counter
+          && metric.unit == "ns"
+      })
+      .map(|metric| metric.id);
+    let mut summary = Summary {
+      metadata: Some(metadata),
+      frames: crate::FrameHistory::default(),
+      last_publication: None,
+      capture_count: 0,
+      continuous: None,
+      version: SUMMARY_VERSION,
+      session,
+      elapsed_ns: 0,
+      metrics: config.metrics,
+      coverage: Vec::new(),
+      gaps: Vec::new(),
+      scopes: Vec::new(),
+      counters: Vec::new(),
+      heap: None,
+      allocation_scopes: None,
+      allocation_stacks: None,
+      process_memory: None,
+      gpu: BTreeMap::new(),
+    };
+    summary.validate().map_err(SessionError::Summary)?;
+    let mut events = Vec::new();
+    let reservation_size = if rolling.is_some() || config.continuous {
+      0
+    } else {
+      config.max_events
+    };
+    events.try_reserve_exact(reservation_size).map_err(|_| {
+      return SessionError::Invalid("reduce the manual capture event limit");
+    })?;
+    let result = Arc::new(OnceLock::new());
+    let stopped = Arc::new(OnceLock::new());
+    let heap::BackgroundSources {
+      callbacks: samples,
+      process,
+      heap,
+    } = background;
+    let mut tracks = BTreeMap::new();
+    let prepare_heap = heap.is_some();
+    if prepare_heap {
+      tracks.insert(heap::TRACK, "Heap activity".to_owned());
+    }
+    if let Some(input) = &samples {
+      tracks.insert(ThreadId(0), input.name().to_owned());
+    }
+    let clock = SessionClock::new(read_nanoseconds);
+    let process = if let Some(sampler) = process {
+      let (memory, worker) = sampler.start(clock, prepare_heap)?;
+      summary.process_memory = Some(memory);
+      if worker.is_some() {
+        tracks.insert(process::TRACK, "Process memory".to_owned());
+      }
+      worker
+    } else {
+      None
+    };
+    let names = Arc::new(Mutex::new(tracks));
+    let (history, saver) = rolling
+      .map(|limits| {
+        History::prepare(limits, config.max_events, clock, prepare_heap)
+      })
+      .transpose()?
+      .unzip();
+    #[cfg(feature = "segments")]
+    let continuous = if config.continuous {
+      Some(super::continuous::Continuous::prepare(
+        &config.directory,
+        names.clone(),
+        &mut summary,
+        config.max_events,
+        config.segment_byte_limit,
+        prepare_heap,
+      )?)
+    } else {
+      None
+    };
+    let sink = Capture {
+      #[cfg(feature = "segments")]
+      continuous,
+      interval_metric,
+      history,
+      publisher: snapshots
+        .map(|(reader, enabled)| reader.begin(session, enabled))
+        .or_else(|| {
+          (rolling.is_some() || config.continuous)
+            .then(|| Snapshots::default().begin(session, &[]))
+        }),
+      dictionary: Dictionary::new(&summary.metrics),
+      directory: config.directory,
+      names: names.clone(),
+      summary,
+      events,
+      samples,
+      process,
+      heap,
+      limit: config.max_events,
+      source,
+      passes: Vec::new(),
+      result: result.clone(),
+      stopped: stopped.clone(),
+      clock,
+    };
+    let recorder =
+      Recorder::with_sink(config.threads, config.capacity, sink, prepare_heap)
+        .map_err(SessionError::Recorder)?;
+    return Ok(Self {
+      saver,
+      recorder,
+      result,
+      names,
+      clock,
+      session,
+      stopped,
+      _reservation: reservation,
+    });
+  }
+
+  /// Obtain the save endpoint for this session.
+  ///
+  /// # Returns
+  /// A handle for submitting rolling saves, or `None` for manual mode.
+  pub fn saver(&self) -> Option<&SaveHandle> {
+    return self.saver.as_ref();
+  }
+
+  /// Identify the current recording across asynchronous callbacks.
+  ///
+  /// # Returns
+  /// The session identifier also used for the local directory.
+  pub fn id(&self) -> SessionId {
+    return self.session;
+  }
+
+  /// Read the portable clock origin captured at session start.
+  ///
+  /// # Returns
+  /// A reference instant for sessions started with [`Self::start`].
+  /// Use [`Self::clock`] for timestamps when a platform clock is selected.
+  pub fn origin(&self) -> Instant {
+    return self.clock.origin;
+  }
+
+  /// Obtain a producer clock anchored to the start of this recording.
+  ///
+  /// # Returns
+  /// A copy of the same clock used to finalize the summary.
+  pub fn clock(&self) -> SessionClock {
+    return self.clock;
+  }
+
+  /// Register the current thread before it enters measured work.
+  ///
+  /// # Arguments
+  /// - `name` - A nonempty display name up to 256 bytes long.
+  ///
+  /// # Returns
+  /// The thread's exclusive producer.
+  ///
+  /// # Errors
+  /// Reports exhausted registration, invalid names and consumer failures.
+  pub fn register(&self, name: &str) -> Result<Producer, SessionError> {
+    if name.trim().is_empty() || name.len() > 256 {
+      return Err(SessionError::Invalid(
+        "supply a nonempty thread name of at most 256 bytes",
+      ));
+    }
+    let mut names = self.names.lock().map_err(|_| {
+      return SessionError::Invalid("thread registry unavailable");
+    })?;
+    if names.len() >= 4096 {
+      return Err(SessionError::Invalid(
+        "session has reached its limit of 4096 thread names",
+      ));
+    }
+    let producer = self.recorder.register().map_err(SessionError::Recorder)?;
+    names.insert(producer.thread(), name.to_owned());
+    return Ok(producer);
+  }
+
+  /// Close admission immediately and request background finalization.
+  ///
+  /// # Returns
+  /// A completion handle. The next recording may start before it finishes.
+  pub fn stop(self) -> Completion {
+    let _ = self.stopped.set(Stop::new(self.clock.elapsed_ns()));
+    self.recorder.shared.stopping.store(true, Ordering::SeqCst);
+    return Completion {
+      recorder: self.recorder,
+      result: self.result,
+    };
+  }
+}
+
+/// Completion of one recording, independent of any subsequent session.
+pub struct Completion {
+  recorder: Recorder,
+  result: Arc<OnceLock<Outcome>>,
+}
+
+impl Completion {
+  /// Poll without waiting for the consumer.
+  ///
+  /// # Returns
+  /// True once finalization has ended, including failures.
+  pub fn is_finished(&self) -> bool {
+    return self.recorder.worker.as_ref().is_none_or(|worker| {
+      return worker.is_finished();
+    });
+  }
+
+  /// Wait outside latency-sensitive callbacks for all files to be published.
+  ///
+  /// # Returns
+  /// The completed session directory.
+  ///
+  /// # Errors
+  /// Reports invalid data, worker failure or the path and storage error.
+  pub fn wait(self) -> Result<PathBuf, SessionError> {
+    self.recorder.finish().map_err(SessionError::Recorder)?;
+    return Arc::into_inner(self.result)
+      .and_then(OnceLock::into_inner)
+      .ok_or(SessionError::Recorder(RecorderError::ConsumerFailed))?;
+  }
+}
+
+/// Use wall time only to name the recording. A clock adjustment cannot
+/// reuse a previous identity in this process. Publication rejects collisions.
+fn next_session() -> Result<SessionId, SessionError> {
+  let now = SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .unwrap_or_default()
+    .as_nanos() as u64;
+  let previous = LAST_SESSION.load(Ordering::Relaxed);
+  let next = previous
+    .checked_add(1)
+    .ok_or(SessionError::Invalid("session identifiers exhausted"))?
+    .max(now);
+  // Only the owner of the process-wide reservation reaches this point.
+  LAST_SESSION.store(next, Ordering::Relaxed);
+  return Ok(SessionId(next));
+}
+
+/// The background thread owns all uncompressed event detail. After reaching
+/// the limit it records only loss information bounded by thread and stream.
+struct Capture {
+  #[cfg(feature = "segments")]
+  continuous: Option<super::continuous::Continuous>,
+  interval_metric: Option<crate::MetricId>,
+  history: Option<History>,
+  publisher: Option<Publisher>,
+  dictionary: Dictionary,
+  directory: PathBuf,
+  names: Names,
+  summary: Summary,
+  events: Vec<(ThreadId, Event)>,
+  limit: usize,
+  process: Option<process::Worker>,
+  heap: Option<Box<dyn heap::HeapSource>>,
+  samples: Option<Box<dyn SampleSource>>,
+  source: Option<Box<dyn GpuSource>>,
+  passes: Vec<GpuPass>,
+  result: Arc<OnceLock<Outcome>>,
+  stopped: Arc<OnceLock<Stop>>,
+  clock: SessionClock,
+}
+
+impl Capture {
+  /// Account for each rejected record, including its original stream
+  /// and time, without delaying the next producer drain.
+  #[cfg(feature = "segments")]
+  fn stream(&mut self, record: crate::SegmentRecord) {
+    let Some(writer) = &mut self.continuous else {
+      return;
+    };
+    let Some(rejected) = writer.push(record, &mut self.summary) else {
+      return;
+    };
+    for lost in rejected {
+      let (thread, time) = lost.origin();
+      let stream = match lost {
+        crate::SegmentRecord::Host(_, event) => event.stream,
+        crate::SegmentRecord::Device(pass) => {
+          if pass.missing() {
+            // Missing results have already been counted when observed.
+            continue;
+          }
+          Stream::Gpu
+        }
+      };
+      self.loss(Gap {
+        thread,
+        stream,
+        first: time,
+        last: time,
+        count: 1,
+      });
+    }
+  }
+
+  /// Keep device aggregations separate from host scopes and frame time.
+  fn pass(&mut self, pass: GpuPass) {
+    if pass.session != self.summary.session {
+      return;
+    }
+    let gap = Gap {
+      thread: pass.thread,
+      stream: Stream::Gpu,
+      first: pass.submitted,
+      last: pass.submitted,
+      count: 1,
+    };
+    if self.summary.gpu.len() == 1024
+      && !self.summary.gpu.contains_key(&pass.label)
+    {
+      return self.loss(gap);
+    }
+    pass.accumulate(&mut self.summary.gpu);
+    if let Some(publisher) = &mut self.publisher {
+      publisher.pass(&pass);
+    }
+    let missing = pass.missing();
+    #[cfg(feature = "segments")]
+    if self.continuous.is_some() {
+      if missing {
+        self.loss(gap);
+      }
+      self.stream(crate::SegmentRecord::Device(pass));
+      return;
+    }
+    if let Some(history) = &mut self.history {
+      history.pass(
+        pass,
+        Output {
+          root: &self.directory,
+          summary: &self.summary,
+          names: &self.names,
+          gpu_enabled: true,
+        },
+      );
+      if missing {
+        self.loss(gap);
+      }
+      return;
+    }
+    let full = self.events.len() + self.passes.len() >= self.limit;
+    if missing || full {
+      self.loss(gap);
+    }
+    if !full {
+      self.passes.push(pass);
+    }
+  }
+
+  /// Aggregate missed observations independently of the producer queues.
+  fn heap_gap(&mut self, stream: crate::Stream, count: u64) {
+    let time = crate::Timestamp(self.stopped.get().map_or_else(
+      || self.clock.elapsed_ns(),
+      |stop| stop.elapsed.saturating_sub(1),
+    ));
+    self.loss(crate::Gap {
+      stream,
+      thread: heap::TRACK,
+      first: time,
+      last: time,
+      count,
+    });
+  }
+
+  /// A live view can skip a concurrent update. Only the background worker
+  /// retries on shutdown after new allocator observations have been disabled.
+  fn sample_heap(&mut self) -> bool {
+    let Some(source) = &self.heap else {
+      return true;
+    };
+    let previous = self
+      .summary
+      .allocation_stacks
+      .as_ref()
+      .map_or(0, crate::StackReport::lost);
+    if !source.read_stacks(&mut self.summary.allocation_stacks) {
+      return false;
+    }
+    let lost = self
+      .summary
+      .allocation_stacks
+      .as_ref()
+      .map_or(0, crate::StackReport::lost)
+      .saturating_sub(previous);
+    let sample = source.read();
+    if lost != 0 {
+      self.heap_gap(crate::Stream::AllocationStacks, lost);
+    }
+    let Some(sample) = sample else {
+      return false;
+    };
+    if let Some(scopes) = sample.scopes {
+      let previous = self
+        .summary
+        .allocation_scopes
+        .as_ref()
+        .map_or(0, crate::AllocationReport::skipped);
+      let missed = scopes.skipped().saturating_sub(previous);
+      self.summary.allocation_scopes = Some(scopes);
+      if missed > 0 {
+        self.heap_gap(crate::Stream::AllocationScopes, missed);
+      }
+    }
+    let Some(report) = sample.totals else {
+      return true;
+    };
+    let previous = self.summary.heap.replace(report);
+    if previous == Some(report) {
+      return true;
+    }
+    if let crate::HeapReport::Measured(totals) = report {
+      // A known starting balance alone is not an allocation event.
+      if totals.allocations != 0 || totals.frees != 0 || totals.skipped != 0 {
+        let time = self.stopped.get().map_or_else(
+          || self.clock.elapsed_ns(),
+          |stop| stop.elapsed.saturating_sub(1),
+        );
+        heap::publish(totals, previous, crate::Timestamp(time), |event| {
+          self.observe(event);
+        });
+      }
+    }
+    return true;
+  }
+
+  /// Accept a completed process query without waiting on the operating system.
+  fn sample_process(&mut self) {
+    if let (Some(worker), Some(memory)) =
+      (&mut self.process, &mut self.summary.process_memory)
+    {
+      let stop = self.stopped.get();
+      let now =
+        stop.map_or_else(|| self.clock.elapsed_ns(), |stop| stop.elapsed);
+      if let Some(observation) = worker.poll(memory, now, stop.is_some()) {
+        self.observe(observation);
+      }
+    }
+  }
+
+  /// The worker expands callback summaries through the same dictionary,
+  /// window and snapshot paths as ordinary thread observations.
+  fn drain_samples(&mut self) -> bool {
+    let Some(mut samples) = self.samples.take() else {
+      return false;
+    };
+    let pending = samples.drain(&mut |observation| self.observe(observation));
+    self.samples = Some(samples);
+    return pending;
+  }
+
+  /// Temporarily move the source out while its callback updates this sink.
+  fn collect(&mut self, expire: bool) -> bool {
+    let Some(mut source) = self.source.take() else {
+      return false;
+    };
+    let pending = source.poll(expire, &mut |pass| self.pass(pass));
+    self.source = Some(source);
+    return pending;
+  }
+
+  /// Keep one bounded loss report for each affected thread and stream.
+  fn loss(&mut self, gap: Gap) {
+    if let Some(previous) = self.summary.gaps.iter_mut().find(|previous| {
+      return previous.thread == gap.thread && previous.stream == gap.stream;
+    }) {
+      previous.first = previous.first.min(gap.first);
+      previous.last = previous.last.max(gap.last);
+      previous.count = previous.count.saturating_add(gap.count);
+    } else {
+      self.summary.gaps.push(gap);
+    }
+  }
+}
+
+impl Capture {
+  /// Keep name validation and loss reporting identical for static probes
+  /// and dynamically labeled passes.
+  fn resolve_name(
+    &mut self,
+    thread: ThreadId,
+    event: Event<&str>,
+  ) -> Option<Event> {
+    let resolved = self.dictionary.resolve(&mut self.summary.metrics, event);
+    if resolved.is_none() {
+      self.loss(Gap {
+        thread,
+        stream: event.stream,
+        first: event.time,
+        last: event.time,
+        count: 1,
+      });
+    }
+    return resolved;
+  }
+}
+
+impl Sink for Capture {
+  fn observe(&mut self, observation: Observation) {
+    let (thread, event) = match observation {
+      Observation::Hitch(hitch) => {
+        if let Some(history) = &mut self.history {
+          history.trigger(
+            hitch,
+            Output {
+              root: &self.directory,
+              summary: &self.summary,
+              names: &self.names,
+              gpu_enabled: self.source.is_some(),
+            },
+          );
+        }
+        return;
+      }
+      Observation::Gap(gap) => return self.loss(gap),
+      Observation::Event(thread, event) => (thread, event),
+      Observation::Named(thread, event) => {
+        let Some(event) = self.resolve_name(thread, event) else {
+          return;
+        };
+        (thread, event)
+      }
+      Observation::RenderPass(thread, event) => {
+        // Bound formatting work even if the application supplies a very
+        // long debug label. The dictionary reports overlong keys as loss.
+        let label = if event.metric.len() > 256 {
+          String::new()
+        } else {
+          format!("{}{}", crate::model::RENDER_PASS_PREFIX, event.metric)
+        };
+        let named = Event {
+          metric: label.as_str(),
+          stream: event.stream,
+          frame: event.frame,
+          time: event.time,
+          payload: event.payload,
+        };
+        let Some(event) = self.resolve_name(thread, named) else {
+          return;
+        };
+        (thread, event)
+      }
+    };
+    // Engine sessions already declare their streams. Direct producers
+    // can instead introduce their first definition during recording.
+    if self.publisher.is_none() {
+      if let Some(metadata) = self.summary.metadata.as_mut() {
+        if !metadata.streams.contains(&event.stream) {
+          metadata.streams.push(event.stream);
+        }
+      }
+    }
+    self.dictionary.sample(event);
+    // Runtime emits the preceding interval at the following update start.
+    // Observe before rolling eviction or a manual retention limit.
+    if self.interval_metric == Some(event.metric)
+      && event.stream == Stream::Runtime
+    {
+      if let (Some(frame), super::Payload::Counter(value)) =
+        (event.frame, event.payload)
+      {
+        if value.is_finite()
+          && value >= 0.0
+          && value <= event.time.0 as f64
+          && value.fract() == 0.0
+        {
+          self.summary.frames.observe(crate::FramePeak {
+            frame,
+            end_ns: event.time,
+            duration_ns: value as u64,
+          });
+        }
+      }
+    }
+
+    #[cfg(feature = "segments")]
+    if self.continuous.is_some() {
+      if let Some(publisher) = &mut self.publisher {
+        publisher.observe_continuous(thread, event);
+      }
+      self.stream(crate::SegmentRecord::Host(thread, event));
+      return;
+    }
+    if let Some(history) = &mut self.history {
+      if let Some(publisher) = &mut self.publisher {
+        publisher.observe(event);
+      }
+      history.event(
+        thread,
+        event,
+        Output {
+          root: &self.directory,
+          summary: &self.summary,
+          names: &self.names,
+          gpu_enabled: self.source.is_some(),
+        },
+      );
+    } else if self.events.len() + self.passes.len() < self.limit {
+      if let Some(publisher) = &mut self.publisher {
+        publisher.observe(event);
+      }
+      self.events.push((thread, event));
+    } else {
+      self.loss(Gap {
+        thread,
+        stream: event.stream,
+        first: event.time,
+        last: event.time,
+        count: 1,
+      });
+    }
+  }
+
+  fn poll(&mut self) {
+    self.sample_heap();
+    self.sample_process();
+    self.drain_samples();
+    let pending = self.collect(false);
+    if let Some(history) = &mut self.history {
+      history.poll(
+        self
+          .stopped
+          .get()
+          .map_or_else(|| self.clock.elapsed_ns(), |stop| stop.elapsed),
+        pending,
+        false,
+        Output {
+          root: &self.directory,
+          summary: &self.summary,
+          names: &self.names,
+          gpu_enabled: self.source.is_some(),
+        },
+      );
+    }
+    if self.stopped.get().is_some() {
+      return;
+    }
+    if let Some(publisher) = &mut self.publisher {
+      publisher.poll(
+        self.clock.elapsed_ns(),
+        pending,
+        &self.summary,
+        &mut self.dictionary,
+      );
+    }
+  }
+
+  fn finish(mut self) {
+    // Only this session's worker drains. A new recording can start while
+    // the previous device callbacks are still in flight.
+    let start = Instant::now();
+    // Admission closed before stop. A callback already publishing its
+    // fixed record may finish on another core. Only this worker waits.
+    while self.drain_samples() {
+      std::thread::yield_now();
+    }
+    self.samples = None;
+    while !self.sample_heap() {
+      std::thread::yield_now();
+    }
+    self.heap = None;
+    self.sample_process();
+    self.process = None;
+    while self.collect(false) {
+      if start.elapsed() >= Duration::from_millis(250) {
+        self.collect(true);
+        break;
+      }
+      std::thread::sleep(Duration::from_millis(1));
+    }
+    self
+      .passes
+      .sort_unstable_by_key(|pass| (pass.submission, pass.pass));
+    self.summary.counters = self.dictionary.counters();
+    self.summary.elapsed_ns = self
+      .stopped
+      .get()
+      .map(|stop| stop.elapsed)
+      .unwrap_or_else(|| self.clock.elapsed_ns());
+    #[cfg(feature = "segments")]
+    let continuous = self.continuous.take().map(|writer| {
+      let catalog = writer.finish(&mut self.summary)?;
+      for entry in &catalog.entries {
+        self.summary.elapsed_ns = self.summary.elapsed_ns.max(entry.end_ns);
+      }
+      for gap in catalog.losses.into_values() {
+        self.loss(gap);
+      }
+      return Ok::<_, SessionError>((catalog.entries, catalog.error));
+    });
+    let enabled = self
+      .publisher
+      .as_ref()
+      .map_or(&[][..], |publisher| publisher.enabled.as_slice());
+    let result = trace::finalize(&mut self.summary, &self.events, enabled)
+      .and_then(|()| {
+        #[cfg(feature = "segments")]
+        if let Some(outcome) = continuous {
+          let (captures, error) = outcome?;
+          let last_saved =
+            captures.last().map(|entry| (entry.start_ns, entry.end_ns));
+          self.summary.capture_count = captures.len();
+          if let Some(publisher) = &mut self.publisher {
+            self.summary.scopes = publisher.continuous_totals();
+            self.summary.validate().map_err(SessionError::Summary)?;
+            self.summary.last_publication = publisher.publish(
+              self.summary.clone(),
+              &mut self.dictionary,
+              true,
+            );
+          }
+          // Always publish the final snapshot before a best-effort disk
+          // summary. Preserve the first failing path even if that fails too.
+          let publication =
+            trace::save_summary(&self.directory, &self.summary, captures);
+          let failure = |cause| SessionError::Continuous {
+            cause: Box::new(cause),
+            last_saved,
+          };
+          if let Some(cause) = error {
+            return Err(failure(cause));
+          }
+          return publication.map_err(failure);
+        }
+        if let Some(history) = &mut self.history {
+          history.poll(
+            self.summary.elapsed_ns,
+            false,
+            true,
+            Output {
+              root: &self.directory,
+              summary: &self.summary,
+              names: &self.names,
+              gpu_enabled: self.source.is_some(),
+            },
+          );
+          let publication = history.finish();
+          let captures = history.captures()?;
+          self.summary.capture_count = captures.len();
+          if let Some(publisher) = &mut self.publisher {
+            self.summary.scopes = publisher.scope_totals();
+            self.summary.validate().map_err(SessionError::Summary)?;
+            self.summary.last_publication = publisher.publish(
+              self.summary.clone(),
+              &mut self.dictionary,
+              true,
+            );
+          }
+          let directory =
+            trace::save_summary(&self.directory, &self.summary, captures)?;
+          publication?;
+          return Ok(directory);
+        }
+        self.summary.capture_count = 1;
+        if let Some(publisher) = &mut self.publisher {
+          self.summary.last_publication =
+            publisher.publish(self.summary.clone(), &mut self.dictionary, true);
+        }
+        return self
+          .names
+          .lock()
+          .map_err(|_| SessionError::Invalid("thread registry unavailable"))
+          .and_then(|names| {
+            return trace::save(
+              &self.directory,
+              self.summary,
+              &names,
+              &mut self.events,
+              &self.passes,
+            );
+          });
+      });
+    if result.is_ok() {
+      if let Some(stop) = self.stopped.get() {
+        stop.published();
+      }
+    }
+    let _ = self.result.set(result);
+  }
+}
+
+/// Stall the real disk worker at name resolution. Both the producer and
+/// the consumer must progress before the writer can publish any files.
+#[cfg(all(test, feature = "segments"))]
+#[test]
+fn stalled_disk_preserves_producer_progress_and_bounds_memory() {
+  use crate::{
+    SessionReader,
+    Timestamp,
+  };
+  let root =
+    std::env::temp_dir().join(format!("lambda-stalled-{}", std::process::id()));
+  let snapshots = Snapshots::default();
+  let session = ManualSession::start_publishing(
+    ManualConfig {
+      directory: root.clone(),
+      continuous: true,
+      max_events: 8,
+      threads: 1,
+      capacity: 1024,
+      ..Default::default()
+    },
+    None,
+    None,
+    Some((&snapshots, &[Stream::Application])),
+    None,
+  )
+  .unwrap();
+  let mut producer = session.register("game").unwrap();
+  let lock = session.names.lock().unwrap();
+  let start = Instant::now();
+  for sample in 1..=512 {
+    assert!(producer.record_named(Event {
+      metric: "requests",
+      stream: Stream::Application,
+      frame: None,
+      time: Timestamp(sample),
+      payload: super::Payload::Counter(sample as f64)
+    }));
+  }
+  let elapsed = start.elapsed();
+  let wait = Instant::now();
+  let live = loop {
+    if let Some(view) = snapshots.latest() {
+      if view
+        .summary
+        .counters
+        .first()
+        .is_some_and(|counter| counter.samples == 512)
+      {
+        break view;
+      }
+    }
+    assert!(
+      wait.elapsed() < Duration::from_secs(5),
+      "consumer waited on writer"
+    );
+    std::thread::sleep(Duration::from_millis(1));
+  };
+  let limits = live.summary.continuous.unwrap();
+  let retained = 512 - limits.dropped;
+  assert_eq!((limits.capacity, limits.queue_capacity), (8, 4));
+  assert!((32..=40).contains(&retained));
+  assert_eq!(live.summary.gaps.len(), 1);
+  let gap = live.summary.gaps[0];
+  assert_eq!(
+    (gap.stream, gap.thread, gap.count),
+    (Stream::Application, producer.thread(), limits.dropped)
+  );
+  assert_eq!(gap.last, Timestamp(512));
+  drop(lock);
+  // A partial tail still reaches disk after the worker resumes.
+  assert!(producer.record_named(Event {
+    metric: "resumed",
+    stream: Stream::Application,
+    frame: None,
+    time: Timestamp(513),
+    payload: super::Payload::Marker
+  }));
+  drop(producer);
+  let directory = session.stop().wait().unwrap();
+  let reader = SessionReader::open(&directory).unwrap();
+  let saved = reader.summary().continuous.unwrap();
+  assert_eq!(saved.written + saved.dropped, 513);
+  assert_eq!(saved.dropped, limits.dropped);
+  assert_eq!(reader.summary().counters[0].samples, 512);
+  let tail = crate::Segment::open(
+    directory.join(&reader.index().captures.last().unwrap().path),
+  )
+  .unwrap();
+  assert_eq!(tail.header.first_record, 512);
+  assert_eq!(tail.header.metrics[0].key, "resumed");
+  println!("512 accepted in {elapsed:?} while blocked, {retained} retained, {} dropped, {} bytes saved with tail",limits.dropped,saved.bytes);
+  std::fs::remove_dir_all(root).unwrap();
+}

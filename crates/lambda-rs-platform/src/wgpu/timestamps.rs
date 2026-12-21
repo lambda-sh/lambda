@@ -1,0 +1,308 @@
+//! Fixed pass-query storage. Only the profiler worker maps and polls buffers.
+
+use std::sync::{
+  atomic::{
+    AtomicBool,
+    AtomicU8,
+    Ordering,
+  },
+  Arc,
+};
+
+use super::gpu::PassTimestampSupport;
+
+/// Maximum number of encoders with outstanding work per device.
+pub const SUBMISSIONS: usize = 8;
+/// Maximum number of pass pairs resolved together.
+pub const PASSES: usize = 32;
+const QUERIES: u32 = 2 * PASSES as u32;
+const PENDING: u8 = 0;
+const MAPPED: u8 = 1;
+const FAILED: u8 = 2;
+
+#[derive(Debug)]
+struct Slot {
+  busy: AtomicBool,
+  queries: wgpu::QuerySet,
+  resolve: wgpu::Buffer,
+  readback: wgpu::Buffer,
+}
+
+#[derive(Debug)]
+pub(super) struct Pool {
+  deferred_queue: Option<wgpu::Queue>,
+  device: wgpu::Device,
+  period: f32,
+  slots: [Arc<Slot>; SUBMISSIONS],
+}
+
+impl Pool {
+  /// Prepare storage once, only on devices with usable timestamps.
+  pub(super) fn new(
+    device: &wgpu::Device,
+    support: PassTimestampSupport,
+    queue: &wgpu::Queue,
+    adapter: &wgpu::Adapter,
+  ) -> Option<Self> {
+    let PassTimestampSupport::Available {
+      nanoseconds_per_tick,
+    } = support
+    else {
+      return None;
+    };
+    let buffer = |label, usage| {
+      return device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: u64::from(QUERIES) * 8,
+        usage,
+        mapped_at_creation: false,
+      });
+    };
+    let slots = std::array::from_fn(|_| {
+      return Arc::new(Slot {
+        busy: AtomicBool::new(false),
+        queries: device.create_query_set(&wgpu::QuerySetDescriptor {
+          label: Some("Lambda pass timestamps"),
+          ty: wgpu::QueryType::Timestamp,
+          count: QUERIES,
+        }),
+        resolve: buffer(
+          "Lambda query resolve",
+          wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+        ),
+        readback: buffer(
+          "Lambda query readback",
+          wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        ),
+      });
+    });
+    return Some(Self {
+      device: device.clone(),
+      period: nanoseconds_per_tick,
+      deferred_queue: (adapter.get_info().backend == wgpu::Backend::Metal)
+        .then(|| queue.clone()),
+      slots,
+    });
+  }
+
+  /// Never wait for an older submission. Dropping a lease releases its slot.
+  pub(super) fn acquire(&self) -> Option<Readback> {
+    let slot = self.slots.iter().find(|slot| {
+      return slot
+        .busy
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_ok();
+    })?;
+    return Some(Readback {
+      device: self.device.clone(),
+      slot: slot.clone(),
+      period: self.period,
+      used: 0,
+      mapping: None,
+      deferred_queue: self.deferred_queue.clone(),
+      completed: None,
+    });
+  }
+}
+
+/// Exclusive ownership of one encoder's timestamp pairs until readback ends.
+#[derive(Debug)]
+pub struct Readback {
+  deferred_queue: Option<wgpu::Queue>,
+  completed: Option<Arc<AtomicBool>>,
+  device: wgpu::Device,
+  slot: Arc<Slot>,
+  period: f32,
+  used: u32,
+  mapping: Option<Arc<AtomicU8>>,
+}
+
+/// Progress of a nonblocking readback attempt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Progress {
+  /// The device has more work to do.
+  Pending,
+  /// The destination contains the available durations.
+  Ready,
+  /// Mapping or device polling failed.
+  Lost,
+}
+
+impl Readback {
+  /// Assign consecutive beginning and end indices in encoding order.
+  pub(super) fn pair(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    if self.used == QUERIES {
+      return None;
+    }
+    let first = self.used;
+    self.used += 2;
+    return Some(wgpu::RenderPassTimestampWrites {
+      query_set: &self.slot.queries,
+      beginning_of_pass_write_index: Some(first),
+      end_of_pass_write_index: Some(first + 1),
+    });
+  }
+
+  /// Seal the batch. Metal needs a separate resolve after GPU completion.
+  pub(super) fn resolve(&self, encoder: &mut wgpu::CommandEncoder) -> bool {
+    if self.used == 0 {
+      return false;
+    }
+    if self.deferred_queue.is_none() {
+      self.encode_resolve(encoder);
+    }
+    return true;
+  }
+
+  /// Resolve only the written prefix and copy it to host-visible storage.
+  fn encode_resolve(&self, encoder: &mut wgpu::CommandEncoder) {
+    encoder.resolve_query_set(
+      &self.slot.queries,
+      0..self.used,
+      &self.slot.resolve,
+      0,
+    );
+    encoder.copy_buffer_to_buffer(
+      &self.slot.resolve,
+      0,
+      &self.slot.readback,
+      0,
+      u64::from(self.used) * 8,
+    );
+  }
+
+  /// Metal can run the counter resolve before the render pass finishes
+  /// writing its fragment sample. A later map cannot repair stale data.
+  /// Register the completion callback on the worker after submission and
+  /// keep this slot leased until both the resolve and readback finish.
+  fn resolve_on_completion(&mut self) -> Progress {
+    let Some(queue) = &self.deferred_queue else {
+      return Progress::Ready;
+    };
+    let completed = self.completed.get_or_insert_with(|| {
+      let completed = Arc::new(AtomicBool::new(false));
+      let signal = completed.clone();
+      queue.on_submitted_work_done(move || {
+        signal.store(true, Ordering::Release);
+      });
+      return completed;
+    });
+    if self.device.poll(wgpu::PollType::Poll).is_err() {
+      return Progress::Lost;
+    }
+    if !completed.load(Ordering::Acquire) {
+      return Progress::Pending;
+    }
+    let mut encoder =
+      self
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+          label: Some("Lambda deferred timestamp resolve"),
+        });
+    self.encode_resolve(&mut encoder);
+    queue.submit([encoder.finish()]);
+    return Progress::Ready;
+  }
+
+  /// Drive deferred resolution and mapping without waiting for the device.
+  ///
+  /// # Arguments
+  /// - `durations` - Output nanoseconds in pass order. Invalid pairs remain
+  ///   absent. Call only on a worker after submitting the command buffer.
+  ///
+  /// # Returns
+  /// Pending until the map completes, then ready or lost.
+  pub fn poll(&mut self, durations: &mut [Option<u64>; PASSES]) -> Progress {
+    if self.mapping.is_none() {
+      match self.resolve_on_completion() {
+        Progress::Ready => {}
+        progress => return progress,
+      }
+    }
+    let bytes = u64::from(self.used) * 8;
+    let buffer = &self.slot.readback;
+    let flag = self.mapping.get_or_insert_with(|| {
+      // Each mapping has a distinct flag. A cancelled callback cannot
+      // signal a later owner of the same slot.
+      let flag = Arc::new(AtomicU8::new(PENDING));
+      let callback = flag.clone();
+      buffer.map_async(wgpu::MapMode::Read, 0..bytes, move |result| {
+        callback.store(
+          if result.is_ok() { MAPPED } else { FAILED },
+          Ordering::Release,
+        );
+      });
+      return flag;
+    });
+    if self.device.poll(wgpu::PollType::Poll).is_err() {
+      return Progress::Lost;
+    }
+    match flag.load(Ordering::Acquire) {
+      PENDING => return Progress::Pending,
+      MAPPED => {
+        let view = buffer.get_mapped_range(0..bytes);
+        for (duration, pair) in durations.iter_mut().zip(view.chunks_exact(16))
+        {
+          let mut start = [0; 8];
+          let mut end = [0; 8];
+          start.copy_from_slice(&pair[..8]);
+          end.copy_from_slice(&pair[8..]);
+          *duration = elapsed(
+            u64::from_ne_bytes(start),
+            u64::from_ne_bytes(end),
+            self.period,
+            self.deferred_queue.is_some(),
+          );
+        }
+        return Progress::Ready;
+      }
+      _ => return Progress::Lost,
+    }
+  }
+}
+
+impl Drop for Readback {
+  fn drop(&mut self) {
+    if self
+      .mapping
+      .as_ref()
+      .is_some_and(|flag| flag.load(Ordering::Acquire) != FAILED)
+    {
+      // Also cancels an outstanding map when the recording expires.
+      self.slot.readback.unmap();
+    }
+    self.slot.busy.store(false, Ordering::Release);
+  }
+}
+
+/// Subtract integer ticks before scaling to preserve small differences.
+fn elapsed(start: u64, end: u64, period: f32, metal: bool) -> Option<u64> {
+  // Reject an unwritten Metal sample or MTLCounterErrorValue before
+  // subtraction. Either can otherwise produce a plausible positive delta.
+  if metal && (start == 0 || end == u64::MAX) {
+    return None;
+  }
+  let ticks = end.checked_sub(start)?;
+  let nanos = (ticks as f64 * f64::from(period)).round();
+  if nanos > 0.0 && nanos < u64::MAX as f64 {
+    return Some(nanos as u64);
+  }
+  return None;
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// Preserve small tick differences and reject invalid or overflowing pairs.
+  #[test]
+  fn only_valid_differences_become_durations() {
+    assert_eq!(elapsed(u64::MAX - 10, u64::MAX, 1.5, false), Some(15));
+    assert_eq!(elapsed(0, 150, 1.0, true), None);
+    assert_eq!(elapsed(u64::MAX - 10, u64::MAX, 1.0, true), None);
+    assert_eq!(elapsed(9, 8, 1.0, false), None);
+    assert_eq!(elapsed(9, 9, 1.0, false), None);
+    assert_eq!(elapsed(0, u64::MAX, 2.0, false), None);
+    assert_eq!(elapsed(1, 3, f32::NAN, false), None);
+  }
+}

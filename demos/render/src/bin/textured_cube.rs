@@ -52,10 +52,8 @@ use lambda::{
     viewport::ViewportBuilder,
     ResourceId,
   },
-  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
-    ApplicationRuntime,
     ApplicationRuntimeBuilder,
   },
 };
@@ -505,16 +503,12 @@ impl Default for TexturedCubeExample {
   }
 }
 
-fn main() {
-  let runtime: ApplicationRuntime =
-    ApplicationRuntimeBuilder::new("Textured Cube Example")
-      .with_window_configured_as(|builder| {
-        builder.with_dimensions(800, 600).with_name("Textured Cube")
-      })
-      .with_component(|runtime, example: TexturedCubeExample| {
-        (runtime, example)
-      })
-      .build();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let builder = ApplicationRuntimeBuilder::new("Textured Cube Example")
+    .with_window_configured_as(|builder| {
+      builder.with_dimensions(800, 600).with_name("Textured Cube")
+    })
+    .with_component(|runtime, example: TexturedCubeExample| (runtime, example));
 
-  start_runtime(runtime);
+  return lambda_demos_render::run_demo(builder);
 }

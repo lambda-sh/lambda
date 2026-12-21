@@ -9,10 +9,18 @@
 //! - `CollisionEventKind::Ended` is logged after Space launches the ball away.
 //! - The ball tint switches while floor contact is active.
 //!
+//! Set `LAMBDA_PROFILE=automatic` with runtime and physics probes to run
+//! 90 fixed updates. Update 60 injects a hitch and four catch-up steps.
+//! Update 75 launches the ball so both transitions appear in one capture.
+//!
 //! Controls:
 //! - Space: launch the ball upward after it has settled on the floor
 
-use std::ops::Range;
+use std::{
+  num::NonZeroU64,
+  ops::Range,
+  time::Duration,
+};
 
 use lambda::{
   component::Component,
@@ -31,6 +39,11 @@ use lambda::{
     RigidBody2D,
     RigidBody2DBuilder,
     RigidBodyType,
+  },
+  profiling::{
+    self,
+    ProfileStream,
+    ProfilerBuilder,
   },
   render::{
     bind::{
@@ -69,7 +82,6 @@ use lambda::{
     viewport::ViewportBuilder,
     ResourceId,
   },
-  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -155,6 +167,7 @@ pub struct CollisionEvents2DDemo {
   physics_world: PhysicsWorld2D,
   physics_accumulator_seconds: f32,
   pending_launch_impulse: bool,
+  scripted_update: Option<u32>,
 
   ball_body: RigidBody2D,
   floor_body: RigidBody2D,
@@ -172,6 +185,53 @@ pub struct CollisionEvents2DDemo {
 }
 
 impl CollisionEvents2DDemo {
+  /// Use the same gameplay and event delivery in both modes.
+  fn advance_step(&mut self) -> Result<(), String> {
+    if self.pending_launch_impulse {
+      self
+        .ball_body
+        .set_velocity(&mut self.physics_world, 0.0, 0.0)
+        .map_err(|error| error.to_string())?;
+      self
+        .ball_body
+        .apply_impulse(&mut self.physics_world, 0.0, BALL_LAUNCH_IMPULSE_Y)
+        .map_err(|error| error.to_string())?;
+      self.pending_launch_impulse = false;
+      println!("Launch impulse applied");
+    }
+
+    self.physics_world.step();
+
+    for event in self.physics_world.collision_events() {
+      if self.is_ball_floor_event(event) {
+        self.log_ball_floor_event(event);
+      }
+    }
+
+    return Ok(());
+  }
+
+  /// Inject the delay outside physics so the capture can distinguish the
+  /// cause of the hitch from the four subsequent world steps.
+  fn scripted_update(&mut self, update: u32) -> Result<(), String> {
+    let steps = if update == 60 {
+      profiling::marker!("physics.demo_hitch");
+      std::thread::sleep(Duration::from_millis(80));
+      4
+    } else {
+      1
+    };
+    self.pending_launch_impulse = update == 75;
+    for _ in 0..steps {
+      self.advance_step()?;
+    }
+    let world = &self.physics_world;
+    std::hint::black_box(world.query_point([0.0, FLOOR_Y]));
+    std::hint::black_box(world.query_aabb([-1.0, -1.0], [1.0, 1.0]));
+    std::hint::black_box(world.raycast([0.0, 1.0], [0.0, -1.0], 2.0));
+    return Ok(());
+  }
+
   fn push_vertex(mesh_builder: MeshBuilder, x: f32, y: f32) -> MeshBuilder {
     return mesh_builder.with_vertex(
       VertexBuilder::new()
@@ -473,32 +533,17 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
     &mut self,
     last_frame: &std::time::Duration,
   ) -> Result<ComponentResult, String> {
+    if let Some(previous) = self.scripted_update {
+      self.scripted_update = Some(previous + 1);
+      self.scripted_update(previous + 1)?;
+      return Ok(ComponentResult::Success);
+    }
     self.physics_accumulator_seconds += last_frame.as_secs_f32();
 
     let timestep_seconds = self.physics_world.timestep_seconds();
 
     while self.physics_accumulator_seconds >= timestep_seconds {
-      if self.pending_launch_impulse {
-        self
-          .ball_body
-          .set_velocity(&mut self.physics_world, 0.0, 0.0)
-          .map_err(|error| error.to_string())?;
-        self
-          .ball_body
-          .apply_impulse(&mut self.physics_world, 0.0, BALL_LAUNCH_IMPULSE_Y)
-          .map_err(|error| error.to_string())?;
-        self.pending_launch_impulse = false;
-        println!("Launch impulse applied");
-      }
-
-      self.physics_world.step();
-
-      for event in self.physics_world.collision_events() {
-        if self.is_ball_floor_event(event) {
-          self.log_ball_floor_event(event);
-        }
-      }
-
+      self.advance_step()?;
       self.physics_accumulator_seconds -= timestep_seconds;
     }
 
@@ -630,6 +675,7 @@ impl Default for CollisionEvents2DDemo {
       physics_world,
       physics_accumulator_seconds: 0.0,
       pending_launch_impulse: false,
+      scripted_update: None,
 
       ball_body,
       floor_body,
@@ -648,17 +694,29 @@ impl Default for CollisionEvents2DDemo {
   }
 }
 
-fn main() {
-  let runtime = ApplicationRuntimeBuilder::new("Physics: 2D Collision Events")
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let mut builder =
+    ApplicationRuntimeBuilder::new("Physics: 2D Collision Events");
+  let automatic = std::env::var("LAMBDA_PROFILE").as_deref() == Ok("automatic");
+  if automatic {
+    let mut settings = ProfilerBuilder::from_env();
+    if profiling::PHYSICS_DETAIL_COMPILED {
+      settings = settings.with_detail(&[ProfileStream::Physics]);
+    }
+    builder = builder
+      .with_profiler(settings.build()?)
+      .with_frame_limit(NonZeroU64::new(90).unwrap());
+  }
+  let builder = builder
     .with_window_configured_as(move |window_builder| {
       return window_builder
         .with_dimensions(WINDOW_WIDTH, WINDOW_HEIGHT)
         .with_name("Physics: 2D Collision Events");
     })
-    .with_component(move |runtime, demo: CollisionEvents2DDemo| {
+    .with_component(move |runtime, mut demo: CollisionEvents2DDemo| {
+      demo.scripted_update = automatic.then_some(0);
       return (runtime, demo);
-    })
-    .build();
+    });
 
-  start_runtime(runtime);
+  return lambda_demos_physics::run_demo(builder);
 }

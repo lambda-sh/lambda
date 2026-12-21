@@ -1,0 +1,24 @@
+[package]
+name = "lambda-rs-profiler"
+description = "Shared measurement model and recording readers for Lambda"
+version = "2023.1.30"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/lambda-sh/lambda"
+
+[lib]
+name = "lambda_profiler"
+
+[dependencies]
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+
+[features]
+default = []
+record = []
+segments = ["record"]
+record-all = ["record", "segments"]
+
+[[example]]
+name = "frame_hitch"
+required-features = ["segments"]

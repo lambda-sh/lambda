@@ -93,6 +93,9 @@ impl Buffer {
   /// Write raw bytes into the buffer at the given offset.
   pub fn write_bytes(&self, gpu: &Gpu, offset: u64, data: &[u8]) {
     gpu.queue().write_buffer(&self.raw, offset, data);
+    if !data.is_empty() {
+      gpu.mark_upload();
+    }
   }
 }
 

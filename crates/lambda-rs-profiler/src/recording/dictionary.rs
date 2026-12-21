@@ -1,0 +1,173 @@
+//! Resolve application and render labels on the consumer. Producers copy the
+//! label reference without hashing, formatting or allocating a string.
+
+use std::collections::BTreeMap;
+
+use super::{
+  Event,
+  Payload,
+};
+use crate::{
+  Aggregation,
+  CounterValue,
+  MetricDefinition,
+  MetricId,
+  MetricKind,
+  Timestamp,
+};
+
+/// Session-local lookup for both explicit definitions and probe labels.
+pub(super) struct Dictionary {
+  labels: BTreeMap<String, usize>,
+  rules: BTreeMap<MetricId, Aggregation>,
+  counters: BTreeMap<MetricId, (Timestamp, CounterValue)>,
+  recent: BTreeMap<MetricId, (Timestamp, CounterValue)>,
+  next: u32,
+}
+
+impl Dictionary {
+  /// Preserve identifiers explicitly supplied by a recording's owner.
+  pub(super) fn new(metrics: &[MetricDefinition]) -> Self {
+    return Self {
+      labels: metrics
+        .iter()
+        .enumerate()
+        .map(|(index, metric)| (metric.key.clone(), index))
+        .collect(),
+      rules: metrics
+        .iter()
+        .map(|metric| (metric.id, metric.aggregation))
+        .collect(),
+      counters: BTreeMap::new(),
+      recent: BTreeMap::new(),
+      next: 1,
+    };
+  }
+
+  /// Convert a label to a stable identifier. A conflicting probe
+  /// must leave the original definition intact.
+  pub(super) fn resolve(
+    &mut self,
+    metrics: &mut Vec<MetricDefinition>,
+    event: Event<&str>,
+  ) -> Option<Event> {
+    let key = event.metric;
+    let (kind, unit, aggregation) = match event.payload {
+      Payload::Scope { .. } => (MetricKind::Scope, "ns", Aggregation::Sum),
+      Payload::Marker => (MetricKind::Marker, "events", Aggregation::Count),
+      Payload::Counter(value) if value.is_finite() => {
+        (MetricKind::Counter, "count", Aggregation::Last)
+      }
+      Payload::Counter(_) => return None,
+    };
+    let metric = if let Some(&index) = self.labels.get(key) {
+      let definition = &metrics[index];
+      if definition.kind != kind || definition.stream != event.stream {
+        return None;
+      }
+      definition.id
+    } else {
+      if metrics.len() >= 65_536 || key.len() > 256 || key.trim().is_empty() {
+        return None;
+      }
+      while self.rules.contains_key(&MetricId(self.next)) {
+        self.next += 1;
+      }
+      let identity = MetricId(self.next);
+      self.next += 1;
+      self.labels.insert(key.to_owned(), metrics.len());
+      self.rules.insert(identity, aggregation);
+      metrics.push(MetricDefinition {
+        id: identity,
+        key: key.to_owned(),
+        stream: event.stream,
+        kind,
+        unit: unit.to_owned(),
+        aggregation,
+      });
+      identity
+    };
+    return Some(Event {
+      metric,
+      frame: event.frame,
+      time: event.time,
+      stream: event.stream,
+      payload: event.payload,
+    });
+  }
+
+  /// Aggregate before detail retention. Producers may drain out of order,
+  /// so a late delivery of an older sample must not replace a newer one.
+  pub(super) fn sample(&mut self, event: Event) {
+    let Payload::Counter(value) = event.payload else {
+      return;
+    };
+    let Some(rule) = self.rules.get(&event.metric) else {
+      return;
+    };
+    for counters in [&mut self.counters, &mut self.recent] {
+      let (latest, result) = counters.entry(event.metric).or_insert((
+        event.time,
+        CounterValue {
+          metric: event.metric,
+          samples: 0,
+          value: 0.0,
+        },
+      ));
+      result.value = match rule {
+        Aggregation::Last if event.time >= *latest => value,
+        Aggregation::Last => result.value,
+        Aggregation::Maximum if result.samples == 0 => value,
+        Aggregation::Maximum => result.value.max(value),
+        Aggregation::Sum => result.value + value,
+        Aggregation::Count => (result.samples + 1) as f64,
+      };
+      *latest = (*latest).max(event.time);
+      result.samples += 1;
+    }
+  }
+
+  /// Return only measured counters, ordered by session-local identifier.
+  pub(super) fn counters(&self) -> Vec<CounterValue> {
+    return self.counters.values().map(|(_, value)| *value).collect();
+  }
+
+  /// Reset only the interval values. Cumulative samples survive publication.
+  pub(super) fn take_recent(&mut self) -> Vec<CounterValue> {
+    return std::mem::take(&mut self.recent)
+      .into_values()
+      .map(|(_, result)| result)
+      .collect();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::Stream;
+
+  /// The worker may encounter a slow thread's earlier observation last.
+  #[test]
+  fn last_uses_sample_time_instead_of_arrival_order() {
+    let mut dictionary = Dictionary::new(&[]);
+    let mut metrics = Vec::new();
+    for (time, value) in [(10, 4.0), (30, 3.0), (20, 2.0)] {
+      let event = dictionary
+        .resolve(
+          &mut metrics,
+          Event {
+            metric: "game.steps",
+            stream: Stream::Application,
+            time: Timestamp(time),
+            payload: Payload::Counter(value),
+            frame: None,
+          },
+        )
+        .unwrap();
+      dictionary.sample(event);
+    }
+    assert_eq!(metrics.len(), 1);
+    assert_eq!(metrics[0].aggregation, Aggregation::Last);
+    assert_eq!(dictionary.counters()[0].value, 3.0);
+  }
+}

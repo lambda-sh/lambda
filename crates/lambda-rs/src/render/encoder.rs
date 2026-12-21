@@ -58,6 +58,12 @@ use super::{
   viewport::Viewport,
   RenderContext,
 };
+#[cfg(feature = "profiling-render")]
+use crate::profiling::render::{
+  Batch,
+  CheckedPhase,
+  Counts,
+};
 use crate::util;
 
 // ---------------------------------------------------------------------------
@@ -80,6 +86,10 @@ pub(crate) struct RenderPassDestinationInfo {
 /// The encoder owns the underlying platform encoder and manages its lifetime.
 pub struct CommandEncoder {
   inner: platform::command::CommandEncoder,
+  #[cfg(feature = "profiling-render")]
+  batch: Option<Batch>,
+  #[cfg(feature = "profiling-gpu")]
+  submission: Option<crate::profiling::gpu::Submission>,
 }
 
 impl CommandEncoder {
@@ -92,7 +102,20 @@ impl CommandEncoder {
       render_context.gpu().platform(),
       Some(label),
     );
-    return CommandEncoder { inner };
+    #[cfg(feature = "profiling-gpu")]
+    let mut inner = inner;
+    #[cfg(feature = "profiling-gpu")]
+    let submission = crate::profiling::gpu::Submission::begin(
+      render_context.gpu().platform(),
+      &mut inner,
+    );
+    return CommandEncoder {
+      inner,
+      #[cfg(feature = "profiling-gpu")]
+      submission,
+      #[cfg(feature = "profiling-render")]
+      batch: Batch::begin(),
+    };
   }
 
   /// Execute a render pass with the provided configuration.
@@ -126,7 +149,13 @@ impl CommandEncoder {
     PassFn:
       FnOnce(&mut RenderPassEncoder<'_>) -> Result<Output, RenderPassError>,
   {
-    let pass_encoder = RenderPassEncoder::new(
+    #[cfg(feature = "profiling-render-detail")]
+    let _pass = crate::profiling::render::pass(pass);
+    #[cfg(feature = "profiling-gpu")]
+    if let Some(submission) = &mut self.submission {
+      submission.pass(pass.profiling_label());
+    }
+    let mut pass_encoder = RenderPassEncoder::new(
       &mut self.inner,
       pass,
       destination_info,
@@ -134,19 +163,82 @@ impl CommandEncoder {
       depth_texture,
     );
 
-    return func(&mut { pass_encoder });
+    #[cfg(feature = "profiling-render")]
+    {
+      pass_encoder.counts = self.batch.as_mut().map(|batch| &mut batch.counts);
+    }
+    return func(&mut pass_encoder);
   }
 
   /// Finish recording and submit the command buffer to the GPU.
   ///
-  /// This consumes the encoder and submits the recorded commands for
-  /// execution.
+  /// # Arguments
+  /// - `render_context` - Context owning the submission queue.
+  ///
+  /// # Returns
+  /// No value. Explicitly requested backend diagnostics are logged.
   pub fn finish(self, render_context: &RenderContext) {
-    let buffer = self.inner.finish();
-    render_context
-      .gpu()
-      .platform()
-      .submit(std::iter::once(buffer));
+    if let Err(error) = self.prepare().submit(render_context) {
+      logging::error!("Render submission failed: {:?}", error);
+    }
+  }
+
+  /// Resolve device timestamps and finish encoding before timing submission.
+  pub(super) fn prepare(self) -> Prepared {
+    #[cfg(feature = "profiling-gpu")]
+    let mut encoder = self.inner;
+    #[cfg(feature = "profiling-gpu")]
+    let readback = encoder.resolve_pass_timestamps();
+    #[cfg(not(feature = "profiling-gpu"))]
+    let encoder = self.inner;
+    return Prepared {
+      buffer: encoder.finish(),
+      #[cfg(feature = "profiling-render")]
+      batch: self.batch,
+      #[cfg(feature = "profiling-gpu")]
+      submission: self.submission,
+      #[cfg(feature = "profiling-gpu")]
+      readback,
+    };
+  }
+}
+
+/// Recorded commands awaiting one queue handoff. A failed encoding or
+/// submission drops the batch without crediting its draws as submitted.
+pub(super) struct Prepared {
+  buffer: platform::command::CommandBuffer,
+  #[cfg(feature = "profiling-render")]
+  batch: Option<Batch>,
+  #[cfg(feature = "profiling-gpu")]
+  submission: Option<crate::profiling::gpu::Submission>,
+  #[cfg(feature = "profiling-gpu")]
+  readback: Option<platform::timestamps::Readback>,
+}
+
+impl Prepared {
+  /// Publish host and device observations only after a normal handoff.
+  pub(super) fn submit(
+    self,
+    context: &RenderContext,
+  ) -> Result<(), super::RenderError> {
+    let device = context.gpu().platform();
+    #[cfg(feature = "profiling-render")]
+    let phase = CheckedPhase::begin("render.submit", device);
+    device.submit(std::iter::once(self.buffer));
+    #[cfg(feature = "profiling-render")]
+    {
+      phase.finish()?;
+      if let Some(mut batch) = self.batch {
+        batch.submitted = true;
+      }
+    }
+    #[cfg(feature = "profiling-runtime")]
+    crate::profiling::RuntimeFrame::submitted();
+    #[cfg(feature = "profiling-gpu")]
+    if let Some(submission) = self.submission {
+      submission.submit(self.readback);
+    }
+    return Ok(());
   }
 }
 
@@ -179,6 +271,8 @@ impl std::fmt::Debug for CommandEncoder {
 pub struct RenderPassEncoder<'pass> {
   /// Platform render pass for issuing GPU commands.
   pass: platform::render_pass::RenderPass<'pass>,
+  #[cfg(feature = "profiling-render")]
+  counts: Option<&'pass mut Counts>,
   /// Whether the pass uses color attachments.
   uses_color: bool,
   /// Whether the pass has a depth attachment.
@@ -274,6 +368,8 @@ impl<'pass> RenderPassEncoder<'pass> {
 
     return RenderPassEncoder {
       pass: platform_pass,
+      #[cfg(feature = "profiling-render")]
+      counts: None,
       uses_color: pass.uses_color(),
       has_depth_attachment,
       has_stencil,
@@ -317,6 +413,9 @@ impl<'pass> RenderPassEncoder<'pass> {
     &mut self,
     pipeline: &RenderPipeline,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_pipeline");
     // Validation
     #[cfg(any(
       debug_assertions,
@@ -471,6 +570,9 @@ impl<'pass> RenderPassEncoder<'pass> {
 
   /// Set the viewport for subsequent draw commands.
   pub fn set_viewport(&mut self, viewport: &Viewport) {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_viewport");
     let (x, y, width, height, min_depth, max_depth) = viewport.viewport_f32();
     self
       .pass
@@ -482,12 +584,19 @@ impl<'pass> RenderPassEncoder<'pass> {
 
   /// Set only the scissor rectangle.
   pub fn set_scissor(&mut self, viewport: &Viewport) {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_scissor");
     let (x, y, width, height) = viewport.scissor_u32();
     self.pass.set_scissor_rect(x, y, width, height);
   }
 
   /// Set the stencil reference value.
   pub fn set_stencil_reference(&mut self, reference: u32) {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command = crate::profiling::render::operation(
+      "render.command.set_stencil_reference",
+    );
     self.pass.set_stencil_reference(reference);
   }
 
@@ -499,6 +608,9 @@ impl<'pass> RenderPassEncoder<'pass> {
     dynamic_offsets: &[u32],
     min_uniform_buffer_offset_alignment: u32,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_bind_group");
     validation::validate_dynamic_offsets(
       group.dynamic_binding_count(),
       dynamic_offsets,
@@ -518,6 +630,9 @@ impl<'pass> RenderPassEncoder<'pass> {
   /// When instancing validation is enabled, this updates the cached set of
   /// missing per-instance slots for the active pipeline.
   pub fn set_vertex_buffer(&mut self, slot: u32, buffer: &Buffer) {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_vertex_buffer");
     #[cfg(any(debug_assertions, feature = "render-validation-instancing"))]
     {
       self.bound_vertex_slots.insert(slot);
@@ -535,6 +650,9 @@ impl<'pass> RenderPassEncoder<'pass> {
     buffer: &Buffer,
     format: IndexFormat,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.set_index_buffer");
     #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
     {
       if buffer.buffer_type() != BufferType::Index {
@@ -584,6 +702,12 @@ impl<'pass> RenderPassEncoder<'pass> {
     vertices: Range<u32>,
     instances: Range<u32>,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command = crate::profiling::render::operation("render.command.draw");
+    #[cfg(feature = "profiling-render")]
+    if let Some(counts) = &mut self.counts {
+      counts.attempt();
+    }
     #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
     {
       if self.current_pipeline.is_none() {
@@ -614,10 +738,18 @@ impl<'pass> RenderPassEncoder<'pass> {
           instances.start,
           instances.end
         );
+        #[cfg(feature = "profiling-render")]
+        if let Some(counts) = &mut self.counts {
+          counts.accepted(&vertices, &instances);
+        }
         return Ok(());
       }
     }
 
+    #[cfg(feature = "profiling-render")]
+    if let Some(counts) = &mut self.counts {
+      counts.accepted(&vertices, &instances);
+    }
     self.pass.draw(vertices, instances);
     return Ok(());
   }
@@ -629,6 +761,13 @@ impl<'pass> RenderPassEncoder<'pass> {
     base_vertex: i32,
     instances: Range<u32>,
   ) -> Result<(), RenderPassError> {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.command.draw_indexed");
+    #[cfg(feature = "profiling-render")]
+    if let Some(counts) = &mut self.counts {
+      counts.attempt();
+    }
     #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
     {
       if self.current_pipeline.is_none() {
@@ -683,10 +822,18 @@ impl<'pass> RenderPassEncoder<'pass> {
           instances.start,
           instances.end
         );
+        #[cfg(feature = "profiling-render")]
+        if let Some(counts) = &mut self.counts {
+          counts.accepted(&indices, &instances);
+        }
         return Ok(());
       }
     }
 
+    #[cfg(feature = "profiling-render")]
+    if let Some(counts) = &mut self.counts {
+      counts.accepted(&indices, &instances);
+    }
     self.pass.draw_indexed(indices, base_vertex, instances);
     return Ok(());
   }
@@ -698,6 +845,9 @@ impl<'pass> RenderPassEncoder<'pass> {
   /// GPU for use by shaders that declare `push_constant` uniform blocks
   /// (the GLSL syntax remains unchanged).
   pub fn set_immediates(&mut self, offset: u32, data: &[u8]) {
+    #[cfg(feature = "profiling-render-detail")]
+    let _command =
+      crate::profiling::render::operation("render.upload.immediates");
     self.pass.set_immediates(offset, data);
   }
 }
@@ -881,8 +1031,8 @@ mod tests {
     assert_eq!(err.to_string(), "oops");
   }
 
-  /// Validates the encoder reports an error when a draw is issued before
-  /// setting a pipeline (when validation is enabled).
+  /// Only validation builds can reject an unbound draw before it reaches
+  /// the device. Every build must accept a draw after binding the pipeline.
   #[test]
   fn render_pass_encoder_draw_requires_pipeline_when_validation_enabled() {
     let Some(gpu) = crate::render::gpu::create_test_gpu("lambda-encoder-test")
@@ -923,16 +1073,25 @@ mod tests {
       None,
     );
 
-    let result = rp.draw(0..3, 0..1);
-    if cfg!(any(debug_assertions, feature = "render-validation-encoder")) {
-      let err = result.expect_err("draw must error without a pipeline");
-      assert!(matches!(err, RenderPassError::NoPipeline(_)));
-    } else {
-      result.expect("draw ok without validation");
+    #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
+    {
+      let error = rp.draw(0..3, 0..1).expect_err("draw requires a pipeline");
+      assert!(matches!(error, RenderPassError::NoPipeline(_)));
     }
 
+    let (vertex, fragment) = compile_triangle_shaders();
+    let pipeline = RenderPipelineBuilder::new().build(
+      &gpu,
+      TextureFormat::Rgba8Unorm,
+      DepthFormat::Depth24Plus,
+      &pass,
+      &vertex,
+      Some(&fragment),
+    );
+    rp.set_pipeline(&pipeline).expect("set pipeline");
+    rp.draw(0..3, 0..1).expect("draw with pipeline");
     drop(rp);
-    let _ = encoder.finish();
+    gpu.submit(std::iter::once(encoder.finish()));
   }
 
   /// In debug builds, checks the engine's pipeline/pass compatibility checks
@@ -1099,35 +1258,30 @@ mod tests {
       .expect_err("dynamic offsets must be provided");
     assert!(matches!(err, RenderPassError::Validation(_)));
 
-    // Index buffer validation should catch wrong logical type and stride when enabled.
-    let vertex_buffer = BufferBuilder::new()
-      .with_label("encoder-test-vertex")
-      .with_usage(Usage::VERTEX)
-      .with_properties(Properties::CPU_VISIBLE)
-      .with_buffer_type(BufferType::Vertex)
-      .build(&gpu, vec![0u32; 4])
-      .expect("build vertex buffer");
+    // Deliberately invalid bindings must never reach the backend.
+    #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
+    {
+      let vertex_buffer = BufferBuilder::new()
+        .with_label("encoder-test-vertex")
+        .with_usage(Usage::VERTEX)
+        .with_properties(Properties::CPU_VISIBLE)
+        .with_buffer_type(BufferType::Vertex)
+        .build(&gpu, vec![0u32; 4])
+        .expect("build vertex buffer");
 
-    let bad_type = rp.set_index_buffer(&vertex_buffer, IndexFormat::Uint16);
-    if cfg!(any(debug_assertions, feature = "render-validation-encoder")) {
+      let bad_type = rp.set_index_buffer(&vertex_buffer, IndexFormat::Uint16);
       assert!(matches!(bad_type, Err(RenderPassError::Validation(_))));
-    } else {
-      assert!(bad_type.is_ok());
-    }
 
-    let bad_stride = BufferBuilder::new()
-      .with_label("encoder-test-index-bad-stride")
-      .with_usage(Usage::INDEX)
-      .with_properties(Properties::CPU_VISIBLE)
-      .with_buffer_type(BufferType::Index)
-      .build(&gpu, vec![0u8; 8])
-      .expect("build index buffer");
+      let bad_stride = BufferBuilder::new()
+        .with_label("encoder-test-index-bad-stride")
+        .with_usage(Usage::INDEX)
+        .with_properties(Properties::CPU_VISIBLE)
+        .with_buffer_type(BufferType::Index)
+        .build(&gpu, vec![0u8; 8])
+        .expect("build index buffer");
 
-    let bad_stride = rp.set_index_buffer(&bad_stride, IndexFormat::Uint16);
-    if cfg!(any(debug_assertions, feature = "render-validation-encoder")) {
+      let bad_stride = rp.set_index_buffer(&bad_stride, IndexFormat::Uint16);
       assert!(matches!(bad_stride, Err(RenderPassError::Validation(_))));
-    } else {
-      assert!(bad_stride.is_ok());
     }
 
     let index_buffer = BufferBuilder::new()
@@ -1143,12 +1297,13 @@ mod tests {
 
     rp.draw(0..3, 0..1).expect("draw");
 
-    let indexed = rp.draw_indexed(0..4, 0, 0..1);
-    if cfg!(any(debug_assertions, feature = "render-validation-encoder")) {
+    #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
+    {
+      let indexed = rp.draw_indexed(0..4, 0, 0..1);
       assert!(matches!(indexed, Err(RenderPassError::Validation(_))));
-    } else {
-      assert!(indexed.is_ok());
     }
+    rp.draw_indexed(0..3, 0, 0..1)
+      .expect("draw within index capacity");
 
     drop(rp);
     let cb = encoder.finish();
@@ -1202,17 +1357,13 @@ mod tests {
 
     rp.set_pipeline(&pipeline).expect("set instanced pipeline");
 
-    let missing_before_bind = rp.draw(0..3, 0..1);
-    if cfg!(any(
-      debug_assertions,
-      feature = "render-validation-instancing"
-    )) {
-      let err =
-        missing_before_bind.expect_err("draw must require instance binding");
-      assert!(matches!(err, RenderPassError::Validation(_)));
-      assert!(err.to_string().contains("slot 0"));
-    } else {
-      missing_before_bind.expect("draw ok without instancing validation");
+    #[cfg(any(debug_assertions, feature = "render-validation-instancing"))]
+    {
+      let error = rp
+        .draw(0..3, 0..1)
+        .expect_err("draw requires instance binding");
+      assert!(matches!(error, RenderPassError::Validation(_)));
+      assert!(error.to_string().contains("slot 0"));
     }
 
     let instance_buffer = BufferBuilder::new()

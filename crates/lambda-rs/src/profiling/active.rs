@@ -1,0 +1,1172 @@
+//! All probe state belongs to the registered thread. No global lock, name
+//! lookup or allocation is needed when entering or leaving an operation.
+
+#[cfg(all(
+  feature = "profiling-audio",
+  any(
+    feature = "audio-output-device",
+    feature = "audio-sound-buffer-wav",
+    feature = "audio-sound-buffer-vorbis"
+  )
+))]
+pub(crate) mod audio;
+#[cfg(feature = "profiling-gpu")]
+pub(crate) mod gpu;
+#[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+pub(crate) mod physics;
+#[cfg(feature = "profiling-render")]
+pub(crate) mod render;
+#[cfg(feature = "profiling-resources")]
+pub(crate) mod resources;
+
+#[cfg(feature = "profiling-runtime")]
+mod pacing;
+#[cfg(feature = "profiling-runtime")]
+mod runtime;
+use std::{
+  cell::RefCell,
+  collections::HashSet,
+  num::NonZeroU64,
+  thread,
+};
+
+#[cfg(any(
+  feature = "profiling-runtime",
+  feature = "profiling-render",
+  feature = "profiling-gpu",
+  all(feature = "physics-2d", feature = "profiling-physics")
+))]
+use lambda_platform::winit::EventLoopPolicy;
+use lambda_profiler::{
+  recording::{
+    Event,
+    ManualConfig,
+    ManualSession,
+    Payload,
+    Producer,
+    SessionClock,
+  },
+  Aggregation,
+  FrameId,
+  MetricDefinition,
+  MetricId,
+  MetricKind,
+  ScopeId,
+  SessionId,
+  Stream,
+  Timestamp,
+};
+#[cfg(feature = "profiling-runtime")]
+pub(super) use pacing::HitchPolicy;
+
+use super::{
+  translate,
+  CounterAggregation,
+  ProfileStream,
+  Profiler,
+  ProfilerBuilder,
+  ProfilerError,
+};
+
+/// Build the initial dictionary before any measured application work.
+pub(super) fn build(
+  builder: ProfilerBuilder,
+) -> Result<Profiler, ProfilerError> {
+  let mode = builder.validate_launch()?;
+  let (duration, bytes) = builder
+    .history
+    .unwrap_or((std::time::Duration::from_secs(5), 16 * 1024 * 1024));
+  let limits = lambda_profiler::recording::HistoryLimits { duration, bytes };
+  let history = matches!(
+    mode,
+    super::CaptureMode::Rolling | super::CaptureMode::Automatic
+  );
+  if builder.history.is_some() || history {
+    limits
+      .capacity(builder.limits.max_events)
+      .map_err(translate)?;
+  }
+  let context = &builder.context;
+  for label in [
+    &context.build,
+    &context.workload,
+    &context.hardware,
+    &context.presentation,
+  ]
+  .into_iter()
+  .flatten()
+  {
+    if label.trim().is_empty() || label.len() > 256 {
+      return Err(ProfilerError::Invalid(
+        "session labels must be nonblank and at most 256 bytes".into(),
+      ));
+    }
+  }
+  if context.resolution.is_some_and(|size| size.contains(&0)) {
+    return Err(ProfilerError::Invalid(
+      "session resolution must have positive width and height".into(),
+    ));
+  }
+  let application = builder.selected(ProfileStream::Application);
+  #[cfg(feature = "profiling-allocation-stacks")]
+  let allocation_stacks = builder.allocation_stacks.or_else(|| {
+    return (builder.streams.is_some()
+      && builder.selected(ProfileStream::AllocationStacks))
+    .then(super::AllocationStackPolicy::default);
+  });
+  #[cfg(feature = "profiling-allocation-scopes")]
+  let allocation_scopes = builder.streams.is_some()
+    && builder.selected(ProfileStream::AllocationScopes);
+  #[cfg(feature = "profiling-allocations")]
+  let allocation_totals = builder.allocation_totals.unwrap_or_else(|| {
+    return builder.streams.is_some()
+      && builder.selected(ProfileStream::Allocations);
+  });
+  #[cfg(all(
+    feature = "profiling-audio",
+    any(
+      feature = "audio-output-device",
+      feature = "audio-sound-buffer-wav",
+      feature = "audio-sound-buffer-vorbis"
+    )
+  ))]
+  let audio = builder.selected(ProfileStream::Audio);
+  #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+  let physics = builder.selected(ProfileStream::Physics);
+  #[cfg(feature = "profiling-render")]
+  let render = builder.selected(ProfileStream::Render);
+  #[cfg(feature = "profiling-runtime")]
+  let runtime = builder.selected(ProfileStream::Runtime);
+  #[cfg(feature = "profiling-gpu")]
+  let gpu = builder.selected(ProfileStream::Gpu);
+  #[cfg(feature = "profiling-resources")]
+  let process_interval =
+    builder.selected(ProfileStream::Resources).then(|| {
+      return builder
+        .process_interval
+        .unwrap_or(std::time::Duration::from_secs(1));
+    });
+  let automatic_mode = mode == super::CaptureMode::Automatic;
+  let mut config = ManualConfig {
+    continuous: mode == super::CaptureMode::Continuous,
+    segment_byte_limit: builder.segment_byte_limit,
+    metadata: lambda_profiler::SessionMetadata {
+      build: context.build.clone(),
+      workload: context.workload.clone(),
+      hardware: context.hardware.clone(),
+      resolution: context.resolution,
+      presentation: context.presentation.clone(),
+      mode: format!("{mode:?}").to_ascii_lowercase(),
+      detail: builder
+        .detail
+        .iter()
+        .copied()
+        .map(super::snapshot::source)
+        .collect(),
+      threshold_ns: automatic_mode.then(|| {
+        builder
+          .hitch_threshold
+          .unwrap_or(std::time::Duration::from_millis(50))
+          .as_nanos() as u64
+      }),
+      tail_ns: automatic_mode.then(|| {
+        builder
+          .capture_tail
+          .unwrap_or(std::time::Duration::from_secs(2))
+          .as_nanos() as u64
+      }),
+      ..Default::default()
+    },
+    threads: builder.limits.threads,
+    capacity: builder.limits.capacity,
+    max_events: builder.limits.max_events,
+    ..ManualConfig::default()
+  };
+  config.validate_limits().map_err(translate)?;
+  if let Some(directory) = builder.directory {
+    if directory.as_os_str().is_empty() {
+      return Err(ProfilerError::Invalid(
+        "LAMBDA_PROFILE_DIR requires a nonempty output directory".into(),
+      ));
+    }
+    config.directory = directory;
+  }
+  if builder.counters.len() > 65_536 {
+    return Err(ProfilerError::Invalid(
+      "at most 65536 counters are supported".into(),
+    ));
+  }
+  let mut names = HashSet::new();
+  for (name, unit, rule) in builder.counters {
+    if name.trim().is_empty()
+      || name.len() > 256
+      || unit.trim().is_empty()
+      || unit.len() > 256
+    {
+      return Err(ProfilerError::Invalid(
+        "use nonempty counter names and units up to 256 bytes".into(),
+      ));
+    }
+    if !names.insert(name.clone()) {
+      return Err(ProfilerError::Invalid(format!(
+        "counter {name} has multiple definitions"
+      )));
+    }
+    if !application {
+      continue;
+    }
+    config.metrics.push(MetricDefinition {
+      id: MetricId(config.metrics.len() as u32 + 1),
+      key: name,
+      unit,
+      stream: Stream::Application,
+      kind: MetricKind::Counter,
+      aggregation: match rule {
+        CounterAggregation::Last => Aggregation::Last,
+        CounterAggregation::Sum => Aggregation::Sum,
+        CounterAggregation::Maximum => Aggregation::Maximum,
+        CounterAggregation::Count => Aggregation::Count,
+      },
+    });
+  }
+  #[cfg(feature = "profiling-runtime")]
+  if runtime {
+    runtime::register(&mut config, &names)?;
+  }
+  #[cfg(feature = "profiling-render")]
+  if render {
+    render::register(&mut config, &names)?;
+  }
+  #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+  if physics {
+    physics::register(&mut config, &names)?;
+  }
+  #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
+  if audio {
+    audio::register(&mut config, &names)?;
+  }
+  #[cfg(feature = "profiling-resources")]
+  if process_interval.is_some() {
+    resources::register(&mut config, &names)?;
+  }
+  #[cfg(feature = "profiling-resources")]
+  if let (Some(_), Some(key)) =
+    (process_interval, lambda_platform::process_memory::MEASURE)
+  {
+    if names.contains(key)
+      || names.contains("memory.process.unavailable")
+      || config.metrics.len() == 65_536
+    {
+      return Err(ProfilerError::Invalid(format!(
+        "reserve a free process memory definition for {key} and memory.process.unavailable"
+      )));
+    }
+    config.metrics.push(MetricDefinition {
+      id: MetricId(config.metrics.len() as u32 + 1),
+      key: key.into(),
+      unit: "bytes".into(),
+      stream: Stream::Resources,
+      kind: MetricKind::Counter,
+      aggregation: Aggregation::Last,
+    });
+  }
+  #[cfg(feature = "profiling-allocations")]
+  if allocation_totals {
+    for (key, unit) in lambda_profiler::recording::HEAP_METRICS {
+      if names.contains(key) || config.metrics.len() == 65_536 {
+        return Err(ProfilerError::Invalid(format!(
+          "reserve a free heap counter definition for {key}"
+        )));
+      }
+      config.metrics.push(MetricDefinition {
+        id: MetricId(config.metrics.len() as u32 + 1),
+        key: key.into(),
+        unit: unit.into(),
+        stream: Stream::Allocations,
+        kind: MetricKind::Counter,
+        aggregation: Aggregation::Last,
+      });
+    }
+  }
+  return Ok(Profiler {
+    #[cfg(feature = "profiling-allocations")]
+    allocation_totals,
+    #[cfg(feature = "profiling-allocation-scopes")]
+    allocation_scopes,
+    #[cfg(feature = "profiling-allocation-stacks")]
+    allocation_stacks,
+    #[cfg(feature = "profiling-resources")]
+    process_interval,
+    #[cfg(all(
+      feature = "profiling-audio",
+      any(
+        feature = "audio-output-device",
+        feature = "audio-sound-buffer-wav",
+        feature = "audio-sound-buffer-vorbis"
+      )
+    ))]
+    audio,
+    #[cfg(all(
+      feature = "profiling-audio-detail",
+      feature = "audio-playback"
+    ))]
+    audio_detail: builder.detail.contains(&ProfileStream::Audio),
+    #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+    physics,
+    #[cfg(all(feature = "physics-2d", feature = "profiling-physics-detail"))]
+    physics_detail: builder.detail.contains(&ProfileStream::Physics),
+    #[cfg(feature = "profiling-render")]
+    render,
+    #[cfg(feature = "profiling-render-detail")]
+    render_detail: builder.detail.contains(&ProfileStream::Render),
+    #[cfg(feature = "profiling-render-errors")]
+    render_errors: builder.render_errors,
+    #[cfg(feature = "profiling-runtime-detail")]
+    runtime_detail: builder.detail.contains(&ProfileStream::Runtime),
+    config: config.into(),
+    snapshots: lambda_profiler::recording::Snapshots::default(),
+    history: history.then_some(limits),
+    #[cfg(feature = "profiling-runtime")]
+    automatic: (mode == super::CaptureMode::Automatic).then(|| HitchPolicy {
+      threshold_ns: builder
+        .hitch_threshold
+        .unwrap_or(std::time::Duration::from_millis(50))
+        .as_nanos() as u64,
+      tail_ns: builder
+        .capture_tail
+        .unwrap_or(std::time::Duration::from_secs(2))
+        .as_nanos() as u64,
+    }),
+    mode,
+    application,
+    #[cfg(feature = "profiling-runtime")]
+    runtime,
+    #[cfg(feature = "profiling-gpu")]
+    gpu,
+    #[cfg(feature = "profiling-gpu")]
+    request_timestamps: gpu
+      && mode != super::CaptureMode::Off
+      && !builder.disable_timestamps,
+    #[cfg(feature = "profiling-gpu-detail")]
+    gpu_detail: builder.detail.contains(&ProfileStream::Gpu),
+  });
+}
+
+/// Identity retained by the guard across early returns and session changes.
+/// Scope numbers start at one, leaving zero for an inactive guard without
+/// carrying an extra tag across every instrumented call.
+pub(super) struct Token {
+  session: SessionId,
+  scope: NonZeroU64,
+}
+
+struct OpenScope {
+  #[cfg(feature = "profiling-allocation-scopes")]
+  allocation_slot: usize,
+  timed: bool,
+  #[cfg(feature = "profiling-render-detail")]
+  pass_label: Option<std::sync::Arc<str>>,
+  label: &'static str,
+  identity: NonZeroU64,
+  start: Timestamp,
+  children: u32,
+  stream: Stream,
+  component: Option<usize>,
+}
+
+struct State {
+  #[cfg(feature = "profiling-allocation-scopes")]
+  registry: Option<super::allocator::scopes::Registry>,
+  #[cfg(feature = "profiling-resources")]
+  resources: resources::Totals,
+  #[cfg(feature = "profiling-render-detail")]
+  render_component: Option<usize>,
+  owner: Profiler,
+  saver: Option<lambda_profiler::recording::SaveHandle>,
+  #[cfg(feature = "profiling-runtime")]
+  frame_scope: Option<Token>,
+  #[cfg(feature = "profiling-runtime")]
+  pacing: pacing::Pacing,
+  #[cfg(feature = "profiling-runtime")]
+  activity: runtime::Activity,
+  #[cfg(any(
+    feature = "profiling-runtime",
+    feature = "profiling-render",
+    feature = "profiling-gpu",
+    all(feature = "physics-2d", feature = "profiling-physics")
+  ))]
+  next_frame: u64,
+  #[cfg(feature = "profiling-gpu")]
+  sender: Option<gpu::Sender>,
+  frame: Option<FrameId>,
+  session: SessionId,
+  clock: SessionClock,
+  producer: Producer,
+  stack: Vec<OpenScope>,
+  next: u64,
+}
+
+thread_local! {
+  static CURRENT: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+/// Allocate the bounded stack during thread registration.
+pub(super) fn attach(
+  session: &ManualSession,
+  profiler: &Profiler,
+  #[cfg(feature = "profiling-allocation-scopes")] names: Option<
+    super::allocator::scopes::Names,
+  >,
+  #[cfg(feature = "profiling-gpu")] sender: Option<gpu::Sender>,
+) -> Result<(), ProfilerError> {
+  let name = thread::current();
+  let producer = session
+    .register(name.name().unwrap_or("application"))
+    .map_err(translate)?;
+  CURRENT.replace(Some(State {
+    #[cfg(feature = "profiling-allocation-scopes")]
+    registry: names.map(super::allocator::scopes::Registry::new),
+    #[cfg(feature = "profiling-resources")]
+    resources: resources::Totals::default(),
+    owner: profiler.clone(),
+    #[cfg(feature = "profiling-render-detail")]
+    render_component: None,
+    saver: session.saver().cloned(),
+    #[cfg(feature = "profiling-runtime")]
+    frame_scope: None,
+    #[cfg(feature = "profiling-runtime")]
+    pacing: pacing::Pacing::default(),
+    #[cfg(feature = "profiling-runtime")]
+    activity: runtime::Activity::default(),
+    #[cfg(any(
+      feature = "profiling-runtime",
+      feature = "profiling-render",
+      feature = "profiling-gpu",
+      all(feature = "physics-2d", feature = "profiling-physics")
+    ))]
+    next_frame: 1,
+    #[cfg(feature = "profiling-gpu")]
+    sender,
+    frame: None,
+    session: session.id(),
+    clock: session.clock(),
+    producer,
+    stack: Vec::with_capacity(128),
+    next: 1,
+  }));
+  #[cfg(feature = "profiling-resources")]
+  if profiler.process_interval.is_some() {
+    resources::begin();
+  }
+  return Ok(());
+}
+
+/// Unfinished guards cannot provide valid durations. Account for them before
+/// the recorder closes admission, then retire the producer.
+pub(super) fn detach() {
+  #[cfg(any(
+    feature = "profiling-allocations",
+    feature = "profiling-allocation-stacks",
+    feature = "profiling-allocation-scopes"
+  ))]
+  super::allocator::totals::deactivate();
+  #[cfg(feature = "profiling-allocation-scopes")]
+  super::allocator::scopes::select(0);
+  #[cfg(feature = "profiling-allocation-stacks")]
+  super::allocator::stacks::select(false);
+  if let Some(mut state) = CURRENT.take() {
+    #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
+    if state.owner.audio {
+      audio::callback::deactivate();
+    }
+    let time = state.now();
+    #[cfg(feature = "profiling-runtime")]
+    state.flush_dispatch(time);
+    state.abandon(0, time);
+  }
+}
+
+/// Only the attached owner can submit a save for this recording.
+pub(super) fn owns(profiler: &Profiler) -> bool {
+  return with_state(|state| {
+    std::sync::Arc::ptr_eq(&state.owner.config, &profiler.config)
+  })
+  .unwrap_or(false);
+}
+
+/// Clone only the control endpoint. Release the thread-local borrow before
+/// submitting a request that can allocate a completion handle.
+pub(super) fn save_recent(
+  profiler: &Profiler,
+) -> Result<super::CaptureCompletion, ProfilerError> {
+  let saver = with_state(|state| {
+    if !std::sync::Arc::ptr_eq(&state.owner.config, &profiler.config) {
+      return None;
+    }
+    return state.saver.clone();
+  })
+  .flatten();
+  return super::CaptureCompletion::request(saver.as_ref());
+}
+
+/// An inactive thread must skip even the evaluation of probe arguments.
+pub(super) fn enabled() -> bool {
+  return CURRENT
+    .try_with(|current| {
+      return current.try_borrow().is_ok_and(|state| {
+        state.as_ref().is_some_and(|state| state.owner.application)
+      });
+    })
+    .unwrap_or(false);
+}
+
+/// Scope labels can be active independently of application counters and markers.
+pub(super) fn scopes_enabled() -> bool {
+  return with_state(|state| state.owner.application || state.attributing())
+    .unwrap_or(false);
+}
+
+/// A thread in teardown or already inside a probe cannot record recursively.
+fn with_state<ResultValue>(
+  operation: impl FnOnce(&mut State) -> ResultValue,
+) -> Option<ResultValue> {
+  return CURRENT
+    .try_with(|current| {
+      let mut state = current.try_borrow_mut().ok()?;
+      return state.as_mut().map(operation);
+    })
+    .ok()
+    .flatten();
+}
+
+impl State {
+  fn now(&self) -> Timestamp {
+    return Timestamp(self.clock.elapsed_ns());
+  }
+
+  /// The recorder accounts for rejected writes in its loss report.
+  fn emit(
+    &mut self,
+    stream: Stream,
+    label: &'static str,
+    time: Timestamp,
+    payload: Payload,
+  ) {
+    let _ = self.producer.record_named(Event {
+      metric: label,
+      stream,
+      frame: self.frame,
+      time,
+      payload,
+    });
+  }
+
+  /// A manually dropped outer guard invalidates its unfinished children.
+  fn abandon(&mut self, index: usize, time: Timestamp) {
+    for scope in self.stack.drain(index..) {
+      if scope.timed {
+        self.producer.report_loss(scope.stream, time);
+      }
+    }
+    self.restore_origin();
+  }
+}
+
+/// Publish one instantaneous probe on the current thread.
+pub(super) fn sample(label: &'static str, value: Option<f64>) {
+  with_state(|state| {
+    if !state.owner.application {
+      return;
+    }
+    let payload = value.map_or(Payload::Marker, Payload::Counter);
+    state.emit(Stream::Application, label, state.now(), payload);
+  });
+}
+
+/// Start an application measurement, inheriting its component if present.
+pub(super) fn enter(label: &'static str) -> Option<Token> {
+  return with_state(|state| {
+    let component = state.stack.last().and_then(|scope| scope.component);
+    return state.open_selected(
+      label,
+      Stream::Application,
+      component,
+      state.owner.application,
+    );
+  })
+  .flatten();
+}
+
+impl State {
+  /// Attribution and a scope filter can both need untimed labels.
+  fn attributing(&self) -> bool {
+    #[cfg(feature = "profiling-allocation-stacks")]
+    if self
+      .owner
+      .allocation_stacks
+      .and_then(|policy| policy.scope)
+      .is_some()
+    {
+      return true;
+    }
+    #[cfg(feature = "profiling-allocation-scopes")]
+    return self.registry.is_some();
+    #[cfg(not(feature = "profiling-allocation-scopes"))]
+    return false;
+  }
+
+  /// Compare names at scope boundaries, outside the allocator hook.
+  #[cfg(feature = "profiling-allocation-stacks")]
+  fn update_filter(&self) {
+    if let Some(label) =
+      self.owner.allocation_stacks.and_then(|policy| policy.scope)
+    {
+      super::allocator::stacks::select(
+        self.stack.last().is_some_and(|scope| scope.label == label),
+      );
+    }
+  }
+
+  /// Restore the previous exclusive origin without consulting the allocator.
+  fn restore_origin(&self) {
+    #[cfg(feature = "profiling-allocation-stacks")]
+    self.update_filter();
+    #[cfg(feature = "profiling-allocation-scopes")]
+    if self.registry.is_some() {
+      super::allocator::scopes::select(
+        self.stack.last().map_or(0, |scope| scope.allocation_slot),
+      );
+    }
+  }
+
+  /// Reserve one entry without growing the preallocated stack. Only timed
+  /// scopes affect the CPU parent chain, child counts or elapsed time.
+  fn open_selected(
+    &mut self,
+    label: &'static str,
+    stream: Stream,
+    component: Option<usize>,
+    timed: bool,
+  ) -> Option<Token> {
+    if !timed && !self.attributing() {
+      return None;
+    }
+    let start = if timed { self.now() } else { Timestamp(0) };
+    if timed {
+      if let Some(parent) =
+        self.stack.iter_mut().rev().find(|scope| scope.timed)
+      {
+        parent.children = parent.children.saturating_add(1);
+      }
+    }
+    let Some(identity) = NonZeroU64::new(self.next)
+      .filter(|_| self.stack.len() < self.stack.capacity())
+    else {
+      if timed {
+        self.producer.report_loss(stream, start);
+      }
+      #[cfg(feature = "profiling-allocation-scopes")]
+      if self.registry.is_some() {
+        super::allocator::scopes::select(usize::MAX);
+        let time = self.now();
+        self.producer.report_loss(Stream::AllocationScopes, time);
+      }
+      #[cfg(feature = "profiling-allocation-stacks")]
+      if self
+        .owner
+        .allocation_stacks
+        .and_then(|policy| policy.scope)
+        .is_some()
+      {
+        super::allocator::stacks::select(false);
+        let time = self.now();
+        self.producer.report_loss(Stream::AllocationStacks, time);
+      }
+      return None;
+    };
+    // If the identifier space is exhausted, reject subsequent scopes
+    // instead of reusing identifiers referenced by live guards.
+    self.next = self.next.wrapping_add(1);
+    self.stack.push(OpenScope {
+      timed,
+      #[cfg(feature = "profiling-allocation-scopes")]
+      allocation_slot: self
+        .registry
+        .as_mut()
+        .map_or(0, |registry| registry.enter(stream, label)),
+      #[cfg(feature = "profiling-render-detail")]
+      pass_label: None,
+      label,
+      identity,
+      start,
+      stream,
+      component,
+      children: 0,
+    });
+    #[cfg(feature = "profiling-allocation-stacks")]
+    self.update_filter();
+    return Some(Token {
+      session: self.session,
+      scope: identity,
+    });
+  }
+
+  /// Finish the top scope or account for an out-of-order drop.
+  #[inline]
+  fn close(&mut self, token: Token) {
+    let time = if self
+      .stack
+      .last()
+      .is_some_and(|scope| scope.timed || token.scope != scope.identity)
+    {
+      self.now()
+    } else {
+      Timestamp(0)
+    };
+    self.close_at(token, time);
+  }
+
+  /// Reuse the frame completion timestamp for the work-only trigger.
+  fn close_at(&mut self, token: Token, time: Timestamp) {
+    if self.stack.last().map(|scope| scope.identity) != Some(token.scope) {
+      if let Some(index) = self
+        .stack
+        .iter()
+        .position(|scope| scope.identity == token.scope)
+      {
+        self.abandon(index, time);
+      }
+      return;
+    }
+    if let Some(scope) = self.stack.pop() {
+      self.restore_origin();
+      if !scope.timed {
+        return;
+      }
+      let payload = Payload::Scope {
+        id: ScopeId(scope.identity.get()),
+        parent: self
+          .stack
+          .iter()
+          .rev()
+          .find(|parent| parent.timed)
+          .map(|parent| ScopeId(parent.identity.get())),
+        start: scope.start,
+        child_count: scope.children,
+        component: scope.component,
+      };
+      #[cfg(feature = "profiling-render-detail")]
+      if let Some(label) = scope.pass_label {
+        let _ = self.producer.record_render_pass(Event {
+          metric: label,
+          stream: scope.stream,
+          frame: self.frame,
+          time,
+          payload,
+        });
+        return;
+      }
+      self.emit(scope.stream, scope.label, time, payload);
+    }
+  }
+}
+
+/// Complete only a scope owned by this registration and session.
+pub(super) fn exit(token: Token) {
+  with_state(|state| {
+    if state.session == token.session {
+      state.close(token);
+    }
+  });
+}
+
+/// One logical update across the component stack. This scope measures
+/// active work only. Pacing uses the time between successive starts.
+#[cfg(any(
+  feature = "profiling-runtime",
+  feature = "profiling-render",
+  feature = "profiling-gpu",
+  all(feature = "physics-2d", feature = "profiling-physics")
+))]
+pub(crate) struct RuntimeFrame {
+  session: Option<SessionId>,
+}
+
+#[cfg(any(
+  feature = "profiling-runtime",
+  feature = "profiling-render",
+  feature = "profiling-gpu",
+  all(feature = "physics-2d", feature = "profiling-physics")
+))]
+impl RuntimeFrame {
+  /// Set the frame identity before entering any component. A separately
+  /// configured runtime must never contribute to another handle's capture.
+  pub(crate) fn begin(
+    profiler: Option<&Profiler>,
+    policy: EventLoopPolicy,
+  ) -> Self {
+    #[cfg(not(feature = "profiling-runtime"))]
+    let _ = policy;
+    let session = profiler.and_then(|profiler| {
+      if !ManualSession::is_reserved() {
+        return None;
+      }
+      return with_state(|state| {
+        if !std::sync::Arc::ptr_eq(&profiler.config, &state.owner.config)
+          || state.frame.is_some()
+        {
+          return None;
+        }
+        #[cfg(feature = "profiling-runtime")]
+        {
+          state.frame_scope = state.open_selected(
+            "runtime.frame_work",
+            Stream::Runtime,
+            None,
+            state.owner.runtime,
+          );
+          if state.owner.runtime {
+            state.start_update(policy);
+          }
+        }
+        state.frame = Some(FrameId(state.next_frame));
+        state.next_frame += 1;
+        return Some(state.session);
+      })
+      .flatten();
+    });
+    return Self { session };
+  }
+
+  /// Discard intervals across suspension and restart at a fresh boundary.
+  #[cfg(feature = "profiling-runtime")]
+  pub(crate) fn suspend(profiler: Option<&Profiler>, suspended: bool) {
+    if let Some(profiler) = profiler {
+      with_state(|state| {
+        if std::sync::Arc::ptr_eq(&profiler.config, &state.owner.config)
+          && state.owner.runtime
+        {
+          state.pacing.suspend(suspended);
+          let label = if suspended {
+            "runtime.suspended"
+          } else {
+            "runtime.resumed"
+          };
+          state.emit(Stream::Runtime, label, state.now(), Payload::Marker);
+        }
+      });
+    }
+  }
+
+  /// Measure one callback with a stable one-based component instance.
+  #[cfg(feature = "profiling-runtime")]
+  pub(crate) fn phase(
+    &self,
+    index: usize,
+    name: &'static str,
+  ) -> super::ScopeGuard {
+    let token = self.session.and_then(|session| {
+      return with_state(|state| {
+        if state.session != session || state.frame_scope.is_none() {
+          return None;
+        }
+        return state.open_selected(
+          name,
+          Stream::Runtime,
+          Some(index + 1),
+          state.owner.runtime,
+        );
+      })
+      .flatten();
+    });
+    return super::ScopeGuard::from_token(token);
+  }
+}
+
+#[cfg(any(
+  feature = "profiling-runtime",
+  feature = "profiling-render",
+  feature = "profiling-gpu",
+  all(feature = "physics-2d", feature = "profiling-physics")
+))]
+impl Drop for RuntimeFrame {
+  fn drop(&mut self) {
+    // Frame identity also links selected device or application events
+    // when the host timing stream is disabled.
+    if let Some(session) = self.session {
+      with_state(|state| {
+        if state.session == session {
+          #[cfg(feature = "profiling-runtime")]
+          if let Some(token) = state.frame_scope.take() {
+            if state.owner.runtime {
+              let end = state.now();
+              state.pacing.complete(end.0);
+              state.close_at(token, end);
+              state.finish_update(end);
+            } else {
+              state.close(token);
+            }
+          }
+          state.frame = None;
+        }
+      });
+    }
+  }
+}
+
+#[cfg(all(test, feature = "profiling-runtime"))]
+mod tests {
+  use std::fs;
+
+  use serde_json::Value;
+
+  use super::*;
+  use crate::profiling;
+
+  /// A guard fits the two identifiers it carries, including the idle case.
+  #[test]
+  fn guards_do_not_store_an_extra_activity_flag() {
+    let identities = std::mem::size_of::<(SessionId, ScopeId)>();
+    assert_eq!(std::mem::size_of::<profiling::ScopeGuard>(), identities);
+    assert_eq!(std::mem::size_of::<RuntimeFrame>(), identities);
+  }
+
+  /// A short-circuiting callback must close both its own and its caller's
+  /// guards, so that later frames cannot inherit their parent or identity.
+  fn failed_update(frame: &RuntimeFrame) -> Result<(), &'static str> {
+    let _update = frame.phase(0, "runtime.component.update");
+    let _child = profiling::scope!("test.child");
+    return Err("deliberate failure");
+  }
+
+  /// Exercise standard and detailed dispatch with the same handler order.
+  /// Use the existing process-exclusive test to avoid competing starts.
+  fn check_dispatch(root: &std::path::Path, detail: bool) {
+    let mut builder = ProfilerBuilder::new().with_output_directory(root);
+    if detail {
+      builder = builder.with_detail(&[ProfileStream::Runtime]);
+    }
+    let profiler = builder.build().unwrap();
+    let recording = profiler.start().unwrap();
+    {
+      let _startup = RuntimeFrame::startup(Some(&profiler));
+    }
+    let event = crate::events::Events::Runtime {
+      event: crate::events::RuntimeEvent::Shutdown,
+      issued_at: std::time::Instant::now(),
+    };
+    {
+      let _dispatch = RuntimeFrame::dispatch(Some(&profiler), &event);
+      for (index, marker) in
+        ["listener.one", "listener.two"].into_iter().enumerate()
+      {
+        #[cfg(feature = "profiling-runtime-detail")]
+        let _listener = RuntimeFrame::operation(
+          Some(&profiler),
+          "runtime.component.event",
+          Some(index),
+        );
+        #[cfg(not(feature = "profiling-runtime-detail"))]
+        let _ = index;
+        profiling::marker!(marker);
+      }
+    }
+    let path = recording.stop().unwrap().wait().unwrap();
+    let trace: Value =
+      serde_json::from_reader(fs::File::open(path.join("trace.json")).unwrap())
+        .unwrap();
+    let events = trace["traceEvents"].as_array().unwrap();
+    let matching =
+      |name: &str| events.iter().filter(|event| event["name"] == name).count();
+    assert_eq!(matching("runtime.startup"), 1);
+    assert_eq!(matching("runtime.dispatch_ns"), 1);
+    assert_eq!(matching("runtime.events"), 1);
+    assert_eq!(matching("runtime.event.runtime"), usize::from(detail));
+    assert_eq!(
+      matching("runtime.component.event"),
+      if detail { 2 } else { 0 }
+    );
+    let markers: Vec<_> = events
+      .iter()
+      .filter(|event| event["ph"] == "I")
+      .map(|event| event["name"].as_str().unwrap())
+      .collect();
+    assert_eq!(markers, ["listener.one", "listener.two"]);
+    assert!(events
+      .iter()
+      .all(|event| event["lambda"]["frame"].is_null()));
+    assert!(trace["lambda"]["gaps"].as_array().unwrap().is_empty());
+  }
+
+  /// Check attachment identity, unwinding on early return and frame cleanup.
+  #[test]
+  fn only_attached_frames_label_application_work() {
+    #[cfg(feature = "profiling-render")]
+    let _reservation = render::TEST_SESSION.lock().unwrap();
+    let root = std::env::temp_dir()
+      .join(format!("lambda-frames-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let context = profiling::SessionContext {
+      workload: Some("test.level".into()),
+      resolution: Some([1024, 768]),
+      ..Default::default()
+    };
+    let profiler = ProfilerBuilder::new()
+      .with_output_directory(&root)
+      .with_session_context(context.clone())
+      .build()
+      .unwrap();
+    let other = ProfilerBuilder::new().build().unwrap();
+    let attached = profiler.clone();
+    let inactive = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
+    assert!(inactive.session.is_none());
+    let previous = profiler.start().unwrap();
+    let stale = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
+    let completion = previous.stop().unwrap();
+    let recording = profiler.start().unwrap();
+    {
+      let unrelated = RuntimeFrame::begin(Some(&other), EventLoopPolicy::Poll);
+      let _ignored = unrelated.phase(0, "unrelated");
+    }
+    {
+      let frame = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
+      // A delayed drop must leave the new session's first frame intact.
+      drop(stale);
+      drop(inactive);
+      assert!(failed_update(&frame).is_err());
+    }
+    {
+      let frame = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
+      let _render = frame.phase(1, "runtime.component.render");
+      for _ in 0..2 {
+        RuntimeFrame::submitted();
+        RuntimeFrame::presented();
+      }
+      profiling::marker!("test.ready");
+    }
+    profiling::marker!("test.outside");
+    let directory = recording.stop().unwrap().wait().unwrap();
+    completion.wait().unwrap();
+    let trace: Value = serde_json::from_reader(
+      fs::File::open(directory.join("trace.json")).unwrap(),
+    )
+    .unwrap();
+    let events = trace["traceEvents"].as_array().unwrap();
+    let metadata = |name: &str| {
+      return &events.iter().find(|event| event["name"] == name).unwrap()
+        ["lambda"];
+    };
+    assert!(!events.iter().any(|event| event["name"] == "unrelated"));
+    let update = metadata("runtime.component.update");
+    assert_eq!(update["frame"], 1);
+    assert_eq!(update["component"], 1);
+    assert_eq!(metadata("test.child")["parent"], update["scope"]);
+    assert_eq!(metadata("runtime.component.render")["component"], 2);
+    assert_eq!(metadata("test.ready")["frame"], 2);
+    assert_eq!(metadata("runtime.interval_ns")["frame"], 1);
+    for counter in ["runtime.submissions", "runtime.presentations"] {
+      let values: Vec<_> = events
+        .iter()
+        .filter(|event| event["name"] == counter)
+        .map(|event| event["args"]["value"].as_f64().unwrap())
+        .collect();
+      assert_eq!(values, [0.0, 2.0]);
+    }
+    let snapshot = profiler.snapshot().unwrap();
+    let window = profiling::SnapshotWindow::Cumulative;
+    let elapsed = snapshot.interval_ns(window).end;
+    assert_eq!(
+      snapshot.counter("runtime.updates", window).unwrap().value,
+      2.0
+    );
+    assert_eq!(
+      snapshot.presentation_rate(window),
+      Some(2_000_000_000.0 / elapsed as f64)
+    );
+    // Final history must preserve the exact last publication, even after
+    // reopening the saved session without a running application.
+    let reader = profiling::SessionReader::open(&directory).unwrap();
+    let saved = reader.snapshot();
+    assert_eq!(saved.session_context(), Some(context));
+    assert_eq!(saved.session_id(), snapshot.session_id());
+    assert_eq!(saved.sequence(), snapshot.sequence());
+    assert_eq!(saved.frame_trends().len(), 1);
+    assert_eq!(saved.frame_peak(), snapshot.frame_peak());
+    // An independent reference must yield the same comparison after the
+    // application reopens the recording, using only the public facade.
+    let path = root.join("reference.json");
+    let reference =
+      lambda_profiler::Baseline::from_summary(&snapshot.0.summary).unwrap();
+    reference.write(fs::File::create(&path).unwrap()).unwrap();
+    let baseline = profiling::PerformanceBaseline::open(&path).unwrap();
+    let report = baseline.compare(&snapshot).unwrap();
+    assert_eq!(report, baseline.compare(&saved).unwrap());
+    assert!(!report.changes.is_empty());
+    assert!(report.changes.iter().all(|row| row.change == 0.0));
+    let peak = saved.frame_peak().unwrap();
+    assert_eq!(peak.frame, 1);
+    assert_eq!(
+      reader.exact_frame_percentile(99).unwrap(),
+      Some(peak.duration_ns)
+    );
+    assert_eq!(
+      saved.frame_percentile(99).unwrap().duration_ns,
+      peak.duration_ns
+    );
+    for range in [window, profiling::SnapshotWindow::Recent] {
+      assert_eq!(snapshot.interval_ns(range), saved.interval_ns(range));
+      assert_eq!(
+        snapshot.counter("runtime.updates", range),
+        saved.counter("runtime.updates", range)
+      );
+    }
+    let update = reader.frame(saved.session_id(), 1).unwrap();
+    assert!(update.detail_available);
+    assert!(update
+      .events
+      .iter()
+      .any(|event| event.name == "runtime.component.update"
+        && event.component == Some(1)));
+    let second = reader.frame(saved.session_id(), 2).unwrap();
+    assert!(second.events.iter().any(|event| event.name == "test.ready"));
+    assert!(second
+      .events
+      .iter()
+      .all(|event| event.name != "test.outside"));
+    assert!(metadata("test.outside")["frame"].is_null());
+    assert!(trace["lambda"]["gaps"].as_array().unwrap().is_empty());
+    // Use the same process reservation for the stream matrix so a parallel
+    // unit test cannot create an unrelated competing session.
+    for stream in [ProfileStream::Application, ProfileStream::Runtime] {
+      let selected = ProfilerBuilder::new()
+        .with_streams(&[stream])
+        .with_output_directory(&root)
+        .build()
+        .unwrap();
+      #[cfg(feature = "profiling-gpu")]
+      assert!(!selected.request_timestamps);
+      let recording = selected.start().unwrap();
+      let evaluated = std::cell::Cell::new(false);
+      {
+        let frame = RuntimeFrame::begin(Some(&selected), EventLoopPolicy::Poll);
+        let _phase = frame.phase(0, "runtime.component.update");
+        let _application = profiling::scope!("app.only");
+        profiling::counter!("app.value", {
+          evaluated.set(true);
+          1
+        });
+      }
+      let saved = recording.stop().unwrap().wait().unwrap();
+      let trace = fs::read_to_string(saved.join("trace.json")).unwrap();
+      let application = stream == ProfileStream::Application;
+      assert_eq!(evaluated.get(), application);
+      assert_eq!(trace.contains("app.only"), application);
+      assert_eq!(trace.contains("runtime.component.update"), !application);
+      assert_eq!(trace.contains("runtime.frame_work"), !application);
+    }
+    check_dispatch(&root, false);
+    #[cfg(feature = "profiling-runtime-detail")]
+    check_dispatch(&root, true);
+    fs::remove_dir_all(root).unwrap();
+  }
+}

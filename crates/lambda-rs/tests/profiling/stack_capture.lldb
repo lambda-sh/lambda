@@ -1,0 +1,10 @@
+breakpoint set --name lambda_stack_check_begin
+breakpoint set --name lambda_stack_check_end
+run
+breakpoint set -n malloc -n calloc -n realloc -n free -n malloc_zone_malloc -n malloc_zone_calloc -n malloc_zone_realloc -n malloc_zone_free -n posix_memalign -n aligned_alloc
+breakpoint set -n pthread_mutex_lock -n pthread_mutex_trylock -n pthread_rwlock_rdlock -n pthread_rwlock_wrlock -n os_unfair_lock_lock -n os_unfair_lock_lock_with_options -n os_unfair_lock_trylock -n __ulock_wait -n __ulock_wait2 -n semaphore_wait_trap -n dispatch_semaphore_wait
+breakpoint modify --auto-continue true 3 4
+continue
+breakpoint list 3 4
+breakpoint disable 1 2 3 4
+continue

@@ -46,10 +46,8 @@ use lambda::{
     viewport::ViewportBuilder,
     ResourceId,
   },
-  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
-    ApplicationRuntime,
     ApplicationRuntimeBuilder,
   },
 };
@@ -358,16 +356,12 @@ impl Default for TexturedQuadExample {
   }
 }
 
-fn main() {
-  let runtime: ApplicationRuntime =
-    ApplicationRuntimeBuilder::new("Textured Quad Example")
-      .with_window_configured_as(|builder| {
-        builder.with_dimensions(800, 600).with_name("Textured Quad")
-      })
-      .with_component(|runtime, example: TexturedQuadExample| {
-        (runtime, example)
-      })
-      .build();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let builder = ApplicationRuntimeBuilder::new("Textured Quad Example")
+    .with_window_configured_as(|builder| {
+      builder.with_dimensions(800, 600).with_name("Textured Quad")
+    })
+    .with_component(|runtime, example: TexturedQuadExample| (runtime, example));
 
-  start_runtime(runtime);
+  return lambda_demos_render::run_demo(builder);
 }

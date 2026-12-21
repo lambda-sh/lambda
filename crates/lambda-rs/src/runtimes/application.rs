@@ -2,13 +2,17 @@
 //! provides a window and a render context which can be used to render
 //! both 2D and 3D graphics to the screen.
 
-use std::time::{
-  Duration,
-  Instant,
+use std::{
+  num::NonZeroU64,
+  time::{
+    Duration,
+    Instant,
+  },
 };
 
 use lambda_platform::winit::{
   winit_exports::{
+    ControlFlow,
     ElementState,
     Event as WinitEvent,
     MouseButton,
@@ -32,8 +36,10 @@ use crate::{
     WindowEvent,
   },
   render::{
+    targets::surface::SurfaceError,
     window::WindowBuilder,
     RenderContextBuilder,
+    RenderError,
   },
   runtime::Runtime,
 };
@@ -53,6 +59,9 @@ pub enum ComponentResult {
 /// configured `RenderContext`, and a stack of components that receive events
 /// and render access.
 pub struct ApplicationRuntimeBuilder {
+  frame_limit: Option<NonZeroU64>,
+  #[cfg(feature = "profiling-core")]
+  profiler: Option<crate::profiling::Profiler>,
   app_name: String,
   render_context_builder: RenderContextBuilder,
   window_builder: WindowBuilder,
@@ -64,6 +73,9 @@ impl ApplicationRuntimeBuilder {
   /// Create a new builder seeded with sensible defaults.
   pub fn new(app_name: &str) -> Self {
     return Self {
+      frame_limit: None,
+      #[cfg(feature = "profiling-core")]
+      profiler: None,
       app_name: app_name.to_string(),
       render_context_builder: RenderContextBuilder::new(app_name),
       window_builder: WindowBuilder::new(),
@@ -103,12 +115,53 @@ impl ApplicationRuntimeBuilder {
 
   /// Set the winit event loop control-flow policy.
   ///
-  /// - [`EventLoopPolicy::Poll`]: Continuous updates, highest CPU usage, lowest latency
+  /// - [`EventLoopPolicy::Poll`]: Continuous updates. While the window is
+  ///   hidden, the loop waits up to one 60 Hz interval between updates.
+  ///   Incoming events can wake it earlier.
   /// - [`EventLoopPolicy::Wait`]: Sleep until events arrive, minimal CPU usage when idle
   /// - [`EventLoopPolicy::WaitUntil`]: Wake at a fixed cadence (best effort)
   pub fn with_event_loop_policy(mut self, policy: EventLoopPolicy) -> Self {
     self.event_loop_policy = policy;
     return self;
+  }
+
+  /// Request normal shutdown after a fixed number of update cycles.
+  ///
+  /// Each cycle counts once, even if a component fails or submits no draws.
+  /// The default is unlimited. A window close can still end the run early.
+  ///
+  /// # Arguments
+  /// - `frames` - Maximum number of update cycles for this run.
+  ///
+  /// # Returns
+  /// The builder with the requested limit and unchanged event loop policy.
+  pub fn with_frame_limit(mut self, frames: NonZeroU64) -> Self {
+    self.frame_limit = Some(frames);
+    return self;
+  }
+
+  /// Attach a profiler before the runtime creates rendering resources.
+  ///
+  /// Enable `profiling-runtime` for automatic component measurements.
+  /// With `profiling-gpu`, attachment also prepares supported pass queries.
+  /// Attachment alone does not start a manual session.
+  ///
+  /// # Arguments
+  /// - `profiler` - A clone of the handle controlling the recording.
+  ///
+  /// # Returns
+  /// The configured builder. Without recording support the builder is unchanged.
+  pub fn with_profiler(self, profiler: crate::profiling::Profiler) -> Self {
+    #[cfg(feature = "profiling-core")]
+    return Self {
+      profiler: Some(profiler),
+      ..self
+    };
+    #[cfg(not(feature = "profiling-core"))]
+    {
+      let _ = profiler;
+      return self;
+    }
   }
 
   /// Attach a component to the current runnable.
@@ -129,6 +182,9 @@ impl ApplicationRuntimeBuilder {
   /// Kernel to receive events & render access.
   pub fn build(self) -> ApplicationRuntime {
     ApplicationRuntime {
+      frame_limit: self.frame_limit,
+      #[cfg(feature = "profiling-core")]
+      profiler: self.profiler,
       name: self.app_name,
       render_context_builder: self.render_context_builder,
       window_builder: self.window_builder,
@@ -141,6 +197,9 @@ impl ApplicationRuntimeBuilder {
 /// A windowed and event-driven runtime that can be used to render a
 /// scene on the primary GPU across Windows, MacOS, and Linux.
 pub struct ApplicationRuntime {
+  frame_limit: Option<NonZeroU64>,
+  #[cfg(feature = "profiling-core")]
+  profiler: Option<crate::profiling::Profiler>,
   name: String,
   render_context_builder: RenderContextBuilder,
   window_builder: WindowBuilder,
@@ -148,7 +207,65 @@ pub struct ApplicationRuntime {
   component_stack: Vec<Box<dyn Component<ComponentResult, String>>>,
 }
 
-impl ApplicationRuntime {}
+const HIDDEN_UPDATE_RATE: u32 = 60;
+
+/// Window notifications and surface acquisition can arrive in either
+/// order. Only a window notification can establish persistent occlusion.
+#[derive(Default)]
+struct Presentation {
+  occluded: bool,
+  zero_sized: bool,
+  retry_at: Option<Instant>,
+}
+
+impl Presentation {
+  /// A visibility change supersedes a temporary acquisition failure.
+  fn set_occluded(&mut self, occluded: bool) {
+    self.occluded = occluded;
+    self.retry_at = None;
+  }
+
+  /// Allow independent offscreen components and a first render to
+  /// discover whether a component actually needs the window.
+  fn should_render(&self, uses_surface: bool, now: Instant) -> bool {
+    return !uses_surface || !self.unavailable(now);
+  }
+
+  fn unavailable(&self, now: Instant) -> bool {
+    return self.occluded
+      || self.zero_sized
+      || self.retry_at.is_some_and(|deadline| now < deadline);
+  }
+
+  /// Back off if the backend detects occlusion before the window system.
+  /// Retry even on platforms that never report a visibility change.
+  fn acquisition_blocked(&mut self, now: Instant) {
+    self.retry_at = Some(now + Duration::from_millis(100));
+  }
+
+  /// Replace the missing presentation wait only for continuous polling.
+  fn policy(
+    &self,
+    requested: EventLoopPolicy,
+    now: Instant,
+  ) -> EventLoopPolicy {
+    if requested == EventLoopPolicy::Poll && self.unavailable(now) {
+      return EventLoopPolicy::WaitUntil {
+        target_fps: HIDDEN_UPDATE_RATE,
+      };
+    }
+    return requested;
+  }
+}
+
+/// Count one completed cycle and signal shutdown exactly at the limit.
+fn finish_frame(remaining: &mut Option<NonZeroU64>) -> bool {
+  let Some(count) = *remaining else {
+    return false;
+  };
+  *remaining = NonZeroU64::new(count.get() - 1);
+  return remaining.is_none();
+}
 
 fn format_component_handler_failure(error: &String) -> String {
   return format!(
@@ -262,12 +379,19 @@ fn div_ceil_u64(numerator: u64, denominator: u64) -> u64 {
   return div + 1;
 }
 
-impl Runtime<(), String> for ApplicationRuntime {
-  type Component = Box<dyn Component<ComponentResult, String>>;
-  /// Runs the event loop for the Application Runtime which takes ownership
-  /// of all components, the windowing the render context, and anything
-  /// else relevant to the runtime.
-  fn run(self) -> Result<(), String> {
+impl ApplicationRuntime {
+  /// Keep device setup and all early exits inside the recording lifetime.
+  fn run_loop(self) -> Result<(), String> {
+    let mut remaining_frames = self.frame_limit;
+    #[cfg(any(
+      feature = "profiling-runtime",
+      feature = "profiling-render",
+      feature = "profiling-gpu",
+      all(feature = "physics-2d", feature = "profiling-physics")
+    ))]
+    let profiler = self.profiler;
+    #[cfg(feature = "profiling-runtime")]
+    let startup = crate::profiling::RuntimeFrame::startup(profiler.as_ref());
     let name = self.name;
     let event_loop_policy = self.event_loop_policy;
     let frame_warn_threshold: Option<Duration> = match event_loop_policy {
@@ -288,7 +412,23 @@ impl Runtime<(), String> for ApplicationRuntime {
     let window = self.window_builder.build(&mut event_loop);
     let mut component_stack = self.component_stack;
     let listener_index = build_event_listener_index(&component_stack);
-    let render_context = match self.render_context_builder.build(&window) {
+    let mut surface_components = vec![false; component_stack.len()];
+    let mut presentation = Presentation::default();
+    let mut previous_policy = event_loop_policy;
+    let renderer = self.render_context_builder;
+    #[cfg(feature = "profiling-gpu")]
+    let renderer = renderer.with_pass_timestamps(
+      profiler
+        .as_ref()
+        .is_some_and(|handle| handle.request_timestamps),
+    );
+    #[cfg(feature = "profiling-gpu-detail")]
+    let renderer = renderer.with_draw_timestamps(
+      profiler
+        .as_ref()
+        .is_some_and(|handle| handle.gpu_detail && handle.request_timestamps),
+    );
+    let render_context = match renderer.build(&window) {
       Ok(ctx) => ctx,
       Err(err) => {
         let msg = format!("Failed to initialize render context: {}", err);
@@ -297,6 +437,8 @@ impl Runtime<(), String> for ApplicationRuntime {
       }
     };
     let mut active_render_context = Some(render_context);
+    // Only successfully attached components own a live runtime lifecycle.
+    let mut attached = Vec::with_capacity(component_stack.len());
 
     let publisher = event_loop.create_event_publisher();
     publisher.publish_event(Events::Runtime {
@@ -307,20 +449,30 @@ impl Runtime<(), String> for ApplicationRuntime {
     let mut current_frame = Instant::now();
     let mut runtime_result: Box<Result<(), String>> = Box::new(Ok(()));
 
+    #[cfg(feature = "profiling-runtime")]
+    drop(startup);
     event_loop.run_forever_with_policy(
       event_loop_policy,
       move |event, target| {
+        let shutdown = || {
+          if target.exiting() {
+            return None;
+          }
+          target.exit();
+          return Some(Events::Runtime {
+            event: RuntimeEvent::Shutdown,
+            issued_at: Instant::now(),
+          });
+        };
         let mapped_event: Option<Events> = match event {
           WinitEvent::WindowEvent { event, .. } => match event {
-            WinitWindowEvent::CloseRequested => {
-              // Issue a Shutdown event to deallocate resources and clean up.
-              target.exit();
-              Some(Events::Runtime {
-                event: RuntimeEvent::Shutdown,
-                issued_at: Instant::now(),
-              })
+            WinitWindowEvent::CloseRequested => shutdown(),
+            WinitWindowEvent::Occluded(hidden) => {
+              presentation.set_occluded(hidden);
+              None
             }
             WinitWindowEvent::Resized(dims) => {
+              presentation.zero_sized = dims.width == 0 || dims.height == 0;
               active_render_context
                 .as_mut()
                 .unwrap()
@@ -450,16 +602,56 @@ impl Runtime<(), String> for ApplicationRuntime {
             WinitWindowEvent::ThemeChanged(_) => None,
             _ => None,
           },
+          WinitEvent::AboutToWait if target.exiting() => None,
           WinitEvent::AboutToWait => {
             let last_frame = current_frame;
             current_frame = Instant::now();
             let duration = &current_frame.duration_since(last_frame);
+            #[cfg(any(
+              feature = "profiling-runtime",
+              feature = "profiling-render",
+              feature = "profiling-gpu",
+              all(feature = "physics-2d", feature = "profiling-physics")
+            ))]
+            let frame = crate::profiling::RuntimeFrame::begin(
+              profiler.as_ref(),
+              previous_policy,
+            );
+            #[cfg(all(
+              any(
+                feature = "profiling-gpu",
+                feature = "profiling-render",
+                all(feature = "physics-2d", feature = "profiling-physics")
+              ),
+              not(feature = "profiling-runtime")
+            ))]
+            let _frame = frame;
 
             let active_render_context = active_render_context
               .as_mut()
               .expect("Couldn't get the active render context. ");
-            for component in &mut component_stack {
-              let update_result = component.on_update(duration);
+            let components =
+              component_stack.iter_mut().zip(&mut surface_components);
+            #[cfg(any(
+              feature = "profiling-runtime",
+              feature = "profiling-render-detail"
+            ))]
+            let components = components.enumerate();
+            for component in components {
+              #[cfg(any(
+                feature = "profiling-runtime",
+                feature = "profiling-render-detail"
+              ))]
+              let (index, component) = component;
+              let (component, uses_surface) = component;
+              #[cfg(feature = "profiling-render-detail")]
+              let _render_component =
+                crate::profiling::render::component(profiler.as_ref(), index);
+              let update_result = {
+                #[cfg(feature = "profiling-runtime")]
+                let _update = frame.phase(index, "runtime.component.update");
+                component.on_update(duration)
+              };
               if let Err(error) = update_result {
                 logging::error!("{}", error);
                 publisher.publish_event(Events::Runtime {
@@ -468,8 +660,31 @@ impl Runtime<(), String> for ApplicationRuntime {
                 });
                 continue;
               }
-              let commands = component.on_render(active_render_context);
-              active_render_context.render(commands);
+              if !presentation.should_render(*uses_surface, current_frame) {
+                continue;
+              }
+              let commands = {
+                #[cfg(feature = "profiling-runtime")]
+                let _render = frame.phase(index, "runtime.component.render");
+                component.on_render(active_render_context)
+              };
+              match active_render_context.try_render(commands) {
+                Ok(presented) => *uses_surface = presented,
+                Err(RenderError::Surface(SurfaceError::Occluded)) => {
+                  *uses_surface = true;
+                  presentation.acquisition_blocked(current_frame);
+                }
+                Err(error) => active_render_context.report_error(error),
+              }
+            }
+
+            // An update or attachment may itself have queued transfers.
+            // Without a render callback these would otherwise accumulate.
+            if presentation.unavailable(current_frame) {
+              active_render_context
+                .gpu()
+                .platform()
+                .flush_pending_uploads();
             }
 
             // Warn if the time between frames significantly exceeds the expected
@@ -478,7 +693,9 @@ impl Runtime<(), String> for ApplicationRuntime {
             // - Poll: uses a fixed 32 ms threshold (~30 fps).
             // - WaitUntil: uses a threshold derived from the target FPS.
             // - Wait: disabled (duration includes idle sleep time).
-            if let Some(threshold) = frame_warn_threshold {
+            if let Some(threshold) = frame_warn_threshold
+              .filter(|_| previous_policy == event_loop_policy)
+            {
               if *duration > threshold {
                 logging::warn!(
                   "Frame took too long to render: {:?} ms",
@@ -487,10 +704,28 @@ impl Runtime<(), String> for ApplicationRuntime {
               }
             }
 
+            // The next interval belongs to the policy that put the
+            // loop to sleep, even if the wake event restores visibility.
+            previous_policy =
+              presentation.policy(event_loop_policy, current_frame);
+            if previous_policy != event_loop_policy {
+              target.set_control_flow(ControlFlow::WaitUntil(
+                current_frame + Duration::from_secs(1) / HIDDEN_UPDATE_RATE,
+              ));
+            }
+            if finish_frame(&mut remaining_frames) {
+              shutdown()
+            } else {
+              None
+            }
+          }
+          WinitEvent::NewEvents(cause) => {
+            #[cfg(feature = "profiling-runtime")]
+            crate::profiling::RuntimeFrame::wake(profiler.as_ref(), cause);
+            #[cfg(not(feature = "profiling-runtime"))]
+            let _ = cause;
             None
           }
-          // Redraw requests are handled implicitly when AboutToWait fires; ignore explicit requests
-          WinitEvent::NewEvents(_) => None,
           WinitEvent::DeviceEvent {
             device_id: _,
             event: _,
@@ -505,7 +740,19 @@ impl Runtime<(), String> for ApplicationRuntime {
                   "Initializing all of the components for the runtime: {}",
                   name
                 );
-                for component in &mut component_stack {
+                for (index, component) in component_stack.iter_mut().enumerate()
+                {
+                  #[cfg(feature = "profiling-render-detail")]
+                  let _render_component = crate::profiling::render::component(
+                    profiler.as_ref(),
+                    index,
+                  );
+                  #[cfg(feature = "profiling-runtime-detail")]
+                  let _attach = crate::profiling::RuntimeFrame::operation(
+                    profiler.as_ref(),
+                    "runtime.component.attach",
+                    Some(index),
+                  );
                   let attach_result = component
                     .on_attach(active_render_context.as_mut().unwrap());
                   if let Err(error) = attach_result {
@@ -514,25 +761,13 @@ impl Runtime<(), String> for ApplicationRuntime {
                       event: RuntimeEvent::ComponentPanic { message: error },
                       issued_at: Instant::now(),
                     });
+                  } else {
+                    attached.push(index);
                   }
                 }
                 None
               }
-              RuntimeEvent::Shutdown => {
-                for component in &mut component_stack {
-                  let detach_result = component
-                    .on_detach(active_render_context.as_mut().unwrap());
-                  if let Err(error) = detach_result {
-                    logging::error!("{}", error);
-                    publisher.publish_event(Events::Runtime {
-                      event: RuntimeEvent::ComponentPanic { message: error },
-                      issued_at: Instant::now(),
-                    });
-                  }
-                }
-                *runtime_result = Ok(());
-                None
-              }
+              RuntimeEvent::Shutdown => shutdown(),
               RuntimeEvent::ComponentPanic { message } => {
                 *runtime_result = Err(message);
                 None
@@ -540,22 +775,55 @@ impl Runtime<(), String> for ApplicationRuntime {
             },
             _ => None,
           },
-          WinitEvent::Suspended => None,
-          WinitEvent::Resumed => None,
+          WinitEvent::Suspended => {
+            #[cfg(feature = "profiling-runtime")]
+            crate::profiling::RuntimeFrame::suspend(profiler.as_ref(), true);
+            None
+          }
+          WinitEvent::Resumed => {
+            #[cfg(feature = "profiling-runtime")]
+            crate::profiling::RuntimeFrame::suspend(profiler.as_ref(), false);
+            None
+          }
           WinitEvent::MemoryWarning => None,
           // No RedrawEventsCleared in winit 0.29
           WinitEvent::LoopExiting => {
-            active_render_context
-              .take()
-              .expect("[ERROR] The render API has been already taken.")
-              .destroy();
-
-            logging::info!("All resources were successfully deleted.");
+            // Frame limits and window close requests dispatch shutdown
+            // directly. All exit paths converge here after the listeners
+            // have run and before the context releases its resources.
+            if let Some(mut context) = active_render_context.take() {
+              for index in attached.drain(..) {
+                #[cfg(feature = "profiling-render-detail")]
+                let _render_component =
+                  crate::profiling::render::component(profiler.as_ref(), index);
+                #[cfg(feature = "profiling-runtime-detail")]
+                let _detach = crate::profiling::RuntimeFrame::operation(
+                  profiler.as_ref(),
+                  "runtime.component.detach",
+                  Some(index),
+                );
+                if let Err(error) =
+                  component_stack[index].on_detach(&mut context)
+                {
+                  // The loop cannot deliver another event. Continue cleanup.
+                  logging::error!(
+                    "Failed to detach component {}: {}",
+                    index,
+                    error
+                  );
+                }
+              }
+              context.destroy();
+              logging::info!("All resources were successfully deleted.");
+            }
             None
           }
         };
 
         if let Some(event) = mapped_event {
+          #[cfg(feature = "profiling-runtime")]
+          let _dispatch =
+            crate::profiling::RuntimeFrame::dispatch(profiler.as_ref(), &event);
           logging::trace!("Sending event: {:?} to all components", event);
 
           let event_mask = event.mask();
@@ -587,11 +855,24 @@ impl Runtime<(), String> for ApplicationRuntime {
                 return;
               }
             };
-            let event_result = dispatch_event_to_component(
-              &event,
-              event_mask,
-              component.as_mut(),
-            );
+            let event_result = {
+              #[cfg(feature = "profiling-render-detail")]
+              let _render_component = crate::profiling::render::component(
+                profiler.as_ref(),
+                *component_index,
+              );
+              #[cfg(feature = "profiling-runtime-detail")]
+              let _listener = crate::profiling::RuntimeFrame::operation(
+                profiler.as_ref(),
+                "runtime.component.event",
+                Some(*component_index),
+              );
+              dispatch_event_to_component(
+                &event,
+                event_mask,
+                component.as_mut(),
+              )
+            };
 
             if let Err(error) = event_result {
               logging::error!("{}", error);
@@ -605,6 +886,39 @@ impl Runtime<(), String> for ApplicationRuntime {
       },
     );
     return Ok(());
+  }
+}
+impl Runtime<(), String> for ApplicationRuntime {
+  type Component = Box<dyn Component<ComponentResult, String>>;
+
+  /// Run an attached launch recording across setup, callbacks and teardown.
+  ///
+  /// # Returns
+  /// Success after the event loop and any runtime-owned capture complete.
+  ///
+  /// # Errors
+  /// Reports a launch, runtime or recording publication failure.
+  fn run(self) -> Result<(), String> {
+    #[cfg(feature = "profiling-core")]
+    let recording = self
+      .profiler
+      .as_ref()
+      .map(|profiler| profiler.launch())
+      .transpose()
+      .map_err(|error| error.to_string())?
+      .flatten();
+    let result = self.run_loop();
+    #[cfg(feature = "profiling-core")]
+    if let Some(recording) = recording {
+      let saved = recording.stop().and_then(|completion| completion.wait());
+      if let Err(error) = saved {
+        if result.is_ok() {
+          return Err(error.to_string());
+        }
+        logging::error!("Profiler finalization failed: {}", error);
+      }
+    }
+    return result;
   }
 
   /// When an application runtime starts, it will attach all of the components that
@@ -630,6 +944,67 @@ mod tests {
     },
     render::RenderContext,
   };
+
+  /// Hiding a window pauses only previously identified surface work.
+  /// Window visibility and drawable size recover independently.
+  #[test]
+  fn hidden_surface_keeps_updates_and_offscreen_work() {
+    let now = Instant::now();
+    let mut presentation = Presentation::default();
+    let mut remaining = NonZeroU64::new(3);
+    for (index, hidden) in [false, true, false].into_iter().enumerate() {
+      presentation.set_occluded(hidden);
+      assert_eq!(presentation.should_render(true, now), !hidden);
+      assert!(presentation.should_render(false, now));
+      assert_eq!(finish_frame(&mut remaining), index == 2);
+    }
+    presentation.zero_sized = true;
+    presentation.set_occluded(false);
+    assert!(!presentation.should_render(true, now));
+    presentation.zero_sized = false;
+    assert!(presentation.should_render(true, now));
+  }
+
+  /// Backend-only occlusion needs a retry. An explicit visibility
+  /// notification can restore drawing earlier or keep it paused longer.
+  #[test]
+  fn occlusion_retries_and_preserves_explicit_waits() {
+    let now = Instant::now();
+    let later = now + Duration::from_millis(100);
+    let mut presentation = Presentation::default();
+    presentation.acquisition_blocked(now);
+    assert!(!presentation.should_render(true, now));
+    assert!(presentation.should_render(true, later));
+    assert_eq!(
+      presentation.policy(EventLoopPolicy::Poll, now),
+      EventLoopPolicy::WaitUntil { target_fps: 60 }
+    );
+    for policy in [
+      EventLoopPolicy::Wait,
+      EventLoopPolicy::WaitUntil { target_fps: 24 },
+    ] {
+      assert_eq!(presentation.policy(policy, now), policy);
+    }
+    presentation.set_occluded(true);
+    assert!(!presentation.should_render(true, later));
+    presentation.set_occluded(false);
+    assert!(presentation.should_render(true, now));
+    assert_eq!(
+      presentation.policy(EventLoopPolicy::Poll, now),
+      EventLoopPolicy::Poll
+    );
+  }
+
+  /// The default never requests shutdown, and a limit fires only once.
+  #[test]
+  fn shutdown_after_the_last_update_cycle() {
+    let mut unlimited = None;
+    assert!(!finish_frame(&mut unlimited));
+    let mut remaining = NonZeroU64::new(2);
+    assert!(!finish_frame(&mut remaining));
+    assert!(finish_frame(&mut remaining));
+    assert!(!finish_frame(&mut remaining));
+  }
 
   #[derive(Default)]
   struct RecordingComponent {

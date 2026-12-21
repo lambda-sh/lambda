@@ -34,6 +34,7 @@ pub mod winit_exports {
       Event,
       KeyEvent,
       MouseButton,
+      StartCause,
       WindowEvent,
     },
     event_loop::{

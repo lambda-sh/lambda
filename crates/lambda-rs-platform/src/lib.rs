@@ -10,8 +10,12 @@
 //! types are exposed as a convenience to the higher‑level crate and MAY change
 //! between releases to fit engine needs.
 pub mod obj;
+#[cfg(feature = "profile-process-memory")]
+pub mod process_memory;
 pub mod rand;
 pub mod shader;
+pub mod stack;
+pub mod time;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
 pub mod winit;
