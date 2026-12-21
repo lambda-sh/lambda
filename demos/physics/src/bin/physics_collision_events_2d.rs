@@ -11,6 +11,8 @@
 //!
 //! Controls:
 //! - Space: launch the ball upward after it has settled on the floor
+//!
+//! The ball and floor use the same orthographic camera throughout contact.
 
 use std::ops::Range;
 
@@ -75,6 +77,7 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_physics::camera::SceneCamera;
 
 const WINDOW_WIDTH: u32 = 1200;
 const WINDOW_HEIGHT: u32 = 600;
@@ -89,6 +92,9 @@ const BALL_LAUNCH_IMPULSE_Y: f32 = 1.45;
 
 const VERTEX_SHADER_SOURCE: &str = r#"
 #version 450
+layout(set = 1, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
 
 layout (location = 0) in vec3 vertex_position;
 layout (location = 1) in vec3 vertex_normal;
@@ -114,7 +120,7 @@ void main() {
   vec2 rotated = rotation * vertex_position.xy;
   vec2 translated = rotated + globals.offset_rotation.xy;
 
-  gl_Position = vec4(translated, vertex_position.z, 1.0);
+  gl_Position = camera.view_projection * vec4(translated, vertex_position.z, 1.0);
   frag_color = vertex_color * globals.tint.xyz;
 }
 
@@ -144,9 +150,6 @@ unsafe impl lambda::pod::PlainOldData for ContactDemoUniform {}
 struct RenderBody {
   body: RigidBody2D,
   vertices: Range<u32>,
-  tint_idle: [f32; 4],
-  tint_contact: [f32; 4],
-  highlights_contact: bool,
   uniform_buffer: Buffer,
   bind_group_id: ResourceId,
 }
@@ -167,7 +170,11 @@ pub struct CollisionEvents2DDemo {
   render_pass_id: Option<ResourceId>,
   bodies: Vec<RenderBody>,
 
+  /// Orthographic scene view shared by the entire pass.
+  camera: Option<SceneCamera>,
+  /// Current physical surface width, including zero during suspension.
   width: u32,
+  /// Current physical surface height, including zero during suspension.
   height: u32,
 }
 
@@ -247,6 +254,23 @@ impl CollisionEvents2DDemo {
     return is_direct_pair || is_swapped_pair;
   }
 
+  /// Chooses the color uploaded with the body's world transform.
+  ///
+  /// # Arguments
+  /// - `body`: The floor or the ball in this simulation.
+  ///
+  /// # Returns
+  /// A constant floor tint or the ball tint for the last contact event.
+  fn tint(&self, body: RigidBody2D) -> [f32; 4] {
+    if body == self.floor_body {
+      return [0.22, 0.22, 0.24, 1.0];
+    }
+    if self.ball_contact_active {
+      return [0.95, 0.28, 0.22, 1.0];
+    }
+    return [0.22, 0.55, 0.95, 1.0];
+  }
+
   fn log_ball_floor_event(&mut self, event: CollisionEvent) {
     match event.kind {
       CollisionEventKind::Started => {
@@ -287,6 +311,8 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
       "Controls: wait for the ball to settle on the floor, then press Space to launch it."
     );
 
+    (self.width, self.height) = render_context.surface_size();
+    let camera = SceneCamera::new(render_context)?;
     let render_pass = RenderPassBuilder::new()
       .with_label("physics-collision-events-2d-pass")
       .build(
@@ -345,27 +371,13 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
     let mesh = mesh_builder.build();
 
     let render_bodies = [
-      (
-        self.floor_body,
-        floor_vertices,
-        [0.22, 0.22, 0.24, 1.0],
-        [0.22, 0.22, 0.24, 1.0],
-        false,
-      ),
-      (
-        self.ball_body,
-        ball_vertices,
-        [0.22, 0.55, 0.95, 1.0],
-        [0.95, 0.28, 0.22, 1.0],
-        true,
-      ),
+      (self.floor_body, floor_vertices),
+      (self.ball_body, ball_vertices),
     ];
 
     let mut bodies = Vec::with_capacity(render_bodies.len());
 
-    for (body, vertices, tint_idle, tint_contact, highlights_contact) in
-      render_bodies
-    {
+    for (body, vertices) in render_bodies {
       let position = body
         .position(&self.physics_world)
         .map_err(|error| error.to_string())?;
@@ -375,7 +387,7 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
 
       let initial_uniform = ContactDemoUniform {
         offset_rotation: [position[0], position[1], rotation, 0.0],
-        tint: tint_idle,
+        tint: self.tint(body),
       };
 
       let uniform_buffer = BufferBuilder::new()
@@ -394,9 +406,6 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
       bodies.push(RenderBody {
         body,
         vertices,
-        tint_idle,
-        tint_contact,
-        highlights_contact,
         uniform_buffer,
         bind_group_id: render_context.attach_bind_group(bind_group),
       });
@@ -405,7 +414,7 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
     let pipeline = RenderPipelineBuilder::new()
       .with_label("physics-collision-events-2d-pipeline")
       .with_culling(CullingMode::None)
-      .with_layouts(&[&layout])
+      .with_layouts(&[&layout, camera.layout()])
       .with_buffer(
         BufferBuilder::build_from_mesh(&mesh, render_context.gpu())
           .map_err(|error| error.to_string())?,
@@ -420,6 +429,7 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
         Some(&self.fragment_shader),
       );
 
+    self.camera = Some(camera);
     self.render_pass_id = Some(render_context.attach_render_pass(render_pass));
     self.render_pipeline_id = Some(render_context.attach_pipeline(pipeline));
     self.mesh = Some(mesh);
@@ -509,7 +519,14 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
     &mut self,
     render_context: &mut lambda::render::RenderContext,
   ) -> Vec<RenderCommand> {
-    let viewport = ViewportBuilder::new().build(self.width, self.height);
+    let target = ViewportBuilder::new().build(self.width, self.height);
+    let Some((viewport, bind_camera)) =
+      self.camera.as_mut().and_then(|camera| {
+        return camera.prepare(render_context, target, 1);
+      })
+    else {
+      return Vec::new();
+    };
 
     for body in self.bodies.iter() {
       let position = body
@@ -521,15 +538,9 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
         .rotation(&self.physics_world)
         .expect("RigidBody2D rotation failed");
 
-      let tint = if body.highlights_contact && self.ball_contact_active {
-        body.tint_contact
-      } else {
-        body.tint_idle
-      };
-
       let uniform = ContactDemoUniform {
         offset_rotation: [position[0], position[1], rotation, 0.0],
-        tint,
+        tint: self.tint(body.body),
       };
 
       body
@@ -544,19 +555,12 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
     let mut commands = vec![
       RenderCommand::BeginRenderPass {
         render_pass,
-        viewport: viewport.clone(),
+        viewport,
       },
       RenderCommand::SetPipeline {
         pipeline: render_pipeline,
       },
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
+      bind_camera,
       RenderCommand::BindVertexBuffer {
         pipeline: render_pipeline,
         buffer: 0,
@@ -642,8 +646,9 @@ impl Default for CollisionEvents2DDemo {
       render_pass_id: None,
       bodies: Vec::new(),
 
-      width: WINDOW_WIDTH,
-      height: WINDOW_HEIGHT,
+      camera: None,
+      width: 0,
+      height: 0,
     };
   }
 }
@@ -661,4 +666,41 @@ fn main() {
     .build();
 
   start_runtime(runtime);
+}
+
+/// Contact and launch select distinct uniform colors independently of
+/// the viewport. Sample the short flight before the ball falls back.
+#[test]
+fn ball_tint_tracks_floor_contact_through_resize() {
+  let mut demo = CollisionEvents2DDemo::default();
+  let idle = demo.tint(demo.ball_body);
+  let floor = demo.tint(demo.floor_body);
+  let step =
+    std::time::Duration::from_secs_f32(demo.physics_world.timestep_seconds());
+  for _ in 0..120 {
+    demo.on_update(&step).unwrap();
+  }
+
+  let contact = demo.tint(demo.ball_body);
+  assert!(demo.ball_contact_active);
+  assert_ne!(contact, idle);
+  demo
+    .on_window_event(&WindowEvent::Resize {
+      width: 400,
+      height: 800,
+    })
+    .unwrap();
+  assert_eq!(demo.tint(demo.ball_body), contact);
+  demo
+    .on_keyboard_event(&Key::Pressed {
+      scan_code: 0,
+      virtual_key: Some(VirtualKey::Space),
+    })
+    .unwrap();
+  for _ in 0..6 {
+    demo.on_update(&step).unwrap();
+  }
+  assert!(!demo.ball_contact_active);
+  assert_eq!(demo.tint(demo.ball_body), idle);
+  assert_eq!(demo.tint(demo.floor_body), floor);
 }

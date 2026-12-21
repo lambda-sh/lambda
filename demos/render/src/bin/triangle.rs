@@ -1,3 +1,5 @@
+//! Draw a centered triangle with an orthographic camera.
+
 #![allow(clippy::needless_return)]
 use lambda::{
   component::Component,
@@ -25,13 +27,19 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_render::camera::SceneCamera;
 
+/// Draws the scene using the physical window dimensions.
 pub struct DemoComponent {
   fragment_shader: Shader,
   vertex_shader: Shader,
   render_pass_id: Option<lambda::render::ResourceId>,
   render_pipeline_id: Option<lambda::render::ResourceId>,
+  /// Fitted view and its shared uniform, initialized on attachment.
+  camera: Option<SceneCamera>,
+  /// Current physical target width. Zero suspends the pass.
   width: u32,
+  /// Current physical target height. Zero suspends the pass.
   height: u32,
 }
 
@@ -41,6 +49,9 @@ impl Component<ComponentResult, String> for DemoComponent {
     render_context: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
     logging::info!("Attached the demo component to the renderer");
+    (self.width, self.height) = render_context.surface_size();
+    let camera = SceneCamera::new(render_context)?;
+
     let render_pass = render_pass::RenderPassBuilder::new().build(
       render_context.gpu(),
       render_context.surface_format(),
@@ -48,6 +59,7 @@ impl Component<ComponentResult, String> for DemoComponent {
     );
 
     let pipeline = pipeline::RenderPipelineBuilder::new()
+      .with_layouts(&[camera.layout()])
       .with_culling(pipeline::CullingMode::None)
       .build(
         render_context.gpu(),
@@ -63,6 +75,7 @@ impl Component<ComponentResult, String> for DemoComponent {
     self.render_pipeline_id = Some(render_context.attach_pipeline(pipeline));
 
     logging::info!("Attached the DemoComponent.");
+    self.camera = Some(camera);
     return Ok(ComponentResult::Success);
   }
 
@@ -126,10 +139,17 @@ impl Component<ComponentResult, String> for DemoComponent {
   }
   fn on_render(
     self: &mut DemoComponent,
-    _render_context: &mut lambda::render::RenderContext,
+    render_context: &mut lambda::render::RenderContext,
   ) -> Vec<RenderCommand> {
-    let viewport =
+    let target =
       viewport::ViewportBuilder::new().build(self.width, self.height);
+    let Some((viewport, bind_camera)) =
+      self.camera.as_mut().and_then(|camera| {
+        return camera.prepare(render_context, target, 0);
+      })
+    else {
+      return Vec::new();
+    };
 
     // Begin the pass first, then set pipeline/state inside
     return vec![
@@ -137,21 +157,14 @@ impl Component<ComponentResult, String> for DemoComponent {
         render_pass: self
           .render_pass_id
           .expect("No render pass attached to the component"),
-        viewport: viewport.clone(),
+        viewport,
       },
       RenderCommand::SetPipeline {
         pipeline: self
           .render_pipeline_id
           .expect("No pipeline attached to the component"),
       },
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
+      bind_camera,
       RenderCommand::Draw {
         vertices: 0..3,
         instances: 0..1,
@@ -161,18 +174,12 @@ impl Component<ComponentResult, String> for DemoComponent {
   }
 }
 
-impl DemoComponent {}
-
 impl Default for DemoComponent {
   /// Load in shaders upon creation.
   fn default() -> Self {
     // Specify virtual shaders to use for rendering
     let triangle_vertex = VirtualShader::Source {
-      source: include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../crates/lambda-rs/assets/shaders/triangle.vert"
-      ))
-      .to_string(),
+      source: include_str!("../shaders/triangle.vert").to_string(),
       kind: ShaderKind::Vertex,
       name: String::from("triangle"),
       entry_point: String::from("main"),
@@ -199,8 +206,9 @@ impl Default for DemoComponent {
       fragment_shader: fs,
       render_pass_id: None,
       render_pipeline_id: None,
-      width: 800,
-      height: 600,
+      camera: None,
+      width: 0,
+      height: 0,
     };
   }
 }

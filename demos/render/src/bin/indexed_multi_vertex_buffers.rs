@@ -6,6 +6,7 @@
 //! vertex buffers for positions and colors plus a 16-bit index buffer. It
 //! exercises `BindVertexBuffer` for multiple slots and
 //! `BindIndexBuffer`/`DrawIndexed` in the render command stream.
+//! A fitted camera projects the indexed positions once per vertex.
 
 use lambda::{
   component::Component,
@@ -51,11 +52,15 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_render::camera::SceneCamera;
 
 // ------------------------------ SHADER SOURCE --------------------------------
 
 const VERTEX_SHADER_SOURCE: &str = r#"
 #version 450
+layout(set = 0, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
 
 layout (location = 0) in vec3 vertex_position;
 layout (location = 1) in vec3 vertex_color;
@@ -63,7 +68,7 @@ layout (location = 1) in vec3 vertex_color;
 layout (location = 0) out vec3 frag_color;
 
 void main() {
-  gl_Position = vec4(vertex_position, 1.0);
+  gl_Position = camera.view_projection * vec4(vertex_position, 1.0);
   frag_color = vertex_color;
 }
 
@@ -108,7 +113,11 @@ pub struct IndexedMultiBufferExample {
   render_pipeline_id: Option<ResourceId>,
   index_buffer_id: Option<ResourceId>,
   index_count: u32,
+  /// Fitted view and its shared uniform, initialized on attachment.
+  camera: Option<SceneCamera>,
+  /// Current physical target width. Zero suspends the pass.
   width: u32,
+  /// Current physical target height. Zero suspends the pass.
   height: u32,
 }
 
@@ -117,6 +126,9 @@ impl Component<ComponentResult, String> for IndexedMultiBufferExample {
     &mut self,
     render_context: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
+    (self.width, self.height) = render_context.surface_size();
+    let camera = SceneCamera::new(render_context)?;
+
     let render_pass = RenderPassBuilder::new().build(
       render_context.gpu(),
       render_context.surface_format(),
@@ -184,6 +196,7 @@ impl Component<ComponentResult, String> for IndexedMultiBufferExample {
       .map_err(|e| e.to_string())?;
 
     let pipeline = RenderPipelineBuilder::new()
+      .with_layouts(&[camera.layout()])
       .with_culling(CullingMode::Back)
       .with_buffer(
         position_buffer,
@@ -222,6 +235,7 @@ impl Component<ComponentResult, String> for IndexedMultiBufferExample {
     self.index_count = index_count;
 
     logging::info!("Indexed multi-vertex-buffer example attached");
+    self.camera = Some(camera);
     return Ok(ComponentResult::Success);
   }
 
@@ -255,10 +269,17 @@ impl Component<ComponentResult, String> for IndexedMultiBufferExample {
 
   fn on_render(
     &mut self,
-    _render_context: &mut RenderContext,
+    render_context: &mut RenderContext,
   ) -> Vec<RenderCommand> {
-    let viewport =
+    let target =
       viewport::ViewportBuilder::new().build(self.width, self.height);
+    let Some((viewport, bind_camera)) =
+      self.camera.as_mut().and_then(|camera| {
+        return camera.prepare(render_context, target, 0);
+      })
+    else {
+      return Vec::new();
+    };
 
     let render_pass_id = self
       .render_pass_id
@@ -273,19 +294,12 @@ impl Component<ComponentResult, String> for IndexedMultiBufferExample {
     return vec![
       RenderCommand::BeginRenderPass {
         render_pass: render_pass_id,
-        viewport: viewport.clone(),
+        viewport,
       },
       RenderCommand::SetPipeline {
         pipeline: pipeline_id,
       },
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
+      bind_camera,
       RenderCommand::BindVertexBuffer {
         pipeline: pipeline_id,
         buffer: 0,
@@ -335,8 +349,9 @@ impl Default for IndexedMultiBufferExample {
       render_pipeline_id: None,
       index_buffer_id: None,
       index_count: 0,
-      width: 800,
-      height: 600,
+      camera: None,
+      width: 0,
+      height: 0,
     };
   }
 }

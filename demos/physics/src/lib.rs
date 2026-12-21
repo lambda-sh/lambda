@@ -4,3 +4,6 @@
 //! This crate hosts runnable demo binaries under `src/bin/`. Demos in this
 //! crate focus on physics and simulation patterns, and may still render using
 //! the main `lambda-rs` rendering APIs.
+
+#[path = "../../shared/camera.rs"]
+pub mod camera;

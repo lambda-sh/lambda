@@ -1,6 +1,7 @@
 #![allow(clippy::needless_return)]
 
-//! Example: Render to an offscreen target, then sample it to the surface.
+//! Project the triangle into an offscreen texture with `Camera2D`.
+//! Sample the completed image directly on a full-screen quad.
 
 use lambda::{
   component::Component,
@@ -54,6 +55,7 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_render::camera::SceneCamera;
 
 // ------------------------------ SHADER SOURCE --------------------------------
 
@@ -67,7 +69,8 @@ layout (location = 0) out vec2 v_uv;
 
 void main() {
   gl_Position = vec4(vertex_position, 1.0);
-  v_uv = vertex_color.xy;
+  // Texture row zero is the top of the rendered scene.
+  v_uv = vec2(vertex_color.x, 1.0 - vertex_color.y);
 }
 "#;
 
@@ -87,7 +90,10 @@ void main() {
 
 // --------------------------------- COMPONENT ---------------------------------
 
+/// Draws a camera pass and a full-surface sampling pass.
 pub struct OffscreenPostExample {
+  /// Fitted scene view used only for the offscreen pass.
+  camera: Option<SceneCamera>,
   triangle_vs: Shader,
   triangle_fs: Shader,
   post_vs: Shader,
@@ -134,7 +140,9 @@ impl Component<ComponentResult, String> for OffscreenPostExample {
         render_context.depth_format(),
       );
 
+    let camera = SceneCamera::new(render_context)?;
     let offscreen_pipeline = RenderPipelineBuilder::new()
+      .with_layouts(&[camera.layout()])
       .with_label("offscreen-pipeline")
       .with_culling(CullingMode::None)
       .build(
@@ -202,9 +210,8 @@ impl Component<ComponentResult, String> for OffscreenPostExample {
     self.post_layout = Some(post_layout);
     self.quad_mesh = Some(quad_mesh);
 
-    let (width, height) = render_context.surface_size();
-    self.width = width;
-    self.height = height;
+    self.camera = Some(camera);
+    (self.width, self.height) = surface_size;
 
     return Ok(ComponentResult::Success);
   }
@@ -239,32 +246,49 @@ impl Component<ComponentResult, String> for OffscreenPostExample {
     &mut self,
     render_context: &mut RenderContext,
   ) -> Vec<RenderCommand> {
-    self.ensure_offscreen_matches_surface(render_context);
+    if self.width == 0 || self.height == 0 {
+      return Vec::new();
+    }
 
-    let offscreen_viewport =
-      ViewportBuilder::new().build(self.width.max(1), self.height.max(1));
+    let (Some(camera), Some(target)) =
+      (&mut self.camera, self.offscreen_target)
+    else {
+      return Vec::new();
+    };
+    let surface_size = render_context.surface_size();
+    let Some(layout) = &self.post_layout else {
+      return Vec::new();
+    };
+    let Some(group) = self.post_bind_group else {
+      return Vec::new();
+    };
+    if let Err(error) =
+      Self::resize_target(render_context, target, layout, group)
+    {
+      logging::error!("Cannot resize offscreen pass: {}", error);
+      return Vec::new();
+    }
+
+    let (width, height) = render_context.get_offscreen_target(target).size();
+    let rectangle = ViewportBuilder::new().build(width, height);
+    let Some((offscreen_viewport, bind_camera)) =
+      camera.prepare(render_context, rectangle, 0)
+    else {
+      return Vec::new();
+    };
     let surface_viewport =
-      ViewportBuilder::new().build(self.width.max(1), self.height.max(1));
+      ViewportBuilder::new().build(surface_size.0, surface_size.1);
 
     return vec![
       RenderCommand::BeginRenderPassTo {
         render_pass: self.offscreen_pass.expect("offscreen pass not set"),
-        viewport: offscreen_viewport.clone(),
-        destination: RenderDestination::Offscreen(
-          self.offscreen_target.expect("offscreen target not set"),
-        ),
+        viewport: offscreen_viewport,
+        destination: RenderDestination::Offscreen(target),
       },
       RenderCommand::SetPipeline {
         pipeline: self.offscreen_pipeline.expect("offscreen pipeline not set"),
       },
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![offscreen_viewport.clone()],
-      },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![offscreen_viewport.clone()],
-      },
+      bind_camera,
       RenderCommand::Draw {
         vertices: 0..3,
         instances: 0..1,
@@ -272,27 +296,19 @@ impl Component<ComponentResult, String> for OffscreenPostExample {
       RenderCommand::EndRenderPass,
       RenderCommand::BeginRenderPass {
         render_pass: self.post_pass.expect("post pass not set"),
-        viewport: surface_viewport.clone(),
+        viewport: surface_viewport,
       },
       RenderCommand::SetPipeline {
         pipeline: self.post_pipeline.expect("post pipeline not set"),
       },
       RenderCommand::SetBindGroup {
         set: 0,
-        group: self.post_bind_group.expect("post bind group not set"),
+        group,
         dynamic_offsets: vec![],
       },
       RenderCommand::BindVertexBuffer {
         pipeline: self.post_pipeline.expect("post pipeline not set"),
         buffer: 0,
-      },
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![surface_viewport.clone()],
-      },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![surface_viewport.clone()],
       },
       RenderCommand::Draw {
         vertices: 0..6,
@@ -372,30 +388,32 @@ impl OffscreenPostExample {
       .build();
   }
 
-  fn ensure_offscreen_matches_surface(
-    &mut self,
+  /// Keeps the sampled texture and target at the current surface size.
+  ///
+  /// # Arguments
+  /// - `render_context`: Owner of the target and sampling resources.
+  /// - `offscreen_id`: Attached color target for the scene pass.
+  /// - `post_layout`: Texture and sampler layout for the post pass.
+  /// - `bind_group_id`: Sampling group to update with the new color texture.
+  ///
+  /// # Returns
+  /// Success when both passes can use the target.
+  ///
+  /// # Errors
+  /// Propagates target creation and resource replacement failures.
+  fn resize_target(
     render_context: &mut RenderContext,
-  ) {
-    let offscreen_id = match self.offscreen_target {
-      Some(id) => id,
-      None => return,
-    };
-    let post_layout = match self.post_layout.as_ref() {
-      Some(layout) => layout,
-      None => return,
-    };
-    let bind_group_id = match self.post_bind_group {
-      Some(id) => id,
-      None => return,
-    };
-
+    offscreen_id: ResourceId,
+    post_layout: &BindGroupLayout,
+    bind_group_id: ResourceId,
+  ) -> Result<(), String> {
     let surface_size = render_context.surface_size();
     let target_size = render_context.get_offscreen_target(offscreen_id).size();
     if target_size == surface_size {
-      return;
+      return Ok(());
     }
 
-    let new_target = match OffscreenTargetBuilder::new()
+    let new_target = OffscreenTargetBuilder::new()
       .with_color(
         render_context.surface_format(),
         surface_size.0,
@@ -403,48 +421,26 @@ impl OffscreenPostExample {
       )
       .with_label("offscreen-post-target")
       .build(render_context.gpu())
-    {
-      Ok(target) => target,
-      Err(error) => {
-        logging::error!("Failed to rebuild offscreen target: {:?}", error);
-        return;
-      }
-    };
-
-    if let Err(error) =
-      render_context.replace_offscreen_target(offscreen_id, new_target)
-    {
-      logging::error!("Failed to replace offscreen target: {}", error);
-      return;
-    }
-
-    let offscreen_ref = render_context.get_offscreen_target(offscreen_id);
+      .map_err(|error| format!("Cannot create target: {error:?}"))?;
     let sampler = SamplerBuilder::new()
       .linear_clamp()
       .with_label("offscreen-post-sampler")
       .build(render_context.gpu());
     let new_bind_group = BindGroupBuilder::new()
       .with_layout(post_layout)
-      .with_texture(1, offscreen_ref.color_texture())
+      .with_texture(1, new_target.color_texture())
       .with_sampler(2, &sampler)
       .build(render_context.gpu());
 
-    if let Err(error) =
-      render_context.replace_bind_group(bind_group_id, new_bind_group)
-    {
-      logging::error!("Failed to replace post bind group: {}", error);
-    }
+    render_context.replace_bind_group(bind_group_id, new_bind_group)?;
+    return render_context.replace_offscreen_target(offscreen_id, new_target);
   }
 }
 
 impl Default for OffscreenPostExample {
   fn default() -> Self {
     let triangle_vertex = VirtualShader::Source {
-      source: include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../crates/lambda-rs/assets/shaders/triangle.vert"
-      ))
-      .to_string(),
+      source: include_str!("../shaders/triangle.vert").to_string(),
       kind: ShaderKind::Vertex,
       name: String::from("triangle"),
       entry_point: String::from("main"),
@@ -483,6 +479,7 @@ impl Default for OffscreenPostExample {
       triangle_fs,
       post_vs,
       post_fs,
+      camera: None,
       quad_mesh: None,
       offscreen_pass: None,
       offscreen_pipeline: None,
@@ -491,8 +488,8 @@ impl Default for OffscreenPostExample {
       post_pipeline: None,
       post_bind_group: None,
       post_layout: None,
-      width: 800,
-      height: 600,
+      width: 0,
+      height: 0,
     };
   }
 }

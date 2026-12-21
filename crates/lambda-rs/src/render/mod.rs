@@ -27,6 +27,7 @@
 // Module Exports
 pub mod bind;
 pub mod buffer;
+pub mod camera;
 pub mod command;
 pub mod encoder;
 pub mod gpu;
@@ -154,11 +155,17 @@ impl RenderContextBuilder {
     return self;
   }
 
-  /// Build a `RenderContext` for the provided `window` and configure the
-  /// presentation surface.
+  /// Builds a render context for the window's physical client area.
   ///
-  /// Errors are returned instead of panicking to allow callers to surface
-  /// actionable initialization failures.
+  /// # Arguments
+  /// - `window`: Window that owns the presentation area.
+  ///
+  /// # Returns
+  /// A context with matching surface and depth texture dimensions.
+  ///
+  /// # Errors
+  /// Returns a [`RenderContextError`] if surface creation, device selection,
+  /// or surface configuration fails.
   pub fn build(
     self,
     window: &window::Window,
@@ -189,7 +196,9 @@ impl RenderContextBuilder {
         ))
       })?;
 
-    let size = window.dimensions();
+    // Components can attach before the first physical resize event.
+    // Give them the same pixel dimensions as the presentation surface.
+    let size = surface.size();
     let platform_present_mode =
       resolve_surface_present_mode(present_mode, window.vsync_requested());
     surface

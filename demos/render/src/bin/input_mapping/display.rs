@@ -1,162 +1,101 @@
-//! Draw the selection counter and horizontal marker with colored rectangles.
+//! Project the selection counter and horizontal track in world units.
 
-use lambda::render::{
-  command::RenderCommand,
-  pipeline::{
-    CullingMode,
-    RenderPipelineBuilder,
+use lambda::{
+  logging,
+  render::{
+    camera::{
+      Camera,
+      Camera2D,
+    },
+    command::RenderCommand,
+    viewport::ViewportBuilder,
+    RenderContext,
   },
-  render_pass::RenderPassBuilder,
-  shader::{
-    ShaderBuilder,
-    ShaderKind,
-    VirtualShader,
-  },
-  viewport::ViewportBuilder,
-  RenderContext,
-  ResourceId,
+};
+use lambda_demos_render::{
+  camera::fitted_camera,
+  rectangles::Rectangles,
 };
 
-/// Each rectangle takes eight floats for its color, center and half size.
-const VERTEX: &str = r#"
-#version 450
-layout(push_constant) uniform Rectangle {
-  vec4 color;
-  vec2 center;
-  vec2 radius;
-} rectangle;
-layout(location = 0) out vec4 vertex_color;
-
-void main() {
-  vec2 corners[6] = vec2[](
-    vec2(-1, -1), vec2(1, -1), vec2(1, 1),
-    vec2(-1, -1), vec2(1, 1), vec2(-1, 1)
-  );
-  vec2 point = rectangle.center + rectangle.radius * corners[gl_VertexIndex];
-  gl_Position = vec4(point, 0, 1);
-  vertex_color = rectangle.color;
-}
-"#;
-
-/// Fragment shader that outputs the interpolated rectangle color.
-const FRAGMENT: &str = include_str!(concat!(
-  env!("CARGO_MANIFEST_DIR"),
-  "/../../crates/lambda-rs/assets/shaders/triangles.frag"
-));
-
-/// References the rendering resources owned by the demo's render context.
-///
-/// A single pass and pipeline render the track, selection marker and
-/// counter. Rectangles supply their own immediate color and geometry data.
+/// One camera and pipeline for the full display.
 pub(super) struct Display {
-  /// Handle to the render pass that clears and draws the demo surface.
-  pass: ResourceId,
-  /// Handle to the pipeline that draws colored rectangles.
-  pipeline: ResourceId,
+  /// Shared pass resources for all the indicators.
+  rectangles: Rectangles,
+  /// Most recent camera whose matrix reached the uniform buffer.
+  camera: Option<Camera2D>,
 }
 
 impl Display {
-  /// Creates the reusable rectangle pipeline during attachment.
+  /// Creates a rectangle pass for the input demo.
   ///
   /// # Arguments
-  /// - `context`: Active render context used for surface formats, shader
-  ///   pipeline creation and resource attachment.
+  /// - `context`: Owner of the display resources.
   ///
   /// # Returns
-  /// Display handles referencing the attached pass and pipeline.
+  /// A display that fits its camera on the first usable draw.
+  ///
+  /// # Errors
+  /// Propagates failure to create the shared view uniform.
   ///
   /// # Panics
-  /// May panic if shader compilation or render pipeline creation fails.
-  pub(super) fn new(context: &mut RenderContext) -> Self {
-    let mut shaders = ShaderBuilder::new();
-
-    let mut compile = |source: &str, kind| {
-      return shaders.build(VirtualShader::Source {
-        source: source.to_owned(),
-        name: "input-mapping".into(),
-        kind,
-        entry_point: "main".into(),
-      });
-    };
-
-    let vertex = compile(VERTEX, ShaderKind::Vertex);
-    let fragment = compile(FRAGMENT, ShaderKind::Fragment);
-
-    let pass = RenderPassBuilder::new()
-      .with_clear_color([0.008, 0.014, 0.032, 1.0])
-      .build(
-        context.gpu(),
-        context.surface_format(),
-        context.depth_format(),
-      );
-
-    let pipeline = RenderPipelineBuilder::new()
-      .with_culling(CullingMode::None)
-      .with_immediate_data(32)
-      .build(
-        context.gpu(),
-        context.surface_format(),
-        context.depth_format(),
-        &pass,
-        &vertex,
-        Some(&fragment),
-      );
-
-    return Self {
-      pass: context.attach_render_pass(pass),
-      pipeline: context.attach_pipeline(pipeline),
-    };
+  /// May panic if shader compilation or pipeline creation fails.
+  pub(super) fn new(context: &mut RenderContext) -> Result<Self, &'static str> {
+    return Ok(Self {
+      rectangles: Rectangles::new(context)?,
+      camera: None,
+    });
   }
 
   /// Builds the track, marker and selection counter render commands.
   ///
   /// # Arguments
-  /// - `(width, height)`: Surface dimensions in physical pixels.
-  /// - `position`: Horizontal marker position in the normalized range
-  ///   `[-1.0, 1.0]`.
-  /// - `selections`: Number of selection presses to display as decimal digits.
-  /// - `held`: Whether the selection action is held, which changes the
-  ///   accent color of the marker and counter.
+  /// - `context`: Render context used for camera uploads.
+  /// - `(width, height)`: Physical target dimensions from window events.
+  /// - `position`: Normalized horizontal position between -1 and 1.
+  /// - `selections`: Number of presses to display.
+  /// - `held`: Whether to draw the active selection color.
   ///
   /// # Returns
-  /// A complete render pass command sequence that draws the current demo.
+  /// A full scene pass or no commands during suspension or upload failure.
   pub(super) fn draw(
-    &self,
+    &mut self,
+    context: &RenderContext,
     (width, height): (u32, u32),
     position: f32,
     selections: u32,
     held: bool,
   ) -> Vec<RenderCommand> {
-    let mut commands = vec![
-      RenderCommand::BeginRenderPass {
-        render_pass: self.pass,
-        viewport: ViewportBuilder::new().build(width, height),
-      },
-      RenderCommand::SetPipeline {
-        pipeline: self.pipeline,
-      },
-    ];
+    if width == 0 || height == 0 {
+      return Vec::new();
+    }
 
+    let viewport = ViewportBuilder::new().build(width, height);
+    if self.camera.as_ref().map(Camera::viewport) != Some(&viewport) {
+      let camera = match fitted_camera(&viewport) {
+        Ok(camera) => camera,
+        Err(error) => {
+          logging::error!("Cannot frame input display: {}", error);
+          return Vec::new();
+        }
+      };
+      if let Err(error) = self.rectangles.upload(context, &camera) {
+        logging::error!("Cannot upload input camera: {}", error);
+        return Vec::new();
+      }
+      self.camera = Some(camera);
+    }
+
+    let mut commands = self.rectangles.begin(&viewport);
     let accent = if held {
       [1.0, 0.55, 0.08]
     } else {
       [0.06, 0.85, 0.68]
     };
 
-    let mut rectangle = |x, y, horizontal, vertical, color: [f32; 3]| {
-      let data = [
-        color[0], color[1], color[2], 1.0, x, y, horizontal, vertical,
-      ];
-
-      commands.push(RenderCommand::Immediates {
-        pipeline: self.pipeline,
-        offset: 0,
-        bytes: data.map(f32::to_bits).to_vec(),
-      });
-      commands.push(RenderCommand::Draw {
-        vertices: 0..6,
-        instances: 0..1,
-      });
+    let mut rectangle = |x, y, horizontal, vertical, color| {
+      self
+        .rectangles
+        .add(&mut commands, [x, y], [horizontal, vertical], color);
     };
 
     let track = [0.10, 0.17, 0.27];

@@ -7,6 +7,8 @@
 // Tests in this repository use explicit `return` statements for consistency
 // with the engine's style guidelines.
 
+mod camera_2d;
+
 #[cfg(feature = "input-mapping")]
 mod input_public;
 

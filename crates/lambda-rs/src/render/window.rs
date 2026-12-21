@@ -114,12 +114,26 @@ impl Window {
     return &self.window_handle;
   }
 
-  /// Returns the dimensions of the current window. (width, height)
+  /// Returns the logical dimensions requested at window creation.
+  ///
+  /// # Returns
+  /// The original width and height in logical units. For the current
+  /// render size in physical pixels, use [`super::RenderContext::surface_size`].
   pub fn dimensions(&self) -> (u32, u32) {
     return (
       self.window_handle.size.width,
       self.window_handle.size.height,
     );
+  }
+
+  /// Reads the drawable client area before the first resize event.
+  ///
+  /// # Returns
+  /// The current width and height in physical pixels, including any
+  /// adjustments the window system made to the requested logical size.
+  pub(super) fn physical_dimensions(&self) -> (u32, u32) {
+    let size = self.window_handle.window_handle.inner_size();
+    return (size.width, size.height);
   }
 
   /// Returns the requested vertical sync preference for presentation.

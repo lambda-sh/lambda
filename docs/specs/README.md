@@ -3,13 +3,13 @@ title: "Specifications Index"
 document_id: "specs-index-2026-02-07"
 status: "living"
 created: "2026-02-07T00:00:00Z"
-last_updated: "2026-12-19T20:59:25Z"
-version: "0.1.7"
+last_updated: "2026-12-20T21:26:23Z"
+version: "0.1.8"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "0866429912b15e2385e83d0d7c1c8be22c7e671c"
+repo_commit: "a5e7029301fd1444f8fc629c0f9c8e4f07b6d0e6"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["index", "specs", "docs"]
@@ -23,6 +23,7 @@ tags: ["index", "specs", "docs"]
 - Indexed Draws and Multiple Vertex Buffers — [rendering/indexed-draws-and-multiple-vertex-buffers.md](rendering/indexed-draws-and-multiple-vertex-buffers.md)
 - Depth, Stencil, and MSAA — [rendering/depth-stencil-msaa.md](rendering/depth-stencil-msaa.md)
 - Offscreen Render Targets and Multipass — [rendering/offscreen-render-targets-and-multipass.md](rendering/offscreen-render-targets-and-multipass.md)
+- Camera Interface and 2D Orthographic Camera — [rendering/camera-2d.md](rendering/camera-2d.md)
 
 ## Audio
 
@@ -49,6 +50,7 @@ tags: ["index", "specs", "docs"]
 
 ## Changelog
 
+- 0.1.8 (2026-12-20) — Index the draft camera interface and 2D camera.
 - 0.1.7 (2026-12-19) — Index the implemented input mapping specification.
 - 0.1.6 (2026-12-18) — Add the draft specification and implementation plan
   for input mapping and mouse coordinates.
