@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-21T20:46:49Z"
-version: "0.1.52"
+last_updated: "2026-12-21T21:58:59Z"
+version: "0.1.53"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c5c4ed88c629114f7319f0fab5ab071b5bf99b55"
+repo_commit: "9348aec76d9f38ad928229bd8b2b7e30e3db6cde"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -342,6 +342,13 @@ part. A later overlapping hitch can still extend a completed capture.
 Each part contributes distinct events and `reasons` even when timestamps
 overlap. Check the final actual end for a tail cut short by shutdown.
 
+With `profiling-core`, the caller of `Profiler::start` already has a
+producer. Pass a profiler clone to each additional worker and keep
+`let _worker = profiler.register_thread()?;` in scope during its work.
+Registration allocates a bounded scope stack and claims a prepared queue.
+Register outside measured callbacks and release the guard before stop.
+Unregistered probes appear as `unregistered_thread` gaps.
+
 With `profiling-core`, call `Profiler::snapshot()` on any clone to read
 a `ProfileSnapshot` without waiting. The worker publishes aggregate
 measurements every 100 ms and after the final device drain. The first
@@ -350,6 +357,11 @@ sequence numbers distinguish restarts from skipped updates. A snapshot
 exposes stream coverage, dropped measurements, counters, scope timings,
 and pass totals. Check `gpu_pending()` before treating results as complete.
 Exclusive scope time requires final reconciliation of child timings.
+
+Use `snapshot.buffers()` to inspect sampled producer queue peaks and
+the active detail store. The consumer checks occupancy as it drains each
+queue. The reserved byte counts cover those buffers and exclude other
+profiler costs. See [measured examples](profiler-measurements.md#recorder-buffer-usage).
 
 Use `SnapshotWindow::Cumulative` for totals and `SnapshotWindow::Recent`
 for results processed since the previous publication. A late pass counts
@@ -366,6 +378,9 @@ During a recording, each update assigns a frame identifier and measures
 active work, component updates, and render preparation. Each measured
 phase adds clock reads and a buffered event. A failed update skips
 render preparation. The frame's active work excludes time between updates.
+Each submitted list and surface presentation adds a timestamped marker.
+Match the `submission` field of `runtime.presented` to `runtime.submitted`
+and the GPU timings. Offscreen lists have no presentation number.
 
 `runtime.startup` measures setup before the event loop. The next update
 closes `runtime.interval_ns` for the preceding frame. The first start,
@@ -997,6 +1012,9 @@ and Adler-32 checksum. Open one with `Segment::open` or read the session
 through `SessionReader` without enabling any recorder features.
 
 ## Changelog
+
+- 0.1.53 (2026-12-21) — Document worker registration, producer queue
+  sampling and per-submission and presentation markers.
 
 - 0.1.52 (2026-12-21) — Describe individual draw measurements, query
   capacity, storage costs and pass-only fallback.

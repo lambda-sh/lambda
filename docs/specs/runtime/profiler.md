@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-21T20:46:49Z"
-version: "0.1.17"
+last_updated: "2026-12-21T21:58:59Z"
+version: "0.1.18"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c5c4ed88c629114f7319f0fab5ab071b5bf99b55"
+repo_commit: "9348aec76d9f38ad928229bd8b2b7e30e3db6cde"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -235,6 +235,19 @@ fn simulate(steps_this_frame: u32, mut simulate_step: impl FnMut()) {
   Compiled-out macros MUST skip argument evaluation so instrumentation
   adds no work and downstream crates need no matching feature flags.
 
+The thread that starts a recording can emit probes immediately. Other
+application workers MUST call `Profiler::register_thread()` on a clone
+of that profiler before their first measured task. Registration claims a
+bounded queue and prepares thread-local storage. Keep the returned
+`ThreadRegistration` guard on the worker until its last scope closes.
+Join workers or release their guards before stopping. Register again for
+each session. A duplicate registration or a full registry returns an error.
+
+An active application stream counts rejected worker probes without
+evaluating their arguments. Look for `unregistered_thread` in `gaps`.
+Thread zero groups these rejections because the workers have no assigned
+identifier. A rejected sample makes the affected interval incomplete.
+
 By default, `counter!(name, value)` MUST report the **last observed
 value** in the selected interval. Use the sample timestamp to determine
 which observation came last. A counter with no samples has no value.
@@ -387,6 +400,16 @@ give the wrong presentation rate in both cases.
    component instances, threads, submissions, passes, and presentations so
    a retry or late GPU result can be traced to its initiating frame.
    Preserve work outside frames by thread and time range.
+
+   With `profiling-runtime`, each successful queue submission emits
+   `runtime.submitted` with a session-wide `submission` number. Each
+   surface handoff emits `runtime.presented` with that same number and
+   a distinct `presentation` number. Both sequences start at one.
+   `FrameEvent` exposes both links. For example, an offscreen list and
+   two surface lists produce submissions 1, 2 and 3. Presentations 1 and 2
+   refer to submissions 2 and 3. Acquisition retries consume neither
+   number. GPU pass and draw results use the same submission number.
+
 6. **Avoid double counting.** A 12 ms update containing 9 ms of physics
    has 3 ms of self time. Preserve per-thread nesting and subtract the
    union of direct child intervals once. Mark self time incomplete when
@@ -833,6 +856,25 @@ that timestamp, use retained frame links. Preserve the original time range
 and count of a partially overlapping gap, since the exact number of lost
 events inside the window is unknown.
 
+For rolling and automatic exports, intersect the requested interval with
+the union of retained captures. Mark unsaved spans `expired` and missing
+indexed files `lost`. Keep aggregate session coverage independent. Never
+carry a counter across an interruption in its recorded history. Quiet
+intervals between continuous segments can still have complete coverage.
+
+Assign host events a session-wide ordinal before splitting or copying
+history. Preserve that ordinal in linked parts so frame inspection and
+export retain equal markers or counters from the same clock tick. Older
+captures without ordinals use occurrence counts within each file. They
+cannot always distinguish identical events split across linked parts.
+
+Readers and writers MUST enforce the same serialized limits. A summary
+and an index can each occupy 16 MiB. One short trace can occupy 128 MiB.
+The builder rejects definitions that already exceed the summary budget.
+The writer checks actual encoded sizes, including escaped labels, before
+publishing each file. If runtime data exceeds the limit, completion
+reports the file and limit. Reduce the capture or dictionary and retry.
+
 Writers MUST publish completed files and index updates atomically where
 supported. Readers MUST bound decoded lengths and validate versions, ranges,
 and integrity before use. Recover completed segments after an interrupted
@@ -905,6 +947,14 @@ event files.
   file with `--out` and open it in a Chrome Trace viewer. If the interval
   is empty, exceeds the session, or has no retained detail, the command
   reports the problem and leaves the destination unpublished.
+
+When a reference selects GPU detail, preserve the sum of measured draw
+times and the draw count per pass label. Draw position alone cannot
+identify the same object across builds. An unsupported or mixed device
+capability, an empty or incomplete draw set, or an exhausted query budget
+MUST fail strict validation. Keep comparable pass results available.
+Recreate older detailed baselines that omit these aggregates. Pass-only
+baselines still require only pass data.
 
 For a full-session comparison, require a named workload. Match equal counts
 of complete frame intervals so a slowdown can change elapsed time. When both
@@ -1138,6 +1188,20 @@ The five `profile-` features belong to `lambda-rs-platform`. Its
   burst of events could exhaust memory during the very hitch under study.
   Report limits, occupancy, and drops so developers can detect saturation
   and size the next run.
+
+  `ProfileSnapshot::buffers()`, `summary.json` and `lambda-profile summary`
+  expose producer queue peaks, capacity and reserved storage. The consumer
+  samples a nonempty ring when it begins to drain it. Short bursts between
+  observations can exceed the sampled peak. Use explicit loss reports to
+  detect rejected events. Slot reuse retains its peak.
+
+  Detail statistics cover the active manual store, rolling history or
+  current continuous batch. Report its highest occupancy and reserved
+  bytes separately from the producer rings. The byte counts exclude
+  labels, pending writer jobs, frozen copies, thread stacks and device
+  storage. They overlap process memory. Older sessions return `None` for
+  buffer statistics. A full rolling history can evict old events without
+  losing any promised detail.
 - **Protect timing and audio deadlines.** Ordinary recording MUST avoid heap
   allocation, formatting, file access, and blocking synchronization. The
   application, render, and audio threads MUST NOT wait on readers, storage,
@@ -1281,6 +1345,13 @@ remain deferred.
     and [strict comparisons](../../../tools/lambda_profile/tests/comparison.rs)
     through the [reader-only CLI](../../../tools/lambda_profile/Cargo.toml).
 - Validation and Errors
+  - [x] Check [worker registration and size limits](../../../crates/lambda-rs/tests/profiling/mod.rs),
+    [linked capture identities](../../../crates/lambda-rs-profiler/tests/automatic.rs),
+    [expired history](../../../crates/lambda-rs-profiler/tests/export.rs),
+    and [required GPU detail](../../../crates/lambda-rs-profiler/src/baseline.rs).
+  - [x] Check [presentation links](../../../crates/lambda-rs/src/profiling/active.rs)
+    and [buffer occupancy](../../../crates/lambda-rs-profiler/tests/rolling.rs)
+    against the [measured workloads](../../profiler-measurements.md#recorder-buffer-usage).
   - [x] Report [invalid settings and unavailable streams](../../../crates/lambda-rs/tests/profiling/launch.rs)
     while permitting supported measurements.
   - [x] Isolate [late results](../../../crates/lambda-rs-profiler/tests/gpu.rs)
@@ -1567,6 +1638,9 @@ unit MUST prevent a silent comparison with an older baseline. Document any
 required migration before changing a persisted format.
 
 ## Changelog
+
+- 2026-12-21 (v0.1.18) — Specify worker registration, presentation links,
+  retention, storage budgets, draw comparison and buffer measurements.
 
 - 2026-12-21 (v0.1.17) — Specify draw numbering, the per-submission query
   budget, coverage gaps and the live and saved results for each draw.

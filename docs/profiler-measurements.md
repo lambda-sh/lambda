@@ -3,13 +3,13 @@ title: "Lambda Profiler Performance Measurements"
 document_id: "profiler-measurements-2026-12-21"
 status: "living"
 created: "2026-12-21T17:59:19Z"
-last_updated: "2026-12-21T19:44:50Z"
-version: "0.1.1"
+last_updated: "2026-12-21T21:59:24Z"
+version: "0.1.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "bb7491b16a57f63b37d32f2ff072a683fcacab17"
+repo_commit: "9348aec76d9f38ad928229bd8b2b7e30e3db6cde"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["report", "profiling", "performance"]
@@ -228,8 +228,51 @@ With the consumer deliberately paused, the original simulation queue
 accepted 1,024 of 1,054 events. Assigning its single producer the entire
 default budget let it retain all 10,000 events without a drain. In a
 separate saturation check, event 16,385 produced exactly one reported gap.
-These are controlled capacity tests. The ordinary frame runs did not
-sample queue occupancy.
+These controlled tests predate the consumer sampling below.
+
+### Recorder buffer usage
+
+Revision `9348aec` adds occupancy measurements to ordinary recordings.
+The following windowless results use five matched sets per workload and
+length. Each set included compiled-out, inactive, rolling and automatic
+runs. All 40 active recordings passed the zero-loss and coverage checks.
+The long runs filled and wrapped their rolling history. The queues still
+had space when sampled. The table reports the largest sampled process
+resident set size (RSS) in each group.
+
+| Scene      |   Steps | Mode      | Queue peak       | History peak     | Reserved bytes | Peak RSS (MiB) |  Median |      p99 |
+| ---------- | ------: | --------- | ---------------- | ---------------- | -------------: | -------------: | ------: | -------: |
+| Simulation |  10,000 | Rolling   | 725 of 16,384    | 10,003 of 45,590 |      7,072,160 |           6.20 |  +7.69% |  +21.60% |
+| Simulation |  10,000 | Automatic | 730 of 16,384    | 10,003 of 45,590 |      7,072,160 |           6.12 |  +7.69% | +113.43% |
+| Simulation | 100,000 | Rolling   | 749 of 16,384    | 45,590 of 45,590 |      7,072,160 |          15.80 |  +7.69% |  +41.90% |
+| Simulation | 100,000 | Automatic | 752 of 16,384    | 45,590 of 45,590 |      7,072,160 |          15.77 |  +7.69% |  +84.00% |
+| Physics    |  10,000 | Rolling   | 140 of 8,192     | 40,003 of 45,590 |      6,089,120 |          13.94 |  +1.24% |   +6.80% |
+| Physics    |  10,000 | Automatic | 144 of 8,192     | 40,003 of 45,590 |      6,089,120 |          13.95 |  +1.01% |   +2.30% |
+| Physics    | 100,000 | Rolling   | 144 of 8,192     | 45,590 of 45,590 |      6,089,120 |          16.42 |  +0.46% |   −5.44% |
+| Physics    | 100,000 | Automatic | 144 of 8,192     | 45,590 of 45,590 |      6,089,120 |          16.41 |  +0.45% |   +0.68% |
+
+Queue peak is the largest occupancy the consumer observed at the start
+of a drain. Bursts between samples can exceed it. History peak counts
+retained entries. Reserved bytes include the producer rings and active
+history. The operating system can leave untouched pages nonresident, so
+reservations may exceed the sampled process RSS.
+These measurements overlap. Do not add them together.
+
+The timing columns use the median of five paired changes relative to
+the compiled-out build. At 10,000 steps, inactive simulation added 5.11%
+at the median and 13.74% at p99. Inactive physics added 1.24% and 0.96%.
+At 100,000 steps the values were 7.69% and 79.74% for simulation and
+0.22% and −4.63% for physics. Three identical-binary comparisons at
+10,000 steps gave simulation p99 medians from −3.66% to +94.50%.
+Simulation exceeded the advisory targets. The p99 variation prevents
+attributing the entire change to recording.
+
+Revision `b71cd65` also passed one instanced rendering set before
+integration. Each mode presented 10,257 frames. Both active modes
+retained 10,257 GPU pass durations with zero gaps. The verifier discarded
+four attempts that lost visibility, including one with 748 lost runtime
+events. This limited check establishes presentation accounting only.
+Repeat the full windowed matrix on the integrated candidate.
 
 ### Storage and audio
 
@@ -309,6 +352,9 @@ LAMBDA_AUDIO_BENCH=detail cargo test --release -p lambda-rs --lib \
 ```
 
 ## Changelog
+
+- 2026-12-21 (v0.1.2) — Report recorder buffer occupancy, reservation sizes,
+  repeat measurements and the limited pre-integration presentation check.
 
 - 2026-12-21 (v0.1.1) — Repeat the four workloads and longer controls
   after restoring rolling and automatic self time. Include the captured
