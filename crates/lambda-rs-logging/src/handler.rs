@@ -256,9 +256,9 @@ impl RotatingFileHandler {
       let from = if i == 1 {
         std::path::PathBuf::from(&self.path)
       } else {
-        std::path::PathBuf::from(format!("{}.{}", &self.path, i - 1))
+        std::path::PathBuf::from(format!("{}.{}", self.path, i - 1))
       };
-      let to = std::path::PathBuf::from(format!("{}.{}", &self.path, i));
+      let to = std::path::PathBuf::from(format!("{}.{}", self.path, i));
       if from.exists() {
         let _ = std::fs::rename(&from, &to);
       }
