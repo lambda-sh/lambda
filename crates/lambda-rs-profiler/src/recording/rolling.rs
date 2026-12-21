@@ -197,7 +197,7 @@ impl SaveHandle {
 /// Completed host observations and device results share a single budget.
 #[derive(Clone)]
 enum Entry {
-  Host(ThreadId, Event),
+  Host(ThreadId, Event, u64),
   Device(GpuPass),
 }
 
@@ -205,7 +205,7 @@ impl Entry {
   /// Late device results belong to the original submission.
   fn time(&self) -> u64 {
     return match self {
-      Self::Host(_, event) => event.time.0,
+      Self::Host(_, event, _) => event.time.0,
       Self::Device(pass) => pass.submitted.0,
     };
   }
@@ -249,6 +249,7 @@ type Catalog = Arc<std::sync::Mutex<Vec<crate::CaptureEntry>>>;
 pub(super) struct History {
   automatic: Automatic,
   entries: VecDeque<Entry>,
+  next_ordinal: u64,
   limit: usize,
   duration_ns: u64,
   floor: u64,
@@ -286,6 +287,7 @@ impl History {
         automatic: Automatic::new(publisher.clone()),
         publisher,
         entries,
+        next_ordinal: 0,
         limit,
         duration_ns: config.duration.as_nanos() as u64,
         floor: 0,
@@ -376,7 +378,10 @@ impl History {
     event: Event,
     output: Output<'_>,
   ) {
-    self.push(Entry::Host(thread, event), output);
+    // Assign once, before a trigger can split a group of same-tick events.
+    let ordinal = self.next_ordinal;
+    self.next_ordinal += 1;
+    self.push(Entry::Host(thread, event, ordinal), output);
   }
 
   pub(super) fn pass(&mut self, mut pass: GpuPass, output: Output<'_>) {
@@ -524,14 +529,14 @@ fn write_window(
   let mut passes = Vec::new();
   for item in items {
     match item {
-      Entry::Host(thread, mut event) => {
+      Entry::Host(thread, mut event, ordinal) => {
         if event.time.0 < start || event.time.0 >= end {
           continue;
         }
         if let Payload::Scope { start: begin, .. } = &mut event.payload {
           begin.0 = begin.0.max(start);
         }
-        events.push((thread, event));
+        events.push((thread, event, ordinal));
       }
       Entry::Device(pass)
         if pass.submitted.0 >= start && pass.submitted.0 < end =>

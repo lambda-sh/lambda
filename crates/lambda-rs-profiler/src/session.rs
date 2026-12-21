@@ -461,14 +461,17 @@ impl SessionReader {
       let Some(trace) = Self::read_trace(root, session, entry)? else {
         continue;
       };
-      // Count identical occurrences separately within a capture while
-      // eliminating repeated occurrences in overlapping rolling saves.
+      // Only legacy captures need occurrence counts. Ordinals distinguish
+      // equal events across linked parts even when scopes were clipped.
       let mut occurrences = std::collections::BTreeMap::new();
       for event in trace["traceEvents"].as_array().into_iter().flatten() {
         if event["lambda"]["frame"] != frame.0 {
           continue;
         }
-        let key = event.to_string();
+        let key = event["lambda"]["ordinal"].as_u64().map_or_else(
+          || event.to_string(),
+          |ordinal| format!("record/{ordinal}"),
+        );
         let count = occurrences.entry(key.clone()).or_insert(0_usize);
         *count += 1;
         if seen.insert((key, *count)) {

@@ -103,18 +103,36 @@ pub(super) fn finalize(
   return Ok(());
 }
 
+/// A manual trace owns each record once. Rolling history assigns a
+/// session-wide ordinal before an observation can appear in multiple saves.
+pub(super) trait HostRecord {
+  fn parts(&self) -> (ThreadId, Event, Option<u64>);
+}
+
+impl HostRecord for (ThreadId, Event) {
+  fn parts(&self) -> (ThreadId, Event, Option<u64>) {
+    return (self.0, self.1, None);
+  }
+}
+
+impl HostRecord for (ThreadId, Event, u64) {
+  fn parts(&self) -> (ThreadId, Event, Option<u64>) {
+    return (self.0, self.1, Some(self.2));
+  }
+}
+
 /// Include device-only frames in the index even without host timings.
 pub(super) fn descriptor(
   path: String,
   start_ns: u64,
   end_ns: u64,
   gpu_pending: bool,
-  events: &[(ThreadId, Event)],
+  events: &[impl HostRecord],
   passes: &[GpuPass],
 ) -> crate::CaptureEntry {
   let frames = events
     .iter()
-    .filter_map(|(_, event)| event.frame)
+    .filter_map(|record| record.parts().1.frame)
     .chain(passes.iter().map(|pass| pass.frame));
   return crate::CaptureEntry {
     path,
@@ -194,7 +212,7 @@ pub(super) fn write_trace(
   directory: &Path,
   summary: &Summary,
   names: &BTreeMap<ThreadId, String>,
-  events: &mut [(ThreadId, Event)],
+  events: &mut [impl HostRecord],
   passes: &[GpuPass],
   window: Option<&super::rolling::Window>,
 ) -> Result<(), SessionError> {
@@ -205,7 +223,8 @@ pub(super) fn write_trace(
   }
   // Scope guards report at exit. Sort on entry, with longer parents first
   // on ties, so viewers see nesting even if all events share a thread.
-  events.sort_by_key(|(_, event)| {
+  events.sort_by_key(|record| {
+    let (_, event, _) = record.parts();
     let (time, depth_order) = match event.payload {
       Payload::Scope { start, id, .. } => (start, id.0),
       _ => (event.time, u64::MAX),
@@ -239,14 +258,19 @@ pub(super) fn write_trace(
         "args": { "name": name }
       }))?;
     }
-    for &(thread, event) in events.iter() {
+    for record in events.iter() {
+      let (thread, event, ordinal) = record.parts();
       let definition = metrics.get(&event.metric).ok_or_else(|| {
         io::Error::new(
           io::ErrorKind::InvalidData,
           "unregistered capture metric",
         )
       })?;
-      emit(trace_event(thread, event, definition.0))?;
+      let mut value = trace_event(thread, event, definition.0);
+      if let Some(identity) = ordinal {
+        value["lambda"]["ordinal"] = json!(identity);
+      }
+      emit(value)?;
     }
     writer.write_all(
       b"],\"lambda\":{\"version\":1,\"time_unit\":\"ns\",\"session\":",

@@ -248,6 +248,44 @@ fn bounded_parts(root: &Path) {
   );
 }
 
+/// Five identical observations split across three parts must retain their
+/// multiplicity in both readers. Repeat with counters on the same clock.
+fn same_tick_parts(root: &Path, payload: Payload) {
+  let (session, mut producer, directory) = start(root, 2);
+  let identity = session.id();
+  trigger(&mut producer, 1, 1);
+  NOW.store(2 * SECOND, Ordering::Release);
+  for _ in 0..5 {
+    assert!(producer.record_named(Event {
+      time: Timestamp(2 * SECOND),
+      metric: "game.same_tick",
+      frame: Some(FrameId(1)),
+      payload,
+      stream: Stream::Application,
+    }));
+  }
+  NOW.store(3 * SECOND, Ordering::Release);
+  drop(producer);
+  session.stop().wait().unwrap();
+  let reader = lambda_profiler::SessionReader::open(directory).unwrap();
+  assert_eq!(reader.index().captures.len(), 3);
+  assert!(reader.summary().gaps.is_empty());
+  let frame = reader.frame(identity, FrameId(1)).unwrap();
+  assert_eq!(frame.events.len(), 5);
+  for range in [0..3 * SECOND, 2 * SECOND..2 * SECOND + 1] {
+    let mut bytes = Vec::new();
+    reader.export_trace(range, &mut bytes).unwrap();
+    let trace: Value = serde_json::from_slice(&bytes).unwrap();
+    let events: Vec<_> = trace["traceEvents"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .filter(|event| event["name"] == "game.same_tick")
+      .collect();
+    assert_eq!(events.len(), 5);
+  }
+}
+
 /// An unwritable detail destination still permits summary publication.
 fn failed_part(root: &Path) {
   let (session, mut producer, directory) = start(root, 2);
@@ -267,6 +305,8 @@ fn automatic_history_preserves_reasons_and_session_summary() {
   merged_tail(&root);
   published_overlap(&root);
   bounded_parts(&root);
+  same_tick_parts(&root, Payload::Marker);
+  same_tick_parts(&root, Payload::Counter(42.0));
   failed_part(&root);
   fs::remove_dir_all(root).unwrap();
 }
