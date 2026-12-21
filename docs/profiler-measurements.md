@@ -3,13 +3,13 @@ title: "Lambda Profiler Performance Measurements"
 document_id: "profiler-measurements-2026-12-21"
 status: "living"
 created: "2026-12-21T17:59:19Z"
-last_updated: "2026-12-21T21:59:24Z"
-version: "0.1.2"
+last_updated: "2026-12-21T22:51:01Z"
+version: "0.1.3"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "9348aec76d9f38ad928229bd8b2b7e30e3db6cde"
+repo_commit: "d7eb3f99ea7cdbede954d33b608c40695a687854"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["report", "profiling", "performance"]
@@ -18,6 +18,11 @@ tags: ["report", "profiling", "performance"]
 # Lambda Profiler Performance Measurements
 
 ## Findings
+
+The [integrated profiler](#verification-after-integration) retained every
+expected GPU pass duration in the accepted windowed runs. Both active
+modes exceeded the advisory median target in both rendering workloads.
+The earlier results below refer to `bb7491b` unless otherwise specified.
 
 Rolling and automatic recordings on `bb7491b` preserved self time for all
 216 scope aggregates across 48 active sessions. The updated
@@ -44,6 +49,71 @@ controls. These measurements do not establish a general overhead guarantee.
   in acquisition. The two GPU passes measured 0.032 ms and 0.058 ms.
   The trace identifies the slow CPU call. It cannot establish why
   submission took that long.
+
+## Verification after integration
+
+Revision `d7eb3f9` integrates `main` at `2b2d985`. The rendering tests ran
+on an Apple M4 Max with macOS 27.0, Metal, Rust 1.100.1 and immediate
+presentation. The [renderer](../crates/lambda-rs/src/render/mod.rs) now
+uses the physical surface dimensions at startup. Both the viewport and
+surface measured 1,600 × 1,200 pixels. Compare modes within this revision.
+The earlier [standard workloads](#standard-workloads) used an 800 × 600
+viewport.
+
+### Windowed results
+
+Each scene completed five matched sets with rotating launch order. Each
+run included 256 warmup presentations, 10,000 measured intervals and one
+closing presentation. The 40 accepted runs totaled **410,280 presentations**.
+The 20 active sessions retained all **307,710 GPU pass durations** with
+zero unexpected loss. Instancing contributed 102,570 durations and the
+two-pass offscreen scene contributed 205,140.
+
+The time columns show the median of the five run medians and the median
+of the five p99 values, both in milliseconds.
+Each change (Δ) is the median of five paired percentage changes against
+the corresponding compiled-out run. Peak memory is the largest sampled
+process resident set in each group. Queue peak is the largest observed
+occupancy of any one producer queue, in entries out of 1,024.
+
+| Scene     | Mode      | Median ms | p99 ms | Δ median |  Δ p99 | Peak MiB | Queue peak |
+| --------- | --------- | --------: | -----: | -------: | -----: | -------: | ---------: |
+| Instanced | Off       |     2.737 | 16.996 |        — |      — |    96.05 |          — |
+| Instanced | Inactive  |     2.727 | 17.018 |   +0.86% | +1.16% |    96.36 |          — |
+| Instanced | Rolling   |     2.932 | 16.894 |  +10.64% | -1.24% |   107.36 |        138 |
+| Instanced | Automatic |     2.873 | 17.004 |   +5.60% | +0.95% |   106.17 |        118 |
+| Offscreen | Off       |     2.969 | 17.255 |        — |      — |    97.62 |          — |
+| Offscreen | Inactive  |     2.895 | 17.592 |   -5.43% | +0.19% |    97.23 |          — |
+| Offscreen | Rolling   |     3.661 | 17.676 |  +22.11% | +0.03% |   108.05 |         81 |
+| Offscreen | Automatic |     3.661 | 17.311 |  +23.33% | -0.44% |   107.62 |        138 |
+
+Active recording exceeded the advisory 1% median target in 16 of 20
+comparisons and the 3% p99 target in two. The offscreen medians rose in
+four of five sets for each active mode. The compiled-out medians ranged
+from 2.789 to 4.692 ms for offscreen rendering and from 2.650 to 5.457 ms
+for instancing. This variation limits how precisely the paired changes
+estimate recorder cost.
+
+The verifier discarded instanced sets 1, 2, 4 and 5 and offscreen set 2
+after a hidden surface prevented the first presentation of one run in
+each set. Each replacement repeated all four modes. The discarded
+attempts contributed no samples.
+
+### Hosted results
+
+The [profiler jobs](https://github.com/lambda-sh/lambda/actions/runs/50910770659)
+passed all 40 Cargo configurations and strict Clippy on Linux, macOS and
+Windows. The first [Windows release test process](https://github.com/lambda-sh/lambda/actions/runs/50910770659/job/157154589192)
+exited with access violation `0xc0000005`. The log did not identify the
+active test. The [Windows retry](https://github.com/lambda-sh/lambda/actions/runs/50910770659/job/157162226783)
+passed on the same commit. The cause remains unknown.
+
+The three passing jobs each verified ten active simulation recordings and
+ten active physics recordings without event loss. Linux and Windows
+verified individual draws on software adapters, including query exhaustion
+and recovery. The virtual Mac verified the fallback when individual draw
+timing is unavailable. Physical per-draw timing remains open in
+[step 18d](specs/runtime/profiler.md#cpu-runner-checks).
 
 ## Standard workloads
 
@@ -272,7 +342,7 @@ integration. Each mode presented 10,257 frames. Both active modes
 retained 10,257 GPU pass durations with zero gaps. The verifier discarded
 four attempts that lost visibility, including one with 748 lost runtime
 events. This limited check establishes presentation accounting only.
-Repeat the full windowed matrix on the integrated candidate.
+The [integrated matrix](#windowed-results) covers both rendering scenes.
 
 ### Storage and audio
 
@@ -329,10 +399,11 @@ done
 
 Use `--control-only` to compare identical binaries. Use
 `--occlusion-retries 2` on surface workloads to repeat a full matched set
-if a window becomes hidden. Instanced set four needed one full retry and
-set five needed two. All three rejected sets remain in local evidence.
-The offscreen runs and the longer repeats needed no retries. All other
-failures stop the driver. Keep raw sessions local.
+if a window becomes hidden. On `bb7491b`, instanced set four needed one
+full retry and set five needed two. Offscreen and longer repeats on that
+revision needed no retries. See the [integrated results](#windowed-results)
+for retries on `d7eb3f9`. All other failures stop the driver. Keep raw
+sessions local.
 
 For isolated tests, run one release test process per mode in a separate
 working directory. The [storage test](../crates/lambda-rs/tests/profiling/launch.rs)
@@ -352,6 +423,9 @@ LAMBDA_AUDIO_BENCH=detail cargo test --release -p lambda-rs --lib \
 ```
 
 ## Changelog
+
+- 2026-12-21 (v0.1.3) — Record the integrated rendering matrix, hosted
+  verification and the Windows retry.
 
 - 2026-12-21 (v0.1.2) — Report recorder buffer occupancy, reservation sizes,
   repeat measurements and the limited pre-integration presentation check.
