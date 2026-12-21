@@ -54,6 +54,8 @@ impl GpuSource for Device {
           submission: 4,
           pass: 1,
           label: "world".into(),
+          draw: None,
+          exhausted_draws: 0,
           draw_support: None,
           result: PassResult::Measured { duration_ns: 77 },
           thread: ThreadId(1),

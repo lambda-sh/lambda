@@ -168,10 +168,71 @@ fn headless_draw_clock() {
     encoder.resolve_query_set(set, 0..6, &resolve, 0);
     encoder.copy_buffer_to_buffer(&resolve, 0, &staging, 0, 48);
   }
+  queue.submit([encoder.finish()]);
+  verify_pixels(device, queue, &texture, &staging);
+  let data = staging.get_mapped_range(..);
+  let mut pairs = Vec::new();
+  if capable {
+    for pair in data[..48].as_chunks::<16>().0 {
+      let start = u64::from_ne_bytes(pair[..8].try_into().unwrap());
+      let end = u64::from_ne_bytes(pair[8..].try_into().unwrap());
+      assert!(end > start, "invalid draw pair {start}..{end}");
+      pairs.push(end - start);
+    }
+  }
+  drop(data);
+  staging.unmap();
+
+  // Repeat the same workload through the instrumented pass. Clear first
+  // so an omitted draw cannot accidentally reuse the reference pixel.
+  let mut commands = crate::wgpu::command::CommandEncoder::new(&graphics, None);
+  commands.enable_pass_timestamps(&graphics);
+  commands.enable_draw_timestamps();
+  {
+    let mut pass = commands.begin_render_pass_raw(wgpu::RenderPassDescriptor {
+      color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+        view: &view,
+        resolve_target: None,
+        depth_slice: None,
+        ops: wgpu::Operations {
+          load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+          store: wgpu::StoreOp::Store,
+        },
+      })],
+      ..Default::default()
+    });
+    pass.raw.set_pipeline(&pipeline);
+    for draw in 0..3 {
+      pass.draw(0..3, draw..draw + 1);
+    }
+  }
+  let readback = commands.resolve_pass_timestamps();
+  graphics.submit([commands.finish()]);
+  if let Some(mut batch) = readback {
+    let _passes = super::timestamp_tests::completed(&mut batch);
+    assert_eq!(batch.draw_count(0), if capable { 3 } else { 0 });
+    let mut results = [None; crate::wgpu::timestamps::DRAWS];
+    batch.read_draws(&mut results);
+    assert_eq!(results.iter().flatten().count(), pairs.len());
+  } else {
+    assert!(!capable);
+  }
+  verify_pixels(device, queue, &texture, &staging);
+  eprintln!("headless pixels=white ticks={pairs:?}");
+}
+
+/// Read a fresh aligned row after the instrumented submission.
+fn verify_pixels(
+  device: &wgpu::Device,
+  queue: &wgpu::Queue,
+  texture: &wgpu::Texture,
+  staging: &wgpu::Buffer,
+) {
+  let mut encoder = device.create_command_encoder(&Default::default());
   encoder.copy_texture_to_buffer(
     texture.as_image_copy(),
     wgpu::TexelCopyBufferInfo {
-      buffer: &staging,
+      buffer: staging,
       layout: wgpu::TexelCopyBufferLayout {
         offset: 256,
         bytes_per_row: Some(256),
@@ -201,14 +262,4 @@ fn headless_draw_clock() {
     .unwrap();
   let data = staging.get_mapped_range(..);
   assert_eq!(&data[256..], &[255; 256]);
-  let mut pairs = Vec::new();
-  if capable {
-    for pair in data[..48].as_chunks::<16>().0 {
-      let start = u64::from_ne_bytes(pair[..8].try_into().unwrap());
-      let end = u64::from_ne_bytes(pair[8..].try_into().unwrap());
-      assert!(end > start, "invalid draw pair {start}..{end}");
-      pairs.push(end - start);
-    }
-  }
-  eprintln!("headless pixels=white ticks={pairs:?}");
 }

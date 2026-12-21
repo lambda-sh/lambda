@@ -109,6 +109,8 @@ pub enum GpuDrawSupport {
 /// Device results for one named pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PassStatistics {
+  /// Number of eligible draws beyond the per-submission budget.
+  pub exhausted_draws: u64,
   /// Draw timing capability, or `None` without a detail request.
   pub draw_support: Option<GpuDrawSupport>,
   /// Number of valid durations.
@@ -116,6 +118,17 @@ pub struct PassStatistics {
   /// Sum of valid durations. Missing durations contribute no samples.
   pub total_ns: u64,
   /// Number of unavailable, invalid, dropped or expired results.
+  pub missing: u64,
+}
+
+/// Device timing totals for a single one-based position in a named pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrawStatistics {
+  /// Count of valid durations.
+  pub measured: u64,
+  /// Accumulated nanoseconds across valid pairs.
+  pub total_ns: u64,
+  /// Number of invalid, lost or timed-out results at this position.
   pub missing: u64,
 }
 
@@ -650,6 +663,7 @@ impl ProfileSnapshot {
     let value = values.get(name)?;
     use lambda_profiler::DrawSupport;
     return Some(PassStatistics {
+      exhausted_draws: value.exhausted_draws,
       draw_support: value.draw_support.map(|support| match support {
         DrawSupport::Disabled => GpuDrawSupport::Disabled,
         DrawSupport::Unsupported => GpuDrawSupport::Unsupported,
@@ -665,6 +679,33 @@ impl ProfileSnapshot {
         + value.invalid
         + value.lost
         + value.timed_out,
+    });
+  }
+
+  /// Inspect one draw position across passes with the same label.
+  ///
+  /// # Arguments
+  /// - `name` - Original pass label.
+  /// - `draw` - One-based index among nonempty draws after validation.
+  /// - `window` - Current publication or cumulative measurement interval.
+  ///
+  /// # Returns
+  /// Recorded totals or `None` if this position has no results.
+  pub fn gpu_draw(
+    &self,
+    name: &str,
+    draw: u32,
+    window: SnapshotWindow,
+  ) -> Option<DrawStatistics> {
+    let values = match window {
+      SnapshotWindow::Recent => &self.0.recent.gpu,
+      SnapshotWindow::Cumulative => &self.0.summary.gpu,
+    };
+    let sample = values.get(name)?.draws.get(&draw)?;
+    return Some(DrawStatistics {
+      measured: sample.measured,
+      total_ns: sample.total_ns,
+      missing: sample.missing,
     });
   }
 }

@@ -150,6 +150,8 @@ pub struct FrameEvent {
 /// Device work linked to the inspected update without inventing CPU times.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FramePass {
+  /// Number of eligible draws beyond query capacity.
+  pub exhausted_draws: u64,
   /// Pass label.
   pub label: String,
   /// Originating queue submission.
@@ -159,6 +161,23 @@ pub struct FramePass {
   /// Device measurement status.
   pub status: String,
   /// Device duration when available.
+  pub duration_ns: Option<u64>,
+}
+
+/// One device result in the frame, linked to its submitted parent pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameDraw {
+  /// Original pass label.
+  pub label: String,
+  /// Queue submission within this session.
+  pub submission: u64,
+  /// One-based pass ordinal within the submission.
+  pub pass: u64,
+  /// One-based draw ordinal within this pass.
+  pub draw: u64,
+  /// Terminal result, including invalid or timed-out pairs.
+  pub status: String,
+  /// Device duration only when measured.
   pub duration_ns: Option<u64>,
 }
 
@@ -177,6 +196,8 @@ pub struct FrameInspection {
   pub events: Vec<FrameEvent>,
   /// Device results, including late pass timings.
   pub passes: Vec<FramePass>,
+  /// Retained per-draw details. Older recordings have no draw entries.
+  pub draws: Vec<FrameDraw>,
 }
 
 /// Offline reader for a finalized local recording.
@@ -373,6 +394,7 @@ fn inspection(detail: lambda_profiler::FrameDetail) -> FrameInspection {
     .passes
     .iter()
     .map(|entry| FramePass {
+      exhausted_draws: entry["exhausted_draws"].as_u64().unwrap_or_default(),
       label: entry["label"].as_str().unwrap_or_default().into(),
       submission: entry["submission"].as_u64().unwrap_or_default(),
       pass: entry["pass"].as_u64().unwrap_or_default(),
@@ -380,7 +402,20 @@ fn inspection(detail: lambda_profiler::FrameDetail) -> FrameInspection {
       duration_ns: entry["duration_ns"].as_u64(),
     })
     .collect();
+  let draws = detail
+    .draws
+    .iter()
+    .map(|entry| FrameDraw {
+      label: entry["label"].as_str().unwrap_or_default().into(),
+      submission: entry["submission"].as_u64().unwrap_or_default(),
+      pass: entry["pass"].as_u64().unwrap_or_default(),
+      draw: entry["draw"].as_u64().unwrap_or_default(),
+      status: entry["status"].as_str().unwrap_or_default().into(),
+      duration_ns: entry["duration_ns"].as_u64(),
+    })
+    .collect();
   return FrameInspection {
+    draws,
     session,
     frame,
     peak: detail.peak.map(peak),

@@ -113,6 +113,8 @@ pub struct RenderPassConfig {
 #[derive(Debug)]
 pub struct RenderPass<'a> {
   pub(super) raw: wgpu::RenderPass<'a>,
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
+  pub(super) timestamps: Option<&'a mut super::timestamps::Readback>,
 }
 
 impl<'a> RenderPass<'a> {
@@ -173,6 +175,19 @@ impl<'a> RenderPass<'a> {
     vertices: std::ops::Range<u32>,
     instances: std::ops::Range<u32>,
   ) {
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    if !vertices.is_empty() && !instances.is_empty() {
+      if let Some((queries, first)) = self
+        .timestamps
+        .as_deref_mut()
+        .and_then(|batch| batch.draw_pair())
+      {
+        self.raw.write_timestamp(queries, first);
+        self.raw.draw(vertices, instances);
+        self.raw.write_timestamp(queries, first + 1);
+        return;
+      }
+    }
     self.raw.draw(vertices, instances);
   }
 
@@ -183,6 +198,19 @@ impl<'a> RenderPass<'a> {
     base_vertex: i32,
     instances: std::ops::Range<u32>,
   ) {
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    if !indices.is_empty() && !instances.is_empty() {
+      if let Some((queries, first)) = self
+        .timestamps
+        .as_deref_mut()
+        .and_then(|batch| batch.draw_pair())
+      {
+        self.raw.write_timestamp(queries, first);
+        self.raw.draw_indexed(indices, base_vertex, instances);
+        self.raw.write_timestamp(queries, first + 1);
+        return;
+      }
+    }
     self.raw.draw_indexed(indices, base_vertex, instances);
   }
 }
@@ -418,8 +446,7 @@ impl RenderPassBuilder {
       multiview_mask: None,
     };
 
-    let pass = encoder.begin_render_pass_raw(desc);
-    return RenderPass { raw: pass };
+    return encoder.begin_render_pass_raw(desc);
   }
 }
 

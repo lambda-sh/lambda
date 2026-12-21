@@ -13,6 +13,8 @@ use std::sync::{
   Arc,
 };
 
+#[cfg(feature = "profiling-gpu-detail")]
+use lambda_platform::wgpu::timestamps::DRAWS;
 use lambda_platform::wgpu::{
   command::CommandEncoder,
   gpu::{
@@ -41,6 +43,37 @@ use lambda_profiler::{
 };
 
 use super::with_state;
+#[cfg(feature = "profiling-gpu-detail")]
+const _: () = assert!(DRAWS == lambda_profiler::DRAW_LIMIT as usize);
+
+/// Keep invalid and unavailable pairs in position. Never shift later draws
+/// into a missing slot or change the enclosing pass's result.
+#[cfg(feature = "profiling-gpu-detail")]
+fn publish_draws(
+  pass: &mut GpuPass,
+  count: u32,
+  remaining: &mut &[Option<u64>],
+  unavailable: Option<PassResult>,
+  receive: &mut dyn FnMut(GpuPass),
+) {
+  let length = remaining.len().min(count as usize);
+  let (current, rest) = remaining.split_at(length);
+  *remaining = rest;
+  for (index, duration) in current.iter().enumerate() {
+    let result = unavailable.unwrap_or(match duration {
+      Some(duration_ns) => PassResult::Measured {
+        duration_ns: *duration_ns,
+      },
+      None => PassResult::Invalid,
+    });
+    receive(GpuPass {
+      draw: Some(index as u32 + 1),
+      result,
+      ..pass.clone()
+    });
+  }
+  pass.exhausted_draws = count - length as u32;
+}
 
 /// The render thread never waits for readback or channel space.
 pub(crate) struct Sender {
@@ -87,7 +120,7 @@ pub(crate) fn pending() -> usize {
 }
 
 /// Translate the negotiated capability before handing the submission to
-/// the worker. Pool exhaustion and delayed maps affect only pass results.
+/// the worker. Pool exhaustion and delayed maps do not change support.
 #[cfg(feature = "profiling-gpu-detail")]
 fn draw_support(graphics: &Gpu) -> lambda_profiler::DrawSupport {
   use lambda_platform::wgpu::gpu::DrawTimestampSupport;
@@ -140,6 +173,10 @@ impl Submission {
           }
         }
       };
+      #[cfg(feature = "profiling-gpu-detail")]
+      if state.owner.gpu_detail {
+        encoder.enable_draw_timestamps();
+      }
       return Some(Self {
         session: state.session,
         frame,
@@ -221,6 +258,16 @@ impl Submission {
         Some(Progress::Lost) | None => Some(PassResult::Lost),
       }
     };
+    #[cfg(feature = "profiling-gpu-detail")]
+    let mut draw_times = [None; DRAWS];
+    #[cfg(feature = "profiling-gpu-detail")]
+    if unavailable.is_none() {
+      if let Some(batch) = &self.readback {
+        batch.read_draws(&mut draw_times);
+      }
+    }
+    #[cfg(feature = "profiling-gpu-detail")]
+    let mut remaining = draw_times.as_slice();
     for (index, duration) in durations.into_iter().take(self.count).enumerate()
     {
       let label = self.labels[index]
@@ -231,7 +278,9 @@ impl Submission {
         Some(duration_ns) => PassResult::Measured { duration_ns },
         None => PassResult::Invalid,
       });
-      receive(GpuPass {
+      let pass = GpuPass {
+        draw: None,
+        exhausted_draws: 0,
         session: self.session,
         frame: self.frame,
         submission: self.number,
@@ -244,7 +293,20 @@ impl Submission {
         result,
         thread: self.thread,
         submitted: self.submitted,
-      });
+      };
+      #[cfg(feature = "profiling-gpu-detail")]
+      let mut pass = pass;
+      #[cfg(feature = "profiling-gpu-detail")]
+      if let Some(batch) = &self.readback {
+        publish_draws(
+          &mut pass,
+          batch.draw_count(index),
+          &mut remaining,
+          unavailable,
+          receive,
+        );
+      }
+      receive(pass);
     }
     return true;
   }
@@ -315,6 +377,42 @@ mod tests {
     };
     batch.pass(Some(Arc::from("offscreen-pass")));
     return batch;
+  }
+
+  /// One missing pair cannot affect its neighbors. The second pass
+  /// restarts numbering while consuming the same finite array.
+  #[cfg(feature = "profiling-gpu-detail")]
+  #[test]
+  fn draw_positions_survive_gaps_and_exhaustion() {
+    let mut batch = submission(4, None);
+    batch.draw_support = Some(lambda_profiler::DrawSupport::Available);
+    let mut parent = None;
+    batch.collect(true, &mut |pass| parent = Some(pass));
+    let mut parent = parent.unwrap();
+    parent.result = PassResult::Measured { duration_ns: 70 };
+    let mut remaining = [Some(2), None, Some(4), Some(5)].as_slice();
+    let mut records = Vec::new();
+    publish_draws(&mut parent, 3, &mut remaining, None, &mut |draw| {
+      records.push(draw)
+    });
+    assert_eq!(parent.exhausted_draws, 0);
+    assert_eq!(records[1].result, PassResult::Invalid);
+    assert_eq!(records[2].draw, Some(3));
+    assert_eq!(records[2].result, PassResult::Measured { duration_ns: 4 });
+    parent.pass = 2;
+    publish_draws(
+      &mut parent,
+      3,
+      &mut remaining,
+      Some(PassResult::TimedOut),
+      &mut |draw| records.push(draw),
+    );
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[3].draw, Some(1));
+    assert_eq!(records[3].pass, 2);
+    assert_eq!(records[3].result, PassResult::TimedOut);
+    assert_eq!(parent.exhausted_draws, 2);
+    assert_eq!(parent.result, PassResult::Measured { duration_ns: 70 });
   }
 
   /// A paused worker cannot block rendering or leave a phantom pending count.

@@ -79,6 +79,11 @@ impl Project {
       "process_memory": {"measure": "resident", "interval_ns": 100,
         "reading": {"status": "sampled", "at_ns": 100, "bytes": 8192}},
       "gpu": {"world": {
+        "draw_support": "available", "exhausted_draws": 3,
+        "draws": {
+          "1": {"measured": 2, "total_ns": 22, "missing": 0},
+          "2": {"measured": 0, "total_ns": 0, "missing": 1}
+        },
         "measured": 1, "total_ns": 77, "disabled": 0, "unsupported": 0,
         "invalid": 0, "exhausted": 0, "lost": 0, "timed_out": 0
       }}
@@ -137,7 +142,16 @@ fn latest_matches_reader_without_loading_detail() {
   assert_eq!(result.stdout, explicit.stdout);
   let text = project.run(&["summary", "82"], 0);
   let message = String::from_utf8(text.stdout).unwrap();
-  for field in ["frame 41", "step", "world", "8192", "lost 3"] {
+  for field in [
+    "frame 41",
+    "step",
+    "world",
+    "8192",
+    "lost 3",
+    "draw 1  22 ns across 2 measurements (0 missing)",
+    "draw 2  unavailable (1 missing)",
+    "draws beyond query capacity 3",
+  ] {
     assert!(message.contains(field), "{message}");
   }
   assert!(String::from_utf8(text.stderr)

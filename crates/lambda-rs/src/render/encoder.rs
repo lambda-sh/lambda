@@ -911,6 +911,9 @@ pub(crate) fn new_render_pass_encoder_for_tests<'pass>(
   );
 }
 
+#[cfg(all(test, feature = "profiling-gpu-detail"))]
+mod draw_tests;
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -947,7 +950,7 @@ mod tests {
     viewport::Viewport,
   };
 
-  fn compile_triangle_shaders(
+  pub(super) fn compile_triangle_shaders(
   ) -> (crate::render::shader::Shader, crate::render::shader::Shader) {
     let vert_path = format!(
       "{}/assets/shaders/triangle.vert",

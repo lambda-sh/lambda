@@ -789,6 +789,15 @@ impl Capture {
       last: pass.submitted,
       count: 1,
     };
+    if !pass.valid_identity() {
+      return self.loss(gap);
+    }
+    if pass.exhausted_draws != 0 {
+      self.loss(Gap {
+        count: u64::from(pass.exhausted_draws),
+        ..gap
+      });
+    }
     if self.summary.gpu.len() == 1024
       && !self.summary.gpu.contains_key(&pass.label)
     {
@@ -1153,7 +1162,7 @@ impl Sink for Capture {
     }
     self
       .passes
-      .sort_unstable_by_key(|pass| (pass.submission, pass.pass));
+      .sort_unstable_by_key(|pass| (pass.submission, pass.pass, pass.draw));
     self.summary.counters = self.dictionary.counters();
     self.summary.elapsed_ns = self
       .stopped

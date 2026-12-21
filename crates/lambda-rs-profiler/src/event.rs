@@ -80,7 +80,10 @@ pub enum PassResult {
   TimedOut,
 }
 
-/// Original work identity and its terminal measurement.
+/// Original pass or draw identity and its terminal measurement.
+///
+/// Each draw occupies a separate bounded record. Keeping its own identity
+/// lets partial captures retain a draw even after the parent expires.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GpuPass {
   /// Recording that submitted the work.
@@ -91,6 +94,12 @@ pub struct GpuPass {
   pub submission: u64,
   /// One-based pass index within the submission.
   pub pass: usize,
+  /// One-based nonempty draw within this pass. Absent for the pass itself.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub draw: Option<u32>,
+  /// Draws beyond the submission budget, counted on the parent pass only.
+  #[serde(default, skip_serializing_if = "is_zero")]
+  pub exhausted_draws: u32,
   /// Owned display name resolved on the worker.
   pub label: String,
   /// Original device capability when the session requested GPU detail.
@@ -107,7 +116,34 @@ pub struct GpuPass {
   pub submitted: Timestamp,
 }
 
+fn is_zero(count: &u32) -> bool {
+  return *count == 0;
+}
+
 impl GpuPass {
+  /// Validate the bounded draw identity before indexing aggregates.
+  pub(crate) fn valid_identity(&self) -> bool {
+    return self.pass != 0
+      && self.submission != 0
+      && match self.draw {
+        None => {
+          self.exhausted_draws == 0
+            || self.draw_support == Some(DrawSupport::Available)
+        }
+        Some(draw) => {
+          (1..=crate::DRAW_LIMIT).contains(&draw)
+            && self.draw_support == Some(DrawSupport::Available)
+            && self.exhausted_draws == 0
+            && !matches!(
+              self.result,
+              PassResult::Measured { duration_ns: 0 }
+                | PassResult::Disabled
+                | PassResult::Unsupported
+            )
+        }
+      };
+  }
+
   /// Keep host submission time distinct from the device measurement.
   pub(crate) fn trace_value(&self) -> Value {
     let mut pass = json!(self);

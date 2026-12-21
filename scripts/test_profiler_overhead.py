@@ -287,6 +287,17 @@ class OverheadTests(unittest.TestCase):
 class RunnerProbeTests(unittest.TestCase):
     """A feature report alone cannot verify a timestamp pair."""
 
+    def test_draw_check_requires_restored_budget_after_restart(self):
+        """A successful raw timestamp test cannot substitute for the recorder."""
+        log = """profiled detail=false overflow=false passes=2 draws=0 exhausted=0
+profiled detail=true overflow=false passes=2 draws=6 exhausted=0
+profiled detail=true overflow=true passes=2 draws=64 exhausted=4
+profiled detail=true overflow=false passes=2 draws=6 exhausted=0
+test result: ok. 1 passed; 0 failed"""
+        self.assertEqual(len(profiler_cpu.check_recording(log, True)), 4)
+        with self.assertRaises(ValueError):
+            profiler_cpu.check_recording(log.replace("draws=6", "draws=0"), True)
+
     def test_software_requires_three_positive_ticks(self):
         log = ("adapter=Vulkan name=llvmpipe draw=Available\n"
                "headless pixels=white ticks=[2, 3, 4]\n"

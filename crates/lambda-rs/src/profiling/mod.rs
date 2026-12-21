@@ -77,6 +77,7 @@ pub use allocator::StartupHeap;
 mod history;
 #[cfg(feature = "profiling-core")]
 pub use history::{
+  FrameDraw,
   FrameEvent,
   FrameInspection,
   FramePass,
@@ -132,6 +133,7 @@ pub use snapshot::{
   AllocationVolume,
   ContinuousOutput,
   CounterStatistics,
+  DrawStatistics,
   GpuDrawSupport,
   PassStatistics,
   ProcessMemory,

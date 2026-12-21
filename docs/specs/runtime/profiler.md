@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-21T20:14:43Z"
-version: "0.1.16"
+last_updated: "2026-12-21T20:46:49Z"
+version: "0.1.17"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2a6edd655788a2923fb93f32541b74ea0a46592b"
+repo_commit: "c5c4ed88c629114f7319f0fab5ab071b5bf99b55"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -531,6 +531,36 @@ alongside the session, frame, submission, and pass identifiers. A missing
 pair MUST leave the other draw identifiers and the pass measurement intact.
 Keep CPU command timings separate. Never divide a pass duration among
 draws or report a missing duration as zero.
+
+Each submission can time 32 passes and up to 64 draws across those passes.
+The [draw query pool](../../../crates/lambda-rs-platform/src/wgpu/timestamps/draw.rs)
+uses separate query pairs so a busy pass cannot exhaust the pass budget.
+A skipped or empty draw consumes no pair or position. If the first pass
+encodes 65 eligible draws and the next encodes three, time the first 64.
+Render all 68. Report one exhausted draw on the first pass and three on
+the second. Count all four as gaps in GPU coverage. Both pass durations
+remain eligible for measurement.
+
+Resolve the used pairs into the same asynchronous readback as the passes.
+The 64 submission slots require 128 KiB of additional resolve and readback
+buffers on a device prepared for draw timing, plus device query storage.
+Each retained draw consumes one record under the session's storage limits.
+Invalid, lost and timed-out pairs MUST retain their positions. Exclude
+them from measured counts and durations and report them as missing.
+
+Use `ProfileSnapshot::gpu_draw` to look up a pass label and draw position
+in a recent or cumulative window. Positions identify command order. A
+different scene may submit a different object at the same position.
+Inspect `FrameInspection::draws` for individual results. The offline
+summary groups timings by label and position and reports
+`exhausted_draws` separately on the pass. Older pass-only sessions
+remain readable.
+
+In trace metadata, `lambda.gpu_draws` accompanies `lambda.gpu_passes`
+when draw records exist. A range export MUST select late results by the
+original submission time and deduplicate overlapping windows by submission,
+pass and draw within the session. Keep the device duration separate from
+the host timestamp.
 
 ##### Diagnostic Replay on Apple Silicon
 
@@ -1218,8 +1248,11 @@ remain deferred.
     session and frame. Preserve [physics event delivery](../../../crates/lambda-rs/tests/profiling/physics.rs)
     and [decoded audio](../../../crates/lambda-rs/tests/profiling/audio.rs)
     during standard and detailed measurement.
-  - [ ] Verify in-pass queries on the Linux and Windows software renderers.
-  - [ ] Match each encoded draw to its duration in live and saved data.
+  - [x] Verify [in-pass queries and pixels](../../../crates/lambda-rs-platform/src/wgpu/gpu/headless.rs)
+    on the Linux and Windows software renderers.
+  - [x] Match [encoded draws](../../../crates/lambda-rs/src/render/encoder/draw_tests.rs)
+    to their durations in live and saved data. Keep the same draw order in
+    [overlapping captures and range exports](../../../crates/lambda-rs-profiler/tests/export.rs).
   - [ ] Measure native per-draw durations on compatible physical hardware.
     The [negotiation tests](../../../crates/lambda-rs-platform/src/wgpu/gpu/timestamp_tests.rs)
     cover the capability report. Step 18d requires physical hardware.
@@ -1380,6 +1413,30 @@ are unavailable. Missing devices and empty test selections MUST fail the
 job. A successful software run verifies recording behavior. It provides
 no evidence about physical GPU accuracy, display pacing or driver costs.
 
+Run the same [headless checks](../../../scripts/profiler_cpu.py) locally
+with the following command.
+
+```sh
+python3 -B scripts/profiler_cpu.py --output .cache/lambda/runner-check
+```
+
+Compare the rendered pixels with and without the profiler. Then record
+two named passes with direct, indexed, skipped and empty draws. A capable
+device MUST produce six positive durations, agree across live snapshots
+and reopened frames, report exactly four gaps in the 68-draw case, and
+return to six durations without gaps in a fresh session. With detail
+off or unsupported, preserve available pass measurements and emit no
+draw records. Inspect `device.json` and each workload's `report.json`
+alongside the tested revision.
+
+The [step 18b run](https://github.com/lambda-sh/lambda/actions/runs/50891252570)
+verified the adapters and pixel readback. The
+[step 18c checks](https://github.com/lambda-sh/lambda/actions/runs/50895823702)
+exercise the Lambda encoder and session reader on the same three platforms.
+Linux uses llvmpipe with Vulkan and Windows uses the Microsoft Basic Render
+Driver with DirectX 12. The hosted Mac uses a virtual Metal adapter.
+Physical verification remains open in step 18d.
+
 ### Unit and Integration Tests
 
 Place unit tests beside their modules and add feature-specific scenarios
@@ -1510,6 +1567,9 @@ unit MUST prevent a silent comparison with an older baseline. Document any
 required migration before changing a persisted format.
 
 ## Changelog
+
+- 2026-12-21 (v0.1.17) — Specify draw numbering, the per-submission query
+  budget, coverage gaps and the live and saved results for each draw.
 
 - 2026-12-21 (v0.1.16) — Define headless runner checks and separate
   software draw verification from physical GPU measurements.

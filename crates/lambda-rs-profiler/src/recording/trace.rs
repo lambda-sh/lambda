@@ -290,18 +290,20 @@ pub(super) fn write_trace(
       writer.write_all(b",\"window\":")?;
       serde_json::to_writer(&mut *writer, bounds)?;
     }
-    if !passes.is_empty() {
-      // The clocks have no shared origin. These are linked durations,
-      // never synthetic trace spans placed on the host clock.
-      writer.write_all(b",\"gpu_passes\":")?;
-      writer.write_all(b"[")?;
-      for (position, pass) in passes.iter().enumerate() {
-        if position > 0 {
+    // Keep pass and draw results separate so older viewers cannot add
+    // draw times to the enclosing pass. Neither clock implies a CPU span.
+    for (draw, key) in [(false, "gpu_passes"), (true, "gpu_draws")] {
+      let mut selected =
+        passes.iter().filter(|pass| pass.draw.is_some() == draw);
+      if let Some(first) = selected.next() {
+        write!(writer, r#","{key}":["#)?;
+        serde_json::to_writer(&mut *writer, &first.trace_value())?;
+        for pass in selected {
           writer.write_all(b",")?;
+          serde_json::to_writer(&mut *writer, &pass.trace_value())?;
         }
-        serde_json::to_writer(&mut *writer, &pass.trace_value())?;
+        writer.write_all(b"]")?;
       }
-      writer.write_all(b"]")?;
     }
     return writer.write_all(b"}}\n");
   })?;
