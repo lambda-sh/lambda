@@ -570,6 +570,7 @@ mod tests {
     let reopened = Baseline::read(data.as_slice()).unwrap();
     assert!(reopened.compare(&summary).unwrap().errors.is_empty());
     summary.gaps.push(Gap {
+      reason: None,
       stream: Stream::Physics,
       thread: ThreadId(1),
       first: Timestamp(10),

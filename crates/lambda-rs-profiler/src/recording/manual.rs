@@ -60,6 +60,12 @@ use crate::{
   SUMMARY_VERSION,
 };
 
+// The upper word identifies the accepting session. A delayed compare and
+// exchange must never attribute a rejection to a subsequent recording.
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+static REJECTED: AtomicU64 = AtomicU64::new(0);
+const COUNT_MASK: u64 = u32::MAX as u64;
+
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static LAST_SESSION: AtomicU64 = AtomicU64::new(0);
 
@@ -211,6 +217,7 @@ struct Reservation;
 
 impl Drop for Reservation {
   fn drop(&mut self) {
+    REJECTED.store(0, Ordering::Release);
     ACTIVE.store(false, Ordering::Release);
   }
 }
@@ -282,6 +289,27 @@ pub struct ManualSession {
 }
 
 impl ManualSession {
+  /// Count an unregistered probe without touching its arguments or a queue.
+  ///
+  /// # Returns
+  /// No value. Disabled application streams ignore rejections.
+  pub fn reject_unregistered() {
+    let mut current = REJECTED.load(Ordering::Relaxed);
+    let generation = current & !COUNT_MASK;
+    while generation != 0 && current & COUNT_MASK != COUNT_MASK {
+      match REJECTED.compare_exchange_weak(
+        current,
+        current + 1,
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+      ) {
+        Ok(_) => return,
+        Err(next) if next & !COUNT_MASK == generation => current = next,
+        Err(_) => return,
+      }
+    }
+  }
+
   /// Check whether a session holds the process-wide recording reservation.
   ///
   /// This check only lets idle probes skip thread-local access. A reservation
@@ -554,7 +582,18 @@ impl ManualSession {
     } else {
       None
     };
+    let generation = if summary
+      .metadata
+      .as_ref()
+      .is_some_and(|settings| settings.streams.contains(&Stream::Application))
+    {
+      NEXT_GENERATION.fetch_add(1, Ordering::Relaxed) << 32
+    } else {
+      0
+    };
     let sink = Capture {
+      generation,
+      checked_at: 0,
       #[cfg(feature = "segments")]
       continuous,
       interval_metric,
@@ -583,6 +622,7 @@ impl ManualSession {
     let recorder =
       Recorder::with_sink(config.threads, config.capacity, sink, prepare_heap)
         .map_err(SessionError::Recorder)?;
+    REJECTED.store(generation, Ordering::Release);
     return Ok(Self {
       saver,
       recorder,
@@ -628,6 +668,19 @@ impl ManualSession {
     return self.clock;
   }
 
+  /// Obtain the registration endpoint for application workers.
+  ///
+  /// # Returns
+  /// A weak handle that cannot retain a stopped session's queues.
+  pub fn registrar(&self) -> ThreadRegistrar {
+    return ThreadRegistrar {
+      shared: Arc::downgrade(&self.recorder.shared),
+      names: Arc::downgrade(&self.names),
+      session: self.session,
+      clock: self.clock,
+    };
+  }
+
   /// Register the current thread before it enters measured work.
   ///
   /// # Arguments
@@ -639,22 +692,7 @@ impl ManualSession {
   /// # Errors
   /// Reports exhausted registration, invalid names and consumer failures.
   pub fn register(&self, name: &str) -> Result<Producer, SessionError> {
-    if name.trim().is_empty() || name.len() > 256 {
-      return Err(SessionError::Invalid(
-        "supply a nonempty thread name of at most 256 bytes",
-      ));
-    }
-    let mut names = self.names.lock().map_err(|_| {
-      return SessionError::Invalid("thread registry unavailable");
-    })?;
-    if names.len() >= 4096 {
-      return Err(SessionError::Invalid(
-        "session has reached its limit of 4096 thread names",
-      ));
-    }
-    let producer = self.recorder.register().map_err(SessionError::Recorder)?;
-    names.insert(producer.thread(), name.to_owned());
-    return Ok(producer);
+    return self.registrar().register(name);
   }
 
   /// Close admission immediately and request background finalization.
@@ -662,12 +700,63 @@ impl ManualSession {
   /// # Returns
   /// A completion handle. The next recording may start before it finishes.
   pub fn stop(self) -> Completion {
-    let _ = self.stopped.set(Stop::new(self.clock.elapsed_ns()));
+    let rejected = REJECTED.swap(0, Ordering::AcqRel) & COUNT_MASK;
+    let _ = self
+      .stopped
+      .set(Stop::new(self.clock.elapsed_ns(), rejected));
     self.recorder.shared.stopping.store(true, Ordering::SeqCst);
     return Completion {
       recorder: self.recorder,
       result: self.result,
     };
+  }
+}
+
+/// Thread registration tied to one session, independent of its owner.
+#[derive(Clone)]
+pub struct ThreadRegistrar {
+  shared: std::sync::Weak<super::Shared>,
+  names: std::sync::Weak<Mutex<BTreeMap<ThreadId, String>>>,
+  /// Clock used by every thread in the session.
+  pub clock: SessionClock,
+  /// Identity used to reject stale guards.
+  pub session: SessionId,
+}
+
+impl ThreadRegistrar {
+  /// Claim an exclusive producer before starting measured work.
+  ///
+  /// # Arguments
+  /// - Name of the registering thread, at most 256 bytes.
+  ///
+  /// # Returns
+  /// The caller's thread-bound producer.
+  ///
+  /// # Errors
+  /// Reports expired sessions, invalid names or exhausted registration.
+  pub fn register(&self, name: &str) -> Result<Producer, SessionError> {
+    let (Some(shared), Some(names)) =
+      (self.shared.upgrade(), self.names.upgrade())
+    else {
+      return Err(SessionError::Invalid("recording has ended"));
+    };
+    if name.trim().is_empty() || name.len() > 256 {
+      return Err(SessionError::Invalid(
+        "supply a nonempty thread name of at most 256 bytes",
+      ));
+    }
+    let mut names = names.lock().map_err(|_| {
+      return SessionError::Invalid("thread registry unavailable");
+    })?;
+    if names.len() >= 4096 {
+      return Err(SessionError::Invalid(
+        "session has reached its limit of 4096 thread names",
+      ));
+    }
+    let producer =
+      Recorder::register_shared(&shared).map_err(SessionError::Recorder)?;
+    names.insert(producer.thread(), name.to_owned());
+    return Ok(producer);
   }
 }
 
@@ -723,6 +812,8 @@ fn next_session() -> Result<SessionId, SessionError> {
 /// The background thread owns all uncompressed event detail. After reaching
 /// the limit it records only loss information bounded by thread and stream.
 struct Capture {
+  generation: u64,
+  checked_at: u64,
   #[cfg(feature = "segments")]
   continuous: Option<super::continuous::Continuous>,
   interval_metric: Option<crate::MetricId>,
@@ -745,6 +836,22 @@ struct Capture {
 }
 
 impl Capture {
+  /// Bound unregistered losses by successive consumer polls. The owner
+  /// takes the final batch before releasing the process reservation.
+  fn rejections(&mut self, count: u64, now: u64) {
+    if count > 0 {
+      self.loss(Gap {
+        reason: Some(crate::GapReason::UnregisteredThread),
+        stream: Stream::Application,
+        thread: ThreadId(0),
+        first: crate::Timestamp(self.checked_at.min(now)),
+        last: crate::Timestamp(now),
+        count,
+      });
+    }
+    self.checked_at = now;
+  }
+
   /// Account for each rejected record, including its original stream
   /// and time, without delaying the next producer drain.
   #[cfg(feature = "segments")]
@@ -768,6 +875,7 @@ impl Capture {
         }
       };
       self.loss(Gap {
+        reason: None,
         thread,
         stream,
         first: time,
@@ -783,6 +891,7 @@ impl Capture {
       return;
     }
     let gap = Gap {
+      reason: None,
       thread: pass.thread,
       stream: Stream::Gpu,
       first: pass.submitted,
@@ -794,6 +903,7 @@ impl Capture {
     }
     if pass.exhausted_draws != 0 {
       self.loss(Gap {
+        reason: None,
         count: u64::from(pass.exhausted_draws),
         ..gap
       });
@@ -847,6 +957,7 @@ impl Capture {
       |stop| stop.elapsed.saturating_sub(1),
     ));
     self.loss(crate::Gap {
+      reason: None,
       stream,
       thread: heap::TRACK,
       first: time,
@@ -954,7 +1065,9 @@ impl Capture {
   /// Keep one bounded loss report for each affected thread and stream.
   fn loss(&mut self, gap: Gap) {
     if let Some(previous) = self.summary.gaps.iter_mut().find(|previous| {
-      return previous.thread == gap.thread && previous.stream == gap.stream;
+      return previous.thread == gap.thread
+        && previous.stream == gap.stream
+        && previous.reason == gap.reason;
     }) {
       previous.first = previous.first.min(gap.first);
       previous.last = previous.last.max(gap.last);
@@ -974,8 +1087,9 @@ impl Capture {
     event: Event<&str>,
   ) -> Option<Event> {
     let resolved = self.dictionary.resolve(&mut self.summary.metrics, event);
-    if resolved.is_none() {
+    if let Err(reason) = resolved {
       self.loss(Gap {
+        reason: Some(reason),
         thread,
         stream: event.stream,
         first: event.time,
@@ -983,7 +1097,7 @@ impl Capture {
         count: 1,
       });
     }
-    return resolved;
+    return resolved.ok();
   }
 }
 
@@ -1094,6 +1208,7 @@ impl Sink for Capture {
       self.events.push((thread, event));
     } else {
       self.loss(Gap {
+        reason: None,
         thread,
         stream: event.stream,
         first: event.time,
@@ -1104,6 +1219,21 @@ impl Sink for Capture {
   }
 
   fn poll(&mut self) {
+    if self.generation != 0 {
+      let previous = REJECTED.load(Ordering::Acquire);
+      if previous & !COUNT_MASK == self.generation
+        && REJECTED
+          .compare_exchange(
+            previous,
+            self.generation,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+          )
+          .is_ok()
+      {
+        self.rejections(previous & COUNT_MASK, self.clock.elapsed_ns());
+      }
+    }
     self.sample_heap();
     self.sample_process();
     self.drain_samples();
@@ -1163,6 +1293,9 @@ impl Sink for Capture {
     self
       .passes
       .sort_unstable_by_key(|pass| (pass.submission, pass.pass, pass.draw));
+    if let Some(stop) = self.stopped.get() {
+      self.rejections(stop.rejected, stop.elapsed.saturating_sub(1));
+    }
     self.summary.counters = self.dictionary.counters();
     self.summary.elapsed_ns = self
       .stopped

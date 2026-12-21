@@ -50,7 +50,7 @@ impl Dictionary {
     &mut self,
     metrics: &mut Vec<MetricDefinition>,
     event: Event<&str>,
-  ) -> Option<Event> {
+  ) -> Result<Event, crate::GapReason> {
     let key = event.metric;
     let (kind, unit, aggregation) = match event.payload {
       Payload::Scope { .. } => (MetricKind::Scope, "ns", Aggregation::Sum),
@@ -58,17 +58,20 @@ impl Dictionary {
       Payload::Counter(value) if value.is_finite() => {
         (MetricKind::Counter, "count", Aggregation::Last)
       }
-      Payload::Counter(_) => return None,
+      Payload::Counter(_) => return Err(crate::GapReason::InvalidProbe),
     };
     let metric = if let Some(&index) = self.labels.get(key) {
       let definition = &metrics[index];
       if definition.kind != kind || definition.stream != event.stream {
-        return None;
+        return Err(crate::GapReason::ConflictingDefinition);
       }
       definition.id
     } else {
-      if metrics.len() >= 65_536 || key.len() > 256 || key.trim().is_empty() {
-        return None;
+      if key.len() > 256 || key.trim().is_empty() {
+        return Err(crate::GapReason::InvalidProbe);
+      }
+      if metrics.len() >= 65_536 {
+        return Err(crate::GapReason::RegistryFull);
       }
       while self.rules.contains_key(&MetricId(self.next)) {
         self.next += 1;
@@ -87,7 +90,7 @@ impl Dictionary {
       });
       identity
     };
-    return Some(Event {
+    return Ok(Event {
       metric,
       frame: event.frame,
       time: event.time,

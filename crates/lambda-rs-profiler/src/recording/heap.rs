@@ -84,6 +84,7 @@ pub(super) fn publish(
   };
   if totals.skipped > skipped {
     submit(Observation::Gap(Gap {
+      reason: None,
       thread: TRACK,
       stream: Stream::Allocations,
       first: time,

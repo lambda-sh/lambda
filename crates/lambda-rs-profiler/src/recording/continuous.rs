@@ -225,6 +225,7 @@ impl Catalog {
         }
       };
       let gap = self.losses.entry((thread, stream as u8)).or_insert(Gap {
+        reason: None,
         thread,
         stream,
         first: time,

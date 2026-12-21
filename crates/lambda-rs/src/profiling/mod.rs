@@ -371,6 +371,8 @@ pub struct Profiler {
   #[cfg(feature = "profiling-core")]
   config: std::sync::Arc<ManualConfig>,
   #[cfg(feature = "profiling-core")]
+  workers: std::sync::Arc<std::sync::Mutex<Option<active::Workers>>>,
+  #[cfg(feature = "profiling-core")]
   snapshots: lambda_profiler::recording::Snapshots,
   #[cfg(feature = "profiling-core")]
   history: Option<lambda_profiler::recording::HistoryLimits>,
@@ -420,7 +422,44 @@ pub struct Profiler {
   pub(crate) gpu_detail: bool,
 }
 
+/// Registration for the calling worker. Drop it after the last probe on
+/// this thread and before stopping the session.
+#[must_use]
+pub struct ThreadRegistration {
+  #[cfg(feature = "profiling-core")]
+  session: lambda_profiler::SessionId,
+  local: PhantomData<Rc<()>>,
+}
+
+#[cfg(feature = "profiling-core")]
+impl Drop for ThreadRegistration {
+  fn drop(&mut self) {
+    active::release_worker(self.session);
+  }
+}
+
 impl Profiler {
+  /// Register the calling worker for application probes in the active session.
+  ///
+  /// Call once per worker outside measured work. Keep the returned guard
+  /// until all scopes have closed. Register again for each new recording.
+  ///
+  /// # Returns
+  /// A thread-bound registration for this session.
+  ///
+  /// # Errors
+  /// Reports unavailable profiling, inactive sessions, duplicate registration
+  /// or exhausted thread capacity.
+  pub fn register_thread(&self) -> Result<ThreadRegistration, ProfilerError> {
+    #[cfg(not(feature = "profiling-core"))]
+    return Err(ProfilerError::Unavailable);
+    #[cfg(feature = "profiling-core")]
+    return Ok(ThreadRegistration {
+      session: active::register_worker(self)?,
+      local: PhantomData,
+    });
+  }
+
   /// Read the effective launch policy after applying explicit settings.
   ///
   /// # Returns

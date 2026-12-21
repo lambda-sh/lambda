@@ -150,9 +150,26 @@ pub struct Coverage {
   pub status: CoverageStatus,
 }
 
+/// Cause of a rejected probe when the recorder can distinguish it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GapReason {
+  /// The calling thread has no registered producer.
+  UnregisteredThread,
+  /// No additional metric names fit in the dictionary.
+  RegistryFull,
+  /// The name conflicts with another stream or kind.
+  ConflictingDefinition,
+  /// The name or numeric sample is invalid.
+  InvalidProbe,
+}
+
 /// Rejections from one producer and stream since the last loss report.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Gap {
+  /// Older recordings and general transport losses have no specific reason.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub reason: Option<GapReason>,
   /// Producer that ran out of capacity.
   pub thread: ThreadId,
   /// Affected coverage domain.

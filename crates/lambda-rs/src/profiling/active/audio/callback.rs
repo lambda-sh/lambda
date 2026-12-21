@@ -151,6 +151,7 @@ impl Bank {
     }
     *reported = total;
     return Some(Gap {
+      reason: None,
       thread: ThreadId(0),
       stream: Stream::Audio,
       first: Timestamp(self.first_rejected.load(Ordering::Relaxed)),

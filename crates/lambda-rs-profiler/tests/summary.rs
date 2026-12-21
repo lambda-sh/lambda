@@ -139,6 +139,7 @@ fn loss_reports_respect_session_bounds() {
   for (first, last, count) in [(1, 0, 1), (0, 12_000_000, 1), (0, 0, 0)] {
     let mut summary = original.clone();
     summary.gaps.push(lambda_profiler::Gap {
+      reason: None,
       thread: ThreadId(1),
       stream: Stream::Physics,
       first: Timestamp(first),

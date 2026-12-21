@@ -71,13 +71,14 @@ pub fn finish_on_return<Output>(
 /// If a worker exits early, the final owner also releases the ticket.
 pub(super) struct Stop {
   pub(super) elapsed: u64,
+  pub(super) rejected: u64,
   pending: Option<Arc<Pending>>,
   succeeded: AtomicBool,
 }
 
 impl Stop {
   /// Register only a stop that happens inside a runtime boundary.
-  pub(super) fn new(elapsed: u64) -> Self {
+  pub(super) fn new(elapsed: u64, rejected: u64) -> Self {
     let pending = RUNTIME
       .try_with(|current| current.borrow().clone())
       .ok()
@@ -87,6 +88,7 @@ impl Stop {
     }
     return Self {
       elapsed,
+      rejected,
       pending,
       succeeded: AtomicBool::new(false),
     };

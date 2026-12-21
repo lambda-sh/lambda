@@ -59,6 +59,7 @@ pub use manual::{
   SampleSource,
   SessionClock,
   SessionError,
+  ThreadRegistrar,
 };
 pub use process::ProcessSampler;
 pub use rolling::{
@@ -233,6 +234,14 @@ pub struct Producer {
 }
 
 impl Producer {
+  /// Check whether this endpoint still belongs to an active recording.
+  ///
+  /// # Returns
+  /// False after this session closes, including across restarts.
+  pub fn is_active(&self) -> bool {
+    return !self.shared.stopping.load(Ordering::Acquire);
+  }
+
   /// Identify the owner of observations emitted by this endpoint.
   ///
   /// # Returns
@@ -456,13 +465,21 @@ impl Recorder {
   /// Reports registry exhaustion, attempted self-instrumentation or a
   /// failed consumer.
   pub fn register(&self) -> Result<Producer, RecorderError> {
-    if is_recorder_thread() {
-      return Err(RecorderError::InternalThread);
-    }
     if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
       return Err(RecorderError::ConsumerFailed);
     }
-    for (index, slot) in self.shared.slots.iter().enumerate() {
+    return Self::register_shared(&self.shared);
+  }
+
+  /// Claim one preallocated slot for the registering thread.
+  fn register_shared(shared: &Arc<Shared>) -> Result<Producer, RecorderError> {
+    if is_recorder_thread() {
+      return Err(RecorderError::InternalThread);
+    }
+    if shared.stopping.load(Ordering::Acquire) {
+      return Err(RecorderError::ConsumerFailed);
+    }
+    for (index, slot) in shared.slots.iter().enumerate() {
       if slot
         .state
         .compare_exchange(
@@ -475,7 +492,7 @@ impl Recorder {
       {
         continue;
       }
-      let Ok(identity) = self.shared.next_thread.try_update(
+      let Ok(identity) = shared.next_thread.try_update(
         Ordering::Relaxed,
         Ordering::Relaxed,
         |current| {
@@ -489,7 +506,7 @@ impl Recorder {
       slot.thread.store(identity, Ordering::Relaxed);
       slot.state.store(ACTIVE, Ordering::Release);
       return Ok(Producer {
-        shared: self.shared.clone(),
+        shared: shared.clone(),
         slot: index,
         thread: ThreadId(identity),
         cursor: 0,

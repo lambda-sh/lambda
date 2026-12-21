@@ -30,13 +30,21 @@ thread_local! {
   static CURRENT: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Published once per slot by the session's sole registered scope producer.
-pub(in crate::profiling) type Names = Arc<[OnceLock<Name>]>;
+/// Shared by registered producers. Each slot accepts a single label.
+pub(in crate::profiling) type Names = Arc<[NameSlot]>;
+
+/// Only the thread that claims a vacant slot writes its label. Readers
+/// never wait for the writer, even if it is preempted during publication.
+#[derive(Default)]
+pub(in crate::profiling) struct NameSlot {
+  claimed: AtomicBool,
+  label: OnceLock<Name>,
+}
 
 /// Allocate labels before enabling the allocator hook.
 pub(in crate::profiling) fn names() -> Names {
   return (0..ALLOCATION_SCOPE_LIMIT)
-    .map(|_| OnceLock::new())
+    .map(|_| NameSlot::default())
     .collect();
 }
 
@@ -67,13 +75,29 @@ impl Registry {
       UNKNOWN
     } else if let Some(existing) = self.indices.get(&key) {
       *existing
-    } else if let Some(slot) = self.names.get(self.indices.len()) {
-      let index = self.indices.len() + 1;
-      let _ = slot.set(key);
-      self.indices.insert(key, index);
-      index
     } else {
-      UNKNOWN
+      // Workers discover labels in different orders. Only scan the fixed
+      // table on first use, then retain the shared slot in the local cache.
+      let mut index = UNKNOWN;
+      for (position, slot) in self.names.iter().enumerate() {
+        if let Some(existing) = slot.label.get() {
+          if *existing != key {
+            continue;
+          }
+        } else if !slot.claimed.swap(true, Relaxed) {
+          let _ = slot.label.set(key);
+        } else {
+          // The previous label is still unknown. Report skipped requests
+          // rather than claiming another slot for a possible duplicate.
+          break;
+        }
+        index = position + 1;
+        break;
+      }
+      if index != UNKNOWN {
+        self.indices.insert(key, index);
+      }
+      index
     };
     select(index);
     return index;
@@ -175,7 +199,7 @@ impl Slots {
       }
       let (stream, scope) = if index == 0 {
         (None, None)
-      } else if let Some(&(stream, label)) = names[index - 1].get() {
+      } else if let Some(&(stream, label)) = names[index - 1].label.get() {
         (Some(stream), Some(label.to_owned()))
       } else {
         return AllocationReport::Overflow;

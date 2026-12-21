@@ -97,6 +97,113 @@ mod active {
     profiling::marker!("game.completed");
   }
 
+  /// Each session observes rejected probes process-wide, including those
+  /// from other tests that would otherwise run concurrently.
+  fn run_isolated(name: &str) -> bool {
+    const CHILD: &str = "LAMBDA_PROBE_TEST";
+    if std::env::var_os(CHILD).is_some() {
+      return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+      .args(["--exact", &format!("profiling::active::{name}")])
+      .env(CHILD, "1")
+      .output()
+      .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    return true;
+  }
+
+  /// Reject unnamed producers, retain registered probes and isolate restarts.
+  #[test]
+  fn worker_registration() {
+    if run_isolated("worker_registration") {
+      return;
+    }
+    let root = std::env::temp_dir()
+      .join(format!("lambda-worker-{}", std::process::id()));
+    let profiler = ProfilerBuilder::new()
+      .with_output_directory(&root)
+      .with_limits(RecordingLimits {
+        threads: 2,
+        capacity: 128,
+        max_events: 256,
+      })
+      .with_streams(&[ProfileStream::Application])
+      .build()
+      .unwrap();
+    let recording = profiler.start().unwrap();
+    profiling::marker!("game.main");
+    std::thread::spawn(|| {
+      let _scope = profiling::scope!("game.missing");
+      profiling::counter!("game.counter", panic_if_evaluated());
+      profiling::marker!("game.marker");
+    })
+    .join()
+    .unwrap();
+    let path = recording.stop().unwrap().wait().unwrap();
+    let summary: Value =
+      serde_json::from_reader(File::open(path.join("summary.json")).unwrap())
+        .unwrap();
+    assert_eq!(summary["gaps"][0]["reason"], "unregistered_thread");
+    assert_eq!(summary["gaps"][0]["count"], 3);
+    assert!(summary["coverage"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|span| span["status"] == "lost"));
+    assert!(profiler.register_thread().is_err());
+
+    // Keep the worker alive across stop. Its stale guard must neither emit
+    // into the next session nor deactivate the new owner on drop.
+    let recording = profiler.start().unwrap();
+    let (ready, wait) = std::sync::mpsc::channel();
+    let (resume, restart) = std::sync::mpsc::channel();
+    let worker = profiler.clone();
+    let thread = std::thread::spawn(move || {
+      let guard = worker.register_thread().unwrap();
+      assert!(worker.register_thread().is_err());
+      {
+        let _scope = profiling::scope!("game.worker");
+        profiling::counter!("game.jobs", 42);
+        profiling::marker!("game.done");
+      }
+      ready.send(()).unwrap();
+      restart.recv().unwrap();
+      profiling::counter!("game.stale", panic_if_evaluated());
+      drop(guard);
+      let _next = worker.register_thread().unwrap();
+      profiling::marker!("game.restarted");
+    });
+    wait.recv().unwrap();
+    let extra = profiler.clone();
+    std::thread::spawn(move || assert!(extra.register_thread().is_err()))
+      .join()
+      .unwrap();
+    let path = recording.stop().unwrap().wait().unwrap();
+    let trace = fs::read_to_string(path.join("trace.json")).unwrap();
+    for label in ["game.worker", "game.jobs", "game.done"] {
+      assert!(trace.contains(label));
+    }
+    let next = profiler.start().unwrap();
+    resume.send(()).unwrap();
+    thread.join().unwrap();
+    let path = next.stop().unwrap().wait().unwrap();
+    let trace = fs::read_to_string(path.join("trace.json")).unwrap();
+    assert!(trace.contains("game.restarted"));
+    assert!(!trace.contains("game.stale"));
+    let summary: Value =
+      serde_json::from_reader(File::open(path.join("summary.json")).unwrap())
+        .unwrap();
+    assert_eq!(summary["gaps"], json!([]));
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  /// Detect accidental argument evaluation on a rejected probe.
+  fn panic_if_evaluated() -> u32 {
+    panic!("evaluated a rejected counter");
+  }
+
   /// Conflicting definitions cannot silently change a persisted unit.
   #[test]
   fn definitions_are_validated_before_start() {
@@ -111,6 +218,9 @@ mod active {
   /// the maximum. Use a fourth input to distinguish value and sample count.
   #[test]
   fn scopes_and_custom_counters_survive_a_manual_session() {
+    if run_isolated("scopes_and_custom_counters_survive_a_manual_session") {
+      return;
+    }
     let root = std::env::temp_dir()
       .join(format!("lambda-application-{}", std::process::id()));
     fs::create_dir(&root).unwrap();

@@ -135,6 +135,7 @@ impl Loss {
       return None;
     }
     let gap = Gap {
+      reason: None,
       thread,
       stream,
       first: Timestamp(self.first.load(Ordering::Acquire)),

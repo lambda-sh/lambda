@@ -324,6 +324,7 @@ pub(super) fn build(
     #[cfg(feature = "profiling-runtime-detail")]
     runtime_detail: builder.detail.contains(&ProfileStream::Runtime),
     config: config.into(),
+    workers: Default::default(),
     snapshots: lambda_profiler::recording::Snapshots::default(),
     history: history.then_some(limits),
     #[cfg(feature = "profiling-runtime")]
@@ -374,7 +375,16 @@ struct OpenScope {
   component: Option<usize>,
 }
 
+/// Registration may allocate, so it runs only outside application probes.
+#[derive(Clone)]
+pub(super) struct Workers {
+  endpoint: lambda_profiler::recording::ThreadRegistrar,
+  #[cfg(feature = "profiling-allocation-scopes")]
+  names: Option<super::allocator::scopes::Names>,
+}
+
 struct State {
+  worker: bool,
   #[cfg(feature = "profiling-allocation-scopes")]
   registry: Option<super::allocator::scopes::Registry>,
   #[cfg(feature = "profiling-resources")]
@@ -419,46 +429,125 @@ pub(super) fn attach(
   >,
   #[cfg(feature = "profiling-gpu")] sender: Option<gpu::Sender>,
 ) -> Result<(), ProfilerError> {
-  let name = thread::current();
-  let producer = session
-    .register(name.name().unwrap_or("application"))
-    .map_err(translate)?;
-  CURRENT.replace(Some(State {
+  let workers = Workers {
+    endpoint: session.registrar(),
     #[cfg(feature = "profiling-allocation-scopes")]
-    registry: names.map(super::allocator::scopes::Registry::new),
-    #[cfg(feature = "profiling-resources")]
-    resources: resources::Totals::default(),
-    owner: profiler.clone(),
-    #[cfg(feature = "profiling-render-detail")]
-    render_component: None,
-    saver: session.saver().cloned(),
-    #[cfg(feature = "profiling-runtime")]
-    frame_scope: None,
-    #[cfg(feature = "profiling-runtime")]
-    pacing: pacing::Pacing::default(),
-    #[cfg(feature = "profiling-runtime")]
-    activity: runtime::Activity::default(),
-    #[cfg(any(
-      feature = "profiling-runtime",
-      feature = "profiling-render",
-      feature = "profiling-gpu",
-      all(feature = "physics-2d", feature = "profiling-physics")
-    ))]
-    next_frame: 1,
+    names,
+  };
+  workers.install(
+    profiler,
+    Some(session),
     #[cfg(feature = "profiling-gpu")]
     sender,
-    frame: None,
-    session: session.id(),
-    clock: session.clock(),
-    producer,
-    stack: Vec::with_capacity(128),
-    next: 1,
-  }));
+  )?;
+  *profiler
+    .workers
+    .lock()
+    .unwrap_or_else(|error| error.into_inner()) = Some(workers);
   #[cfg(feature = "profiling-resources")]
   if profiler.process_interval.is_some() {
     resources::begin();
   }
   return Ok(());
+}
+
+/// Claim a producer without exposing the owner or its shutdown controls.
+pub(super) fn register_worker(
+  profiler: &Profiler,
+) -> Result<SessionId, ProfilerError> {
+  if CURRENT.with(|current| current.borrow().is_some()) {
+    return Err(ProfilerError::Invalid(
+      "thread is already registered".into(),
+    ));
+  }
+  let workers = profiler
+    .workers
+    .lock()
+    .unwrap_or_else(|error| error.into_inner())
+    .clone()
+    .ok_or_else(|| {
+      ProfilerError::Recording(
+        "start a recording before registering workers".into(),
+      )
+    })?;
+  workers.install(
+    profiler,
+    None,
+    #[cfg(feature = "profiling-gpu")]
+    None,
+  )?;
+  return Ok(workers.endpoint.session);
+}
+
+/// Retire a worker without disabling the session's allocator or audio hooks.
+pub(super) fn release_worker(session: SessionId) {
+  let _ = CURRENT.try_with(|current| {
+    let mut current = current.borrow_mut();
+    if current
+      .as_ref()
+      .is_some_and(|state| state.worker && state.session == session)
+    {
+      if let Some(mut state) = current.take() {
+        state.abandon(0, state.now());
+      }
+      #[cfg(feature = "profiling-allocation-scopes")]
+      super::allocator::scopes::select(0);
+      #[cfg(feature = "profiling-allocation-stacks")]
+      super::allocator::stacks::select(false);
+    }
+  });
+}
+
+impl Workers {
+  /// Initialize one bounded thread-local stack using the shared clock.
+  fn install(
+    &self,
+    profiler: &Profiler,
+    session: Option<&ManualSession>,
+    #[cfg(feature = "profiling-gpu")] sender: Option<gpu::Sender>,
+  ) -> Result<(), ProfilerError> {
+    let name = thread::current();
+    let producer = self
+      .endpoint
+      .register(name.name().unwrap_or("application"))
+      .map_err(translate)?;
+    CURRENT.replace(Some(State {
+      worker: session.is_none(),
+      #[cfg(feature = "profiling-allocation-scopes")]
+      registry: self
+        .names
+        .clone()
+        .map(super::allocator::scopes::Registry::new),
+      #[cfg(feature = "profiling-resources")]
+      resources: resources::Totals::default(),
+      owner: profiler.clone(),
+      #[cfg(feature = "profiling-render-detail")]
+      render_component: None,
+      saver: session.and_then(ManualSession::saver).cloned(),
+      #[cfg(feature = "profiling-runtime")]
+      frame_scope: None,
+      #[cfg(feature = "profiling-runtime")]
+      pacing: pacing::Pacing::default(),
+      #[cfg(feature = "profiling-runtime")]
+      activity: runtime::Activity::default(),
+      #[cfg(any(
+        feature = "profiling-runtime",
+        feature = "profiling-render",
+        feature = "profiling-gpu",
+        all(feature = "physics-2d", feature = "profiling-physics")
+      ))]
+      next_frame: 1,
+      #[cfg(feature = "profiling-gpu")]
+      sender,
+      frame: None,
+      session: self.endpoint.session,
+      clock: self.endpoint.clock,
+      producer,
+      stack: Vec::with_capacity(128),
+      next: 1,
+    }));
+    return Ok(());
+  }
 }
 
 /// Unfinished guards cannot provide valid durations. Account for them before
@@ -489,7 +578,8 @@ pub(super) fn detach() {
 /// Only the attached owner can submit a save for this recording.
 pub(super) fn owns(profiler: &Profiler) -> bool {
   return with_state(|state| {
-    std::sync::Arc::ptr_eq(&state.owner.config, &profiler.config)
+    !state.worker
+      && std::sync::Arc::ptr_eq(&state.owner.config, &profiler.config)
   })
   .unwrap_or(false);
 }
@@ -511,19 +601,38 @@ pub(super) fn save_recent(
 
 /// An inactive thread must skip even the evaluation of probe arguments.
 pub(super) fn enabled() -> bool {
-  return CURRENT
-    .try_with(|current| {
-      return current.try_borrow().is_ok_and(|state| {
-        state.as_ref().is_some_and(|state| state.owner.application)
-      });
-    })
-    .unwrap_or(false);
+  return application_state(|state| state.owner.application).unwrap_or(false);
 }
 
 /// Scope labels can be active independently of application counters and markers.
 pub(super) fn scopes_enabled() -> bool {
-  return with_state(|state| state.owner.application || state.attributing())
-    .unwrap_or(false);
+  return application_state(|state| {
+    state.owner.application || state.attributing()
+  })
+  .unwrap_or(false);
+}
+
+/// Count rejected application probes only. Engine callback paths may run
+/// legitimately without an application producer.
+fn application_state<Value>(
+  operation: impl FnOnce(&mut State) -> Value,
+) -> Option<Value> {
+  return CURRENT
+    .try_with(|current| {
+      let mut current = current.try_borrow_mut().ok()?;
+      let Some(state) = current.as_mut() else {
+        if !lambda_profiler::recording::is_recorder_thread() {
+          ManualSession::reject_unregistered();
+        }
+        return None;
+      };
+      if state.worker && !state.producer.is_active() {
+        return None;
+      }
+      return Some(operation(state));
+    })
+    .ok()
+    .flatten();
 }
 
 /// A thread in teardown or already inside a probe cannot record recursively.
@@ -585,7 +694,7 @@ pub(super) fn sample(label: &'static str, value: Option<f64>) {
 
 /// Start an application measurement, inheriting its component if present.
 pub(super) fn enter(label: &'static str) -> Option<Token> {
-  return with_state(|state| {
+  return application_state(|state| {
     let component = state.stack.last().and_then(|scope| scope.component);
     return state.open_selected(
       label,
