@@ -55,6 +55,10 @@ fn frame_limit_detaches_each_component_once() {
 /// Each argument increments the same counter. A disabled macro must skip
 /// both its label and its value, even when the application defines neither
 /// the recorder dependency nor any corresponding features.
+///
+/// # Arguments
+/// - `evaluations` - Shared counter incremented by each evaluated probe
+///   argument.
 fn observe(evaluations: &Cell<u32>) {
   let _scope = profiling::scope!({
     evaluations.set(evaluations.get() + 1);

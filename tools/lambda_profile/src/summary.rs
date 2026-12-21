@@ -81,6 +81,10 @@ impl<'a> Report<'a> {
 
   /// Expose source precision and coverage alongside each aggregate.
   /// Stack sample addresses remain in the local recording.
+  ///
+  /// # Returns
+  /// Machine-readable session statistics with coverage and precision
+  /// information.
   fn json(&self) -> Value {
     let summary = self.summary;
     let percentile = |value: Percentile| {
@@ -140,6 +144,15 @@ impl<'a> Report<'a> {
   }
 
   /// Keep presentation units distinct from original integer measurements.
+  ///
+  /// # Arguments
+  /// - `output` - Destination for the human-readable session report.
+  ///
+  /// # Returns
+  /// Success after writing the measurements and their coverage.
+  ///
+  /// # Errors
+  /// Propagates any failure writing the report.
   fn text(&self, output: &mut impl Write) -> io::Result<()> {
     let summary = self.summary;
     writeln!(
@@ -288,6 +301,16 @@ impl<'a> Report<'a> {
 
 /// Sample age, heap activity and allocation attribution answer different
 /// questions. Keep each independent when only a subset was enabled.
+///
+/// # Arguments
+/// - `summary` - Session measurements including optional memory streams.
+/// - `output` - Text destination for the memory statistics.
+///
+/// # Returns
+/// Success after writing the available measurements and stream statuses.
+///
+/// # Errors
+/// Propagates failures writing the memory section.
 fn write_memory(summary: &Summary, output: &mut impl Write) -> io::Result<()> {
   match &summary.process_memory {
     Some(memory) => match memory.reading {
@@ -352,6 +375,17 @@ fn write_memory(summary: &Summary, output: &mut impl Write) -> io::Result<()> {
 }
 
 /// Emit exactly one report, propagating pipe and serialization failures.
+///
+/// # Arguments
+/// - `summary` - Validated measurements to report.
+/// - `machine_readable` - Whether to emit JSON instead of human-readable text.
+/// - `output` - Destination for one complete report.
+///
+/// # Returns
+/// Success after writing the selected representation.
+///
+/// # Errors
+/// Propagates serialization or output failures.
 pub(super) fn write_report(
   summary: &Summary,
   machine_readable: bool,

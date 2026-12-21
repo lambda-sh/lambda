@@ -38,6 +38,18 @@ type Failure = Box<dyn Error>;
 
 /// Publish a complete sibling file without replacing an existing recording.
 /// A hard link creates the destination atomically even with racing writers.
+///
+/// # Arguments
+/// - `path` - New final destination for the artifact.
+/// - `encode` - Callback serializing the artifact into the temporary sibling
+///   file.
+///
+/// # Returns
+/// Success after the complete file is linked at the destination.
+///
+/// # Errors
+/// Reports directory, temporary file, encoding, flush or publication failure,
+/// including an existing destination.
 fn publish(
   path: &Path,
   encode: impl FnOnce(&mut BufWriter<File>) -> Result<(), Failure>,
@@ -69,6 +81,16 @@ fn publish(
 
 /// The recorder publishes summary.json last. A checkpoint can exist long
 /// before the session finishes. Break equal publication times by path.
+///
+/// # Arguments
+/// - `root` - Directory containing local session folders.
+///
+/// # Returns
+/// Directory of the most recently published session summary.
+///
+/// # Errors
+/// Reports inaccessible entries, timestamp errors or a lack of completed
+/// sessions.
 fn latest(root: &Path) -> Result<PathBuf, Failure> {
   let entries = fs::read_dir(root)
     .map_err(|error| format!("cannot list {}: {error}", root.display()))?;
@@ -96,6 +118,15 @@ fn latest(root: &Path) -> Result<PathBuf, Failure> {
 }
 
 /// Keep the selected identity off the pipe carrying the report.
+///
+/// # Arguments
+/// - `selector` - Explicit session directory or the special selector `latest`.
+///
+/// # Returns
+/// A validated reader for the resolved local session.
+///
+/// # Errors
+/// Reports lookup, file access or session validation failure.
 fn open_session(selector: &str) -> Result<SessionReader, Failure> {
   let directory = if selector == "latest" {
     let root = env::var_os("LAMBDA_PROFILE_DIR")
@@ -115,6 +146,13 @@ fn open_session(selector: &str) -> Result<SessionReader, Failure> {
 }
 
 /// Each command reads the same session selector.
+///
+/// # Arguments
+/// - `name` - Subcommand name used on the command line.
+/// - `description` - Help text describing this operation.
+///
+/// # Returns
+/// A subcommand parser accepting a session path or `latest`.
 fn command(name: &str, description: &str) -> ArgumentParser {
   return ArgumentParser::new(name)
     .with_description(description)
@@ -137,6 +175,16 @@ fn machine_output() -> Argument {
 }
 
 /// Convert whole units exactly, rejecting overflow before opening a session.
+///
+/// # Arguments
+/// - `options` - Parsed export options containing both time bounds.
+///
+/// # Returns
+/// The requested half-open interval in session nanoseconds.
+///
+/// # Errors
+/// Rejects missing bounds, unsupported time units, invalid numbers or
+/// conversion overflow.
 fn export_range(options: &ParsedArgs) -> Result<Range<u64>, ArgsError> {
   let timestamp = |name: &str| {
     let value = options
@@ -167,6 +215,15 @@ fn export_range(options: &ParsedArgs) -> Result<Range<u64>, ArgsError> {
 
 /// Lambda's argument parser consumes positional values after the terminator.
 /// Keep option values together before forwarding bare session paths.
+///
+/// # Arguments
+/// - `arguments` - Command line including the executable name.
+///
+/// # Returns
+/// The selected subcommand and parsed option and positional values.
+///
+/// # Errors
+/// Reports help requests, missing commands or values and malformed arguments.
 fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
   let summary = command("summary", "Show a session directory or latest run.")
     .with_argument(machine_output());
@@ -250,6 +307,14 @@ fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
 
 /// Parse errors are usage failures. Opening, decoding and writing a report
 /// are execution failures and keep their originating path where available.
+///
+/// # Returns
+/// Success for help or a completed command, status 2 for invalid usage or
+/// failure for an incompatible strict comparison.
+///
+/// # Errors
+/// Propagates argument decoding, session access, analysis, export and output
+/// failures.
 fn run() -> Result<ExitCode, Failure> {
   let arguments = env::args_os()
     .map(|token| token.into_string())

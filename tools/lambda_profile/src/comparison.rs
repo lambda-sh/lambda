@@ -17,6 +17,18 @@ use super::{
 };
 
 /// The exporter never reads raw session files or copies the index.
+///
+/// # Arguments
+/// - `reader` - Opened session whose validated summary supplies the
+///   measurements.
+/// - `path` - New destination for the portable baseline.
+///
+/// # Returns
+/// Success after publishing the baseline at the requested path.
+///
+/// # Errors
+/// Reports incompatible summary data, serialization errors or failure to
+/// publish the file.
 pub(super) fn save(reader: &SessionReader, path: &Path) -> Result<(), Failure> {
   let baseline = Baseline::from_summary(reader.summary())?;
   return publish(path, |writer| {
@@ -26,6 +38,20 @@ pub(super) fn save(reader: &SessionReader, path: &Path) -> Result<(), Failure> {
 }
 
 /// Emit all usable measurements before the caller applies strict status.
+///
+/// # Arguments
+/// - `reader` - Session whose measurements are compared with the reference.
+/// - `path` - Portable reference baseline to read.
+/// - `machine` - Whether to emit JSON instead of a text comparison.
+/// - `output` - Destination for the comparison report.
+///
+/// # Returns
+/// True when no incompatibilities were found, false when the report contains
+/// errors.
+///
+/// # Errors
+/// Reports baseline read or validation failure, comparison failure or an output
+/// error.
 pub(super) fn compare(
   reader: &SessionReader,
   path: &Path,

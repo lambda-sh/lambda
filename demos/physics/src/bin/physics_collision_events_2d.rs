@@ -194,6 +194,13 @@ pub struct CollisionEvents2DDemo {
 
 impl CollisionEvents2DDemo {
   /// Use the same gameplay and event delivery in both modes.
+  ///
+  /// # Returns
+  /// Success after stepping the world and processing the collision events.
+  ///
+  /// # Errors
+  /// Propagates an error resetting the ball's velocity or applying its launch
+  /// impulse.
   fn advance_step(&mut self) -> Result<(), String> {
     if self.pending_launch_impulse {
       self
@@ -221,6 +228,16 @@ impl CollisionEvents2DDemo {
 
   /// Inject the delay outside physics so the capture can distinguish the
   /// cause of the hitch from the four subsequent world steps.
+  ///
+  /// # Arguments
+  /// - `update` - One-based simulation update number used to schedule the
+  ///   hitch.
+  ///
+  /// # Returns
+  /// Success after completing all steps scheduled for this update.
+  ///
+  /// # Errors
+  /// Propagates any failed simulation step.
   fn scripted_update(&mut self, update: u32) -> Result<(), String> {
     let steps = if update == 60 {
       profiling::marker!("physics.demo_hitch");

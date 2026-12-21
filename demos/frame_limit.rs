@@ -16,6 +16,15 @@ use lambda::{
 };
 
 /// Reject malformed limits before creating a window or starting a session.
+///
+/// # Arguments
+/// - `arguments` - Demo arguments after the executable name.
+///
+/// # Returns
+/// The positive frame limit, or `None` when launched without arguments.
+///
+/// # Errors
+/// Rejects unknown or extra arguments and missing, invalid or zero counts.
 fn parse(
   mut arguments: impl Iterator<Item = OsString>,
 ) -> Result<Option<NonZeroU64>, &'static str> {

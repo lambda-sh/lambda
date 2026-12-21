@@ -22,6 +22,13 @@ use lambda::{
 
 /// Close the device before stopping capture so the worker can drain
 /// complete buffers even if a device operation returns an error.
+///
+/// # Returns
+/// Success after playback and any requested recording have finished.
+///
+/// # Errors
+/// Propagates errors configuring or finalizing the profiler and opening or
+/// using the audio device.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
   let recording = if std::env::var("LAMBDA_PROFILE").as_deref() == Ok("manual")
   {
@@ -42,6 +49,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Play the same two seconds of interleaved samples in either mode.
+///
+/// # Returns
+/// Success after playing the tone and releasing the output device.
+///
+/// # Errors
+/// Reports device enumeration or output stream creation failures.
 fn play() -> Result<(), AudioError> {
   let devices = enumerate_output_devices()?;
 

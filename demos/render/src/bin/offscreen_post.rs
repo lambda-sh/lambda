@@ -523,6 +523,14 @@ impl Default for OffscreenPostExample {
 
 /// Keep recording ownership outside the event loop so device draining
 /// and file publication never block a callback.
+///
+/// # Returns
+/// Success after rendering, stopping any capture and reporting requested frame
+/// intervals.
+///
+/// # Errors
+/// Reports invalid arguments, sample reservation errors, rendering failures or
+/// recording failures.
 fn main() -> Result<(), Box<dyn Error>> {
   let mut arguments = std::env::args().skip(1);
   let mut frames: Option<NonZeroU64> = None;

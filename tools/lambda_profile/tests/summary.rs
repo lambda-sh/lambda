@@ -68,6 +68,17 @@ impl Project {
   }
 
   /// Explicit publication times distinguish completion from start order.
+  ///
+  /// # Arguments
+  /// - `session` - Identifier assigned to the session directory and summary.
+  /// - `seconds` - Publication time in whole seconds since the Unix epoch.
+  ///
+  /// # Returns
+  /// Directory containing the timestamped summary.
+  ///
+  /// # Panics
+  /// If the fixture cannot create the directory, write the summary or set its
+  /// modification time.
   fn publish(&self, session: u64, seconds: u64) -> PathBuf {
     let directory = self.0.join(session.to_string());
     fs::create_dir(&directory).unwrap();

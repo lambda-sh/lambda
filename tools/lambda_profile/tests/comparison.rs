@@ -17,6 +17,17 @@ use serde_json::{
 };
 
 /// Exercise exit status and diagnostics without inheriting session settings.
+///
+/// # Arguments
+/// - `project` - Working directory containing the isolated session fixture.
+/// - `commands` - Subcommand and options to pass to the executable.
+/// - `expected` - Required process exit status.
+///
+/// # Returns
+/// Captured process status, standard output and diagnostics.
+///
+/// # Panics
+/// If the command cannot run or the exit status differs.
 fn run(project: &Path, commands: &[&str], expected: i32) -> Output {
   let output = Command::new(env!("CARGO_BIN_EXE_lambda-profile"))
     .current_dir(project)
@@ -29,6 +40,14 @@ fn run(project: &Path, commands: &[&str], expected: i32) -> Output {
 }
 
 /// Change local identifiers and build, keeping the workload and window.
+///
+/// # Arguments
+/// - `identifier` - Session and update metric identifier for this fixture.
+/// - `duration` - Inclusive and self time of the update in nanoseconds.
+/// - `value` - Aggregate draw counter reading.
+///
+/// # Returns
+/// A synthetic session summary with a fixed comparison workload.
 fn fixture(identifier: u64, duration: u64, value: f64) -> Value {
   return json!({
     "version": 1, "session": identifier, "elapsed_ns": 100,
@@ -54,6 +73,13 @@ fn fixture(identifier: u64, duration: u64, value: f64) -> Value {
 }
 
 /// Summary and index are the only necessary local inputs.
+///
+/// # Arguments
+/// - `project` - Temporary project root for the comparison.
+/// - `data` - Session summary to publish alongside the fixture index.
+///
+/// # Panics
+/// If the session directory, summary or index cannot be written.
 fn publish(project: &Path, data: &Value) {
   let directory = project.join(".cache/lambda/profiles/run");
   fs::create_dir_all(&directory).unwrap();

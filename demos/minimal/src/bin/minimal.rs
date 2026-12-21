@@ -164,6 +164,16 @@ struct Options {
 
 impl Options {
   /// Validate the update limit before opening a window or starting a session.
+  ///
+  /// # Arguments
+  /// - `arguments` - Demo options following the executable name.
+  ///
+  /// # Returns
+  /// The requested capture settings, simulation options and optional frame
+  /// limit.
+  ///
+  /// # Errors
+  /// Rejects a repeated frame limit or a missing, invalid or zero count.
   fn parse(
     mut arguments: impl Iterator<Item = OsString>,
   ) -> Result<Self, &'static str> {

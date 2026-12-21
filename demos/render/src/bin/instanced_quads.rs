@@ -410,6 +410,13 @@ impl Default for InstancedQuadsExample {
 
 /// Keep interactive launches unchanged. Automatic launches inject an 80 ms
 /// hitch on update four and exit after eight updates unless overridden.
+///
+/// # Returns
+/// Success when the runtime finishes the interactive or scripted demo.
+///
+/// # Errors
+/// Reports invalid demo arguments, profiler configuration errors or runtime
+/// failure.
 fn main() -> Result<(), Box<dyn Error>> {
   let mut arguments = std::env::args().skip(1);
   let mut frames: Option<NonZeroU64> = None;
