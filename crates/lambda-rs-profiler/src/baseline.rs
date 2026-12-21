@@ -44,6 +44,8 @@ enum Statistic {
   Peak,
   PassTime,
   PassCount,
+  DrawTime,
+  DrawCount,
   ProcessMemory,
 }
 
@@ -184,6 +186,10 @@ impl Baseline {
         });
       }
     }
+    let detailed = summary
+      .metadata
+      .as_ref()
+      .is_some_and(|settings| settings.detail.contains(&Stream::Gpu));
     for (key, pass) in &summary.gpu {
       let valid = pass.measured > 0
         && pass.disabled == 0
@@ -205,6 +211,42 @@ impl Baseline {
           value: valid.then_some(value as f64),
           estimated: false,
         });
+      }
+      if detailed {
+        // A draw position can refer to different objects across runs.
+        // Compare measured draw work by stable pass label instead.
+        let totals = pass
+          .draws
+          .values()
+          .try_fold((0_u64, 0_u64), |(time, count), draw| {
+            if draw.missing != 0 || draw.measured == 0 {
+              return None;
+            }
+            return Some((
+              time.checked_add(draw.total_ns)?,
+              count.checked_add(draw.measured)?,
+            ));
+          })
+          .filter(|_| {
+            valid
+              && pass.draw_support == Some(crate::DrawSupport::Available)
+              && pass.exhausted_draws == 0
+              && !pass.draws.is_empty()
+          });
+        for (statistic, unit, value) in [
+          (Statistic::DrawTime, "ns", totals.map(|pair| pair.0)),
+          (Statistic::DrawCount, "count", totals.map(|pair| pair.1)),
+        ] {
+          measurements.push(Measurement {
+            key: key.clone(),
+            statistic,
+            stream: Stream::Gpu,
+            unit: unit.into(),
+            aggregation: Some(Aggregation::Sum),
+            value: value.map(|number| number as f64),
+            estimated: false,
+          });
+        }
       }
     }
     if let Some(process) = &summary.process_memory {
@@ -466,6 +508,33 @@ impl Baseline {
     if self.measurements.is_empty() {
       report.errors.push("missing reference measurements".into());
     }
+    if self
+      .settings
+      .as_ref()
+      .is_some_and(|settings| settings.detail.contains(&Stream::Gpu))
+    {
+      // Older baselines could claim detailed GPU settings while retaining
+      // only passes. Do not certify those references as complete.
+      let draws: HashSet<_> = self
+        .measurements
+        .iter()
+        .filter(|row| {
+          matches!(row.statistic, Statistic::DrawTime | Statistic::DrawCount)
+        })
+        .map(|row| (&row.key, row.statistic))
+        .collect();
+      if draws.is_empty()
+        || self.measurements.iter().any(|row| {
+          row.statistic == Statistic::PassTime
+            && (!draws.contains(&(&row.key, Statistic::DrawTime))
+              || !draws.contains(&(&row.key, Statistic::DrawCount)))
+        })
+      {
+        report.errors.push(
+          "missing GPU draw evidence, recreate the detailed baseline".into(),
+        );
+      }
+    }
     let mut streams: HashSet<_> = self
       .measurements
       .iter()
@@ -484,7 +553,6 @@ impl Baseline {
         incomplete.insert(stream);
       }
     }
-    report.errors.sort();
     let current: HashMap<_, _> = observed
       .measurements
       .iter()
@@ -508,7 +576,16 @@ impl Baseline {
         continue;
       }
       let (Some(previous), Some(current)) = (metric.value, other.value) else {
-        report.errors.push(format!("missing value for {name}"));
+        if matches!(
+          metric.statistic,
+          Statistic::DrawTime | Statistic::DrawCount
+        ) {
+          report
+            .errors
+            .push(format!("incomplete GPU draw timings for {name}"));
+        } else {
+          report.errors.push(format!("missing value for {name}"));
+        }
         continue;
       };
       if !comparable || incomplete.contains(&metric.stream) {
@@ -534,6 +611,8 @@ impl Baseline {
         estimated: metric.estimated || other.estimated,
       });
     }
+    report.errors.sort();
+    report.errors.dedup();
     return Ok(report);
   }
 }
@@ -546,6 +625,110 @@ mod tests {
     ThreadId,
     Timestamp,
   };
+
+  /// Keep pass deltas usable when required draw evidence disappears.
+  /// A slower complete draw remains a valid comparison.
+  #[test]
+  fn require_draw_coverage_for_detailed_references() {
+    use crate::{
+      DrawSupport,
+      DrawTotals,
+      GpuTotals,
+    };
+    let mut summary =
+      Summary::read(&include_bytes!("../tests/fixtures/summary.json")[..])
+        .unwrap();
+    summary.metadata = Some(SessionMetadata {
+      platform: "test".into(),
+      mode: "manual".into(),
+      workload: Some("scene".into()),
+      time_unit: "ns".into(),
+      threads: 1,
+      capacity: 64,
+      max_events: 128,
+      streams: vec![Stream::Gpu],
+      detail: vec![Stream::Gpu],
+      ..Default::default()
+    });
+    summary.coverage.push(Coverage {
+      start_ns: Timestamp(0),
+      end_ns: Timestamp(summary.elapsed_ns),
+      status: CoverageStatus::Complete,
+      stream: Stream::Gpu,
+    });
+    summary.gpu.insert(
+      "geometry".into(),
+      GpuTotals {
+        measured: 1,
+        total_ns: 600,
+        draw_support: Some(DrawSupport::Available),
+        draws: [(
+          1,
+          DrawTotals {
+            measured: 1,
+            total_ns: 50,
+            missing: 0,
+          },
+        )]
+        .into(),
+        ..Default::default()
+      },
+    );
+    let mut bytes = Vec::new();
+    Baseline::from_summary(&summary)
+      .unwrap()
+      .write(&mut bytes)
+      .unwrap();
+    let baseline = Baseline::read(bytes.as_slice()).unwrap();
+    let mut legacy = Baseline::read(bytes.as_slice()).unwrap();
+    legacy.measurements.retain(|metric| {
+      !matches!(metric.statistic, Statistic::DrawTime | Statistic::DrawCount)
+    });
+    assert!(legacy
+      .compare(&summary)
+      .unwrap()
+      .errors
+      .iter()
+      .any(|reason| reason.contains("recreate")));
+    let original = summary.gpu["geometry"].clone();
+    for support in [
+      Some(DrawSupport::Unsupported),
+      Some(DrawSupport::Mixed),
+      None,
+    ] {
+      let pass = summary.gpu.get_mut("geometry").unwrap();
+      pass.draw_support = support;
+      pass.draws.clear();
+      let report = baseline.compare(&summary).unwrap();
+      assert!(report.errors.iter().any(|reason| reason.contains("draw")));
+      assert!(report
+        .changes
+        .iter()
+        .any(|item| item.statistic == "passtime"));
+    }
+    let pass = summary.gpu.get_mut("geometry").unwrap();
+    *pass = original.clone();
+    pass.draws.get_mut(&1).unwrap().total_ns = 400;
+    let report = baseline.compare(&summary).unwrap();
+    assert!(report.errors.is_empty());
+    assert!(report
+      .changes
+      .iter()
+      .any(|item| item.statistic == "drawtime" && item.change == 350.0));
+    summary.gpu.get_mut("geometry").unwrap().exhausted_draws = 1;
+    assert!(!baseline.compare(&summary).unwrap().errors.is_empty());
+    let pass = summary.gpu.get_mut("geometry").unwrap();
+    *pass = original;
+    pass.draws.get_mut(&1).unwrap().missing = 1;
+    assert!(!baseline.compare(&summary).unwrap().errors.is_empty());
+
+    summary.metadata.as_mut().unwrap().detail.clear();
+    let pass = summary.gpu.get_mut("geometry").unwrap();
+    pass.draws.clear();
+    pass.draw_support = None;
+    let standard = Baseline::from_summary(&summary).unwrap();
+    assert!(standard.compare(&summary).unwrap().errors.is_empty());
+  }
 
   /// Losing an event invalidates its own stream even if the coverage
   /// span looks complete. Independent stream comparisons remain useful.
