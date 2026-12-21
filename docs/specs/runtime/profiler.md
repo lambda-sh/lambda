@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-20T23:34:50Z"
-version: "0.1.11"
+last_updated: "2026-12-21T01:12:49Z"
+version: "0.1.12"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "4a390c25f29c26f77bb3de6cc115d9d50361d372"
+repo_commit: "8b8dd3a24b889c8d12aadd45169a4c5c32e60e19"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -800,8 +800,8 @@ and distinguish unsaved records from queue drops.
 ### Offline Analysis
 
 The CLI operates on saved sessions. The running application owns capture
-controls. The following commands illustrate the proposed interface for an
-application that honors launch settings.
+controls. For an application that honors launch settings, record a session
+and inspect it from the same project directory.
 
 ```sh
 LAMBDA_PROFILE=continuous ./my-game
@@ -844,7 +844,12 @@ event files.
 - **Inspect a timeline with `export`.** To investigate a hitch 47 seconds
   into a long recording, extract seconds 42 through 49. Read only the
   selected detail and the context needed to reconstruct boundary events.
-  Open the result in a trace viewer to follow work across threads.
+  Supply both bounds as whole numbers with a unit of `s`, `ms`, `us`, or
+  `ns` from session start. Include `--from` and exclude `--to`. For example,
+  `--from 47000ms --to 47080ms` isolates the slow frame. Write to a new
+  file with `--out` and open it in a Chrome Trace viewer. If the interval
+  is empty, exceeds the session, or has no retained detail, the command
+  reports the problem and leaves the destination unpublished.
 
 For a full-session comparison, require a named workload. Match equal counts
 of complete frame intervals so a slowdown can change elapsed time. When both
@@ -866,8 +871,33 @@ for invalid command syntax. Send diagnostics to standard error.
 
 #### Investigating an 80 ms Frame
 
-In this example, the summary identifies the slow frame. The trace shows
-how much of the delay came from repeated simulation steps.
+The [frame hitch example](../../../crates/lambda-rs-profiler/examples/frame_hitch.rs)
+writes two frames through the continuous recorder using synthetic timestamps.
+It runs without a display or a 49-second wait. Build the tools from the
+workspace root, then run them in a fresh directory so `latest` selects only
+the example sessions.
+
+```sh
+cargo build -p lambda-profile-tool
+cargo build -p lambda-rs-profiler --features segments --example frame_hitch
+tools="$PWD/target/debug"
+mkdir -p .cache/lambda
+(
+  cd "$(mktemp -d .cache/lambda/hitch.XXXXXX)" || exit 1
+  unset LAMBDA_PROFILE_DIR
+  "$tools/examples/frame_hitch" --reference
+  "$tools/lambda-profile" baseline latest --out reference.json
+  "$tools/examples/frame_hitch"
+  "$tools/lambda-profile" summary latest
+  "$tools/lambda-profile" compare latest reference.json --strict
+  "$tools/lambda-profile" export latest --from 42s --to 49s --out spike.json
+  pwd
+)
+```
+
+Open `spike.json` from the printed directory in Perfetto. The summary
+identifies frame 2 as the peak. The trace shows how much of the delay
+came from repeated simulation steps.
 
 | Measurement                 | Earlier frame | Frame at 47 seconds |
 | --------------------------- | ------------- | ------------------- |
@@ -876,6 +906,7 @@ how much of the delay came from repeated simulation steps.
 | Physics inside that update  | 9 ms          | 36 ms               |
 | Component self time         | 3 ms          | 3 ms                |
 | `game.steps`                | 1             | 4                   |
+| `game.stream_assets`        | 4 ms          | 41 ms               |
 
 The interval increased by 64 ms. Physics accounts for 27 ms of that change.
 The component's self time is unchanged. Investigate the rest before
@@ -885,7 +916,8 @@ optimizing the physics solver.
    Check whether earlier work left the simulation behind schedule. The
    four steps averaged 9 ms, so inspect individual spans for an outlier
    as well as the step count.
-2. Account for the remaining 37 ms outside that component update. Check
+2. In the example, `game.stream_assets` grew from 4 ms to 41 ms outside
+   the update. That accounts for the remaining 37 ms. In a real game, check
    other components, acquisition, submission, presentation, and waits on
    the frame timeline. Check GPU and memory activity for overlap. Do not
    add concurrent GPU durations to the CPU interval.
@@ -1127,8 +1159,10 @@ describe the order of work.
     Existing component callbacks and default builds remain compatible.
   - [ ] The Rust builder, launch settings, capture handles, scopes, counters,
     and markers work without exposing platform types.
-  - [ ] The offline CLI supports summaries, baselines, comparisons,
-    strict validation, and Chrome trace export without engine dependencies.
+  - [x] The [offline CLI](../../../tools/lambda_profile/Cargo.toml) supports
+    [summaries and trace export](../../../tools/lambda_profile/tests/summary.rs)
+    and [baselines, comparisons, and strict validation](../../../tools/lambda_profile/tests/comparison.rs)
+    without engine dependencies.
 - Validation and Errors
   - [ ] Invalid settings and unsupported measurements yield actionable
     diagnostics and preserve supported streams.
@@ -1296,6 +1330,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-21 (v0.1.12) — Document CLI export bounds and reproduce the
+  80 ms frame with a reference session and a continuous recording.
 - 2026-12-20 (v0.1.11) — Specify portable baselines, comparable windows, and
   strict validation across the offline tool and snapshot reader.
 - 2026-12-20 (v0.1.10) — Define finalized session selection and text and

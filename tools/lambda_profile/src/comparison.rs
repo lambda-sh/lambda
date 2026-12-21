@@ -1,14 +1,8 @@
 //! Publish portable baselines and render comparisons from the shared reader.
 
 use std::{
-  fs::{
-    self,
-    File,
-  },
-  io::{
-    BufWriter,
-    Write,
-  },
+  fs::File,
+  io::Write,
   path::Path,
 };
 
@@ -17,35 +11,10 @@ use lambda_profiler::{
   SessionReader,
 };
 
-use super::Failure;
-
-/// Publish a complete sibling file without replacing an existing recording.
-/// A hard link creates the destination atomically even with racing writers.
-pub(super) fn publish(
-  path: &Path,
-  encode: impl FnOnce(&mut BufWriter<File>) -> Result<(), Failure>,
-) -> Result<(), Failure> {
-  let temporary = path.with_added_extension("partial");
-  if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-    fs::create_dir_all(parent)
-      .map_err(|error| format!("{}: {error}", parent.display()))?;
-  }
-  let file = File::create_new(&temporary)
-    .map_err(|error| format!("{}: {error}", temporary.display()))?;
-  let finish = || -> Result<(), Failure> {
-    let mut writer = BufWriter::new(file);
-    encode(&mut writer)?;
-    writer.flush()?;
-    drop(writer);
-    fs::hard_link(&temporary, path)?;
-    return Ok(());
-  };
-  let result = finish();
-  if let Err(error) = fs::remove_file(&temporary) {
-    eprintln!("cannot remove {}: {error}", temporary.display());
-  }
-  return result.map_err(|error| format!("{}: {error}", path.display()).into());
-}
+use super::{
+  publish,
+  Failure,
+};
 
 /// The exporter never reads raw session files or copies the index.
 pub(super) fn save(reader: &SessionReader, path: &Path) -> Result<(), Failure> {

@@ -8,11 +8,16 @@ mod summary;
 use std::{
   env,
   error::Error,
-  fs,
+  fs::{
+    self,
+    File,
+  },
   io::{
     self,
+    BufWriter,
     Write,
   },
+  ops::Range,
   path::{
     Path,
     PathBuf,
@@ -30,6 +35,34 @@ use args::{
 use lambda_profiler::SessionReader;
 
 type Failure = Box<dyn Error>;
+
+/// Publish a complete sibling file without replacing an existing recording.
+/// A hard link creates the destination atomically even with racing writers.
+fn publish(
+  path: &Path,
+  encode: impl FnOnce(&mut BufWriter<File>) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+  let temporary = path.with_added_extension("partial");
+  if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+    fs::create_dir_all(parent)
+      .map_err(|error| format!("{}: {error}", parent.display()))?;
+  }
+  let file = File::create_new(&temporary)
+    .map_err(|error| format!("{}: {error}", temporary.display()))?;
+  let finish = || -> Result<(), Failure> {
+    let mut writer = BufWriter::new(file);
+    encode(&mut writer)?;
+    writer.flush()?;
+    drop(writer);
+    fs::hard_link(&temporary, path)?;
+    return Ok(());
+  };
+  let result = finish();
+  if let Err(error) = fs::remove_file(&temporary) {
+    eprintln!("cannot remove {}: {error}", temporary.display());
+  }
+  return result.map_err(|error| format!("{}: {error}", path.display()).into());
+}
 
 /// The recorder publishes summary.json last. A checkpoint can exist long
 /// before the session finishes. Break equal publication times by path.
@@ -96,6 +129,35 @@ fn machine_output() -> Argument {
     .with_description("Write machine-readable JSON to standard output");
 }
 
+/// Convert whole units exactly, rejecting overflow before opening a session.
+fn export_range(options: &ParsedArgs) -> Result<Range<u64>, ArgsError> {
+  let timestamp = |name: &str| {
+    let value = options
+      .get_string(name)
+      .ok_or_else(|| ArgsError::MissingRequired(name.to_owned()))?;
+    let digits =
+      value.trim_end_matches(|letter: char| letter.is_ascii_alphabetic());
+    let scale = match &value[digits.len()..] {
+      "s" => Some(1_000_000_000),
+      "ms" => Some(1_000_000),
+      "us" => Some(1_000),
+      "ns" => Some(1),
+      _ => None,
+    };
+    return digits
+      .parse::<u64>()
+      .ok()
+      .zip(scale)
+      .and_then(|(amount, scale)| amount.checked_mul(scale))
+      .ok_or_else(|| ArgsError::InvalidValue {
+        name: name.to_owned(),
+        expected: "whole session time in s, ms, us or ns (e.g. 42s)".into(),
+        value,
+      });
+  };
+  return Ok(timestamp("--from")?..timestamp("--to")?);
+}
+
 /// Lambda's argument parser consumes positional values after the terminator.
 /// Keep option values together before forwarding bare session paths.
 fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
@@ -120,11 +182,29 @@ fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
         .with_description("Reject missing or incompatible measurements"),
     )
     .with_argument(machine_output());
+  let export =
+    command("export", "Write a Chrome trace for a session interval.")
+      .with_argument(
+        Argument::new("--from")
+          .is_required(true)
+          .with_description("Inclusive start in s, ms, us or ns (e.g. 42s)"),
+      )
+      .with_argument(
+        Argument::new("--to")
+          .is_required(true)
+          .with_description("Exclusive end in s, ms, us or ns (e.g. 49s)"),
+      )
+      .with_argument(
+        Argument::new("--out")
+          .is_required(true)
+          .with_description("New trace file"),
+      );
   let parser = ArgumentParser::new("lambda-profile")
     .with_description("Inspect saved Lambda profiling sessions.")
     .with_subcommand(summary)
     .with_subcommand(baseline)
-    .with_subcommand(compare);
+    .with_subcommand(compare)
+    .with_subcommand(export);
   let mut tokens = arguments.into_iter();
   let mut options: Vec<_> = tokens.by_ref().take(2).collect();
   let mut positional = Vec::new();
@@ -132,7 +212,7 @@ fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
     if token == "--" {
       positional.extend(tokens);
       break;
-    } else if token == "--out" {
+    } else if matches!(token.as_str(), "--out" | "--from" | "--to") {
       let value = tokens
         .next()
         .filter(|value| !value.starts_with('-'))
@@ -176,6 +256,22 @@ fn run() -> Result<ExitCode, Failure> {
     return Err("expected a profiling command".into());
   };
   let selector = options.get_string("session").ok_or("missing session")?;
+  if command == "export" {
+    let range = match export_range(options) {
+      Ok(range) => range,
+      Err(error) => {
+        eprintln!("lambda-profile: {error}");
+        return Ok(ExitCode::from(2));
+      }
+    };
+    let reader = open_session(&selector)?;
+    let file = options.get_string("--out").ok_or("missing destination")?;
+    publish(Path::new(&file), |writer| {
+      reader.export_trace(range, writer)?;
+      return Ok(());
+    })?;
+    return Ok(ExitCode::SUCCESS);
+  }
   let reader = open_session(&selector)?;
   let machine = options.get_bool("--json").unwrap_or(false);
   match command {

@@ -18,3 +18,7 @@ default = []
 record = []
 segments = ["record"]
 record-all = ["record", "segments"]
+
+[[example]]
+name = "frame_hitch"
+required-features = ["segments"]

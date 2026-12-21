@@ -210,3 +210,97 @@ fn errors_and_help_use_separate_channels() {
       .contains("summary.json"));
   }
 }
+
+/// Exercise the reader-only binary with a saved trace. A second export
+/// must leave the first file intact even when both windows are valid.
+#[test]
+fn export_clips_saved_scopes_and_protects_existing_files() {
+  let project = Project::new("export");
+  let directory = project.publish(73, 100);
+  let path = directory.join("summary.json");
+  let mut summary: Value =
+    serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+  summary["capture_count"] = json!(1);
+  fs::write(path, summary.to_string()).unwrap();
+  let trace = json!({
+    "lambda": {"version": 1, "session": 73, "time_unit": "ns"},
+    "traceEvents": [{
+      "ph": "X", "name": "update", "tid": 1, "pid": 1, "ts": 0, "dur": 0.24,
+      "lambda": {"scope": 1, "metric": 1, "frame": 41}
+    }]
+  });
+  let index = json!({"version": 1, "session": 73, "captures": [{
+    "path": "trace.json", "start_ns": 0, "end_ns": 300,
+    "first_frame": 41, "last_frame": 41, "complete": true, "gpu_pending": false
+  }]});
+  fs::write(directory.join("trace.json"), trace.to_string()).unwrap();
+  fs::write(directory.join("index.json"), index.to_string()).unwrap();
+
+  let arguments = [
+    "export",
+    "latest",
+    "--from",
+    "50ns",
+    "--to=200ns",
+    "--out",
+    "output/window.json",
+  ];
+  let result = project.run(&arguments, 0);
+  assert!(result.stdout.is_empty());
+  assert!(String::from_utf8_lossy(&result.stderr).contains("session 73"));
+  let output = project.0.join("output/window.json");
+  let saved = fs::read(&output).unwrap();
+  let document: Value = serde_json::from_slice(&saved).unwrap();
+  let event = &document["traceEvents"][0];
+  assert_eq!(event["ts"], 0.05);
+  assert_eq!(event["dur"], 0.15);
+  assert_eq!(event["lambda"]["original_end_ns"], 240);
+  project.run(&arguments, 1);
+  assert_eq!(fs::read(&output).unwrap(), saved);
+  assert!(!output.with_added_extension("partial").exists());
+}
+
+/// Valid timestamps outside the session and expired detail are data
+/// failures. Invalid syntax must fail before resolving the session.
+#[test]
+fn export_separates_data_and_usage_errors() {
+  let project = Project::new("export-errors");
+  for options in [
+    &["--from", "0s"][..],
+    &["--from", "1", "--to", "2s"],
+    &["--from", "0s", "--to", "18446744074s"],
+    &["--from", "0s", "--to", "2s", "--to", "3s"],
+    &["--from", "0s", "--to", "2s", "--unknown"],
+    &["--from", "0s", "--to"],
+  ] {
+    let mut arguments = vec!["export", "latest", "--out", "failed.json"];
+    arguments.extend_from_slice(options);
+    let result = project.run(&arguments, 2);
+    assert!(!result.stderr.is_empty());
+  }
+  project.publish(73, 100);
+  for (start, end, reason) in [
+    ("0s", "100ns", "detail unavailable"),
+    ("50ns", "50ns", "invalid range"),
+    ("50ns", "1ns", "invalid range"),
+    ("0ms", "1us", "invalid range"),
+  ] {
+    let result = project.run(
+      &[
+        "export",
+        "73",
+        "--from",
+        start,
+        "--to",
+        end,
+        "--out",
+        "failed.json",
+      ],
+      1,
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains(reason));
+    assert!(result.stdout.is_empty());
+    assert!(!project.0.join("failed.json").exists());
+    assert!(!project.0.join("failed.json.partial").exists());
+  }
+}
