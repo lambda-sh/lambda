@@ -40,6 +40,7 @@ fn continuous_self_time_survives_rotation() {
     None,
   )
   .unwrap();
+
   let mut producer = session.register("game").unwrap();
   for (metric, id, parent, start, end, child_count) in [
     ("physics.step", 2, Some(ScopeId(1)), 1, 10, 0),
@@ -60,8 +61,10 @@ fn continuous_self_time_survives_rotation() {
       },
     }));
   }
+
   drop(producer);
   let path = session.stop().wait().unwrap();
+
   let reader = SessionReader::open(path).unwrap();
   let summary = reader.summary();
   let final_view = snapshots.latest().unwrap();
@@ -69,6 +72,7 @@ fn continuous_self_time_survives_rotation() {
   assert_eq!(final_view.summary.scopes, summary.scopes);
   assert_eq!(reader.index().captures.len(), 3);
   assert!(summary.gaps.is_empty());
+
   let scope = |key: &str| {
     let metric = summary.metrics.iter().find(|item| item.key == key).unwrap();
     return summary
@@ -81,5 +85,6 @@ fn continuous_self_time_survives_rotation() {
   assert_eq!(scope("game.update").self_ns, Some(3_000_000));
   assert_eq!(scope("physics.step").self_ns, Some(9_000_000));
   assert_eq!(scope("game.incomplete").self_ns, None);
+
   std::fs::remove_dir_all(directory).unwrap();
 }

@@ -17,6 +17,7 @@ fn rolling_detail_requires_contiguous_counter_history() {
   let root = std::env::temp_dir()
     .join(format!("lambda-disjoint-{}", std::process::id()));
   fs::create_dir_all(&root).unwrap();
+
   let mut summary: Value =
     serde_json::from_slice(include_bytes!("fixtures/summary.json")).unwrap();
   summary["capture_count"] = json!(2);
@@ -29,6 +30,7 @@ fn rolling_detail_requires_contiguous_counter_history() {
     "kind": "marker", "unit": "events", "aggregation": "count"
   }));
   fs::write(root.join("summary.json"), summary.to_string()).unwrap();
+
   for (second, expected) in
     [(8_000_000, false), (4_000_000, true), (3_000_000, true)]
   {
@@ -65,11 +67,13 @@ fn rolling_detail_requires_contiguous_counter_history() {
         "complete": true, "gpu_pending": false
       }));
     }
+
     fs::write(
       root.join("index.json"),
       json!({"version": 1, "session": 73, "captures": entries}).to_string(),
     )
     .unwrap();
+
     let reader = SessionReader::open(&root).unwrap();
     let mut output = Vec::new();
     reader
@@ -84,6 +88,7 @@ fn rolling_detail_requires_contiguous_counter_history() {
         .any(|event| event["ph"] == "C"),
       expected
     );
+
     output.clear();
     reader.export_trace(0..12_000_000, &mut output).unwrap();
     let result: Value = serde_json::from_slice(&output).unwrap();
@@ -102,6 +107,7 @@ fn rolling_detail_requires_contiguous_counter_history() {
         )
       })
       .collect();
+
     let mut expired = vec![(0, 1_000_000), (10_000_000, 12_000_000)];
     if !expected {
       expired.insert(1, (4_000_000, 8_000_000));
@@ -112,6 +118,7 @@ fn rolling_detail_requires_contiguous_counter_history() {
     assert_eq!(spans, expired);
     assert!(reader.summary().gaps.is_empty());
   }
+
   fs::remove_dir_all(root).unwrap();
 }
 
@@ -122,10 +129,12 @@ fn reader_only_clips_legacy_timestamps_and_deduplicates_windows() {
   let root =
     std::env::temp_dir().join(format!("lambda-window-{}", std::process::id()));
   fs::create_dir_all(&root).unwrap();
+
   let mut summary: Value =
     serde_json::from_slice(include_bytes!("fixtures/summary.json")).unwrap();
   summary["capture_count"] = json!(2);
   fs::write(root.join("summary.json"), summary.to_string()).unwrap();
+
   let marker = json!({
     "ph": "I", "name": "ready", "ts": 1000.25, "tid": 1, "pid": 1,
     "lambda": {"metric": 4, "frame": 1}
@@ -137,9 +146,9 @@ fn reader_only_clips_legacy_timestamps_and_deduplicates_windows() {
   // Overlap must deduplicate each draw independently of its neighbors.
   let draws = [1, 2].map(|draw| {
     json!({
-      "session":73,"frame":1,"submission":2,"pass":1,"draw":draw,
-      "submitted_ns":1000500,"label":"world","draw_support":"available",
-      "status":"measured","duration_ns":30*draw
+      "session": 73, "frame": 1, "submission": 2, "pass": 1, "draw": draw,
+      "submitted_ns": 1000500, "label": "world", "draw_support": "available",
+      "status": "measured", "duration_ns": 30 * draw
     })
   });
   let trace = json!({
@@ -147,6 +156,7 @@ fn reader_only_clips_legacy_timestamps_and_deduplicates_windows() {
                "gpu_draws": [draws[1], draws[0]]},
     "traceEvents": [scope, marker, marker]
   });
+
   let mut entries = Vec::new();
   for number in 1..=2 {
     let file = format!("captures/{number}/trace.json");
@@ -159,16 +169,19 @@ fn reader_only_clips_legacy_timestamps_and_deduplicates_windows() {
   }
   let index = json!({"version": 1, "session": 73, "captures": entries});
   fs::write(root.join("index.json"), index.to_string()).unwrap();
+
   let reader = SessionReader::open(&root).unwrap();
   // The UI and export must agree even if late results arrived in reverse.
   let frame = reader
     .frame(lambda_profiler::SessionId(73), lambda_profiler::FrameId(1))
     .unwrap();
   assert_eq!(frame.draws, draws);
+
   let mut bytes = Vec::new();
   reader
     .export_trace(1_000_250..1_000_750, &mut bytes)
     .unwrap();
+
   let output: Value = serde_json::from_slice(&bytes).unwrap();
   let events = output["traceEvents"].as_array().unwrap();
   assert_eq!(output["lambda"]["gpu_draws"], json!(draws));
@@ -178,8 +191,10 @@ fn reader_only_clips_legacy_timestamps_and_deduplicates_windows() {
   assert_eq!(events[0]["lambda"]["original_end_ns"], 12_000_000);
   assert_eq!(events[1], marker);
   assert_eq!(events[2], marker);
+
   assert!(reader.export_trace(10..10, &mut bytes).is_err());
   assert!(reader.export_trace(0..12_000_001, &mut bytes).is_err());
+
   fs::remove_dir_all(root.join("captures")).unwrap();
   assert!(reader
     .export_trace(1..10, &mut bytes)
@@ -285,6 +300,7 @@ mod segments {
       Some(Box::new(Late(ready.clone(), false))),
     )
     .unwrap();
+
     let mut producer = session.register("game").unwrap();
     let mut emit = |metric: &'static str, second: u64, payload: Payload| {
       assert!(producer.record_named(Event {
@@ -295,6 +311,7 @@ mod segments {
         payload
       }));
     };
+
     if continuous {
       emit("game.items", 39, Payload::Counter(1.0));
       emit("game.items", 41, Payload::Counter(4.0));
@@ -305,6 +322,7 @@ mod segments {
     emit("tick", 45, Payload::Marker);
     emit("tick", 45, Payload::Marker);
     emit("game.items", 47, Payload::Counter(7.0));
+
     if continuous {
       emit("right", 49, Payload::Marker);
     }
@@ -330,6 +348,7 @@ mod segments {
         child_count: 1,
       },
     );
+
     producer.report_loss(Stream::Physics, Timestamp(46 * SECOND));
     drop(producer);
     if continuous {
@@ -340,6 +359,7 @@ mod segments {
         std::thread::sleep(std::time::Duration::from_millis(1));
       }
     }
+
     ready.set(session.id()).unwrap();
     return session.stop().wait().unwrap();
   }
@@ -352,18 +372,22 @@ mod segments {
       std::env::temp_dir().join(format!("lambda-seven-{}", std::process::id()));
     let direct = record(&root, false);
     let full = record(&root, true);
+
     let reader = SessionReader::open(&full).unwrap();
     assert_eq!(reader.index().captures.len(), 4);
+
     let mut output = Vec::new();
     reader
       .export_trace(42 * SECOND..49 * SECOND, &mut output)
       .unwrap();
+
     let expected: Value =
       serde_json::from_slice(&fs::read(direct.join("trace.json")).unwrap())
         .unwrap();
     let actual: Value = serde_json::from_slice(&output).unwrap();
     let events = actual["traceEvents"].as_array().unwrap();
     assert_eq!(events.len(), 8);
+
     let direct_events = expected["traceEvents"].as_array().unwrap();
     assert_eq!(events.len(), direct_events.len());
     for (left, right) in events.iter().zip(direct_events) {
@@ -371,6 +395,7 @@ mod segments {
         assert_eq!(left[field], right[field], "{field}: {left} {right}");
       }
     }
+
     assert_eq!(events[1]["lambda"]["clipped_start"], true);
     assert_eq!(events[1]["lambda"]["clipped_end"], true);
     assert_eq!(events[2]["lambda"]["carried_from_ns"], 41 * SECOND);
@@ -380,6 +405,7 @@ mod segments {
     assert_eq!(events[4]["lambda"]["clipped_end"], true);
     assert_eq!(events[5]["name"], "tick");
     assert_eq!(events[6]["name"], "tick");
+
     assert_eq!(actual["lambda"]["gaps"], expected["lambda"]["gaps"]);
     let passes = actual["lambda"]["gpu_passes"].as_array().unwrap();
     let draws = actual["lambda"]["gpu_draws"].as_array().unwrap();
@@ -387,6 +413,7 @@ mod segments {
     assert_eq!(draws[0]["duration_ns"], 10);
     assert_eq!(draws[1]["draw"], 2);
     assert_eq!(draws[1]["duration_ns"], 20);
+
     let frame = reader.frame(reader.index().session, FrameId(700)).unwrap();
     assert_eq!(frame.draws, *draws);
     assert_eq!(frame.passes.len(), 1);
@@ -395,6 +422,7 @@ mod segments {
     assert_eq!(passes[0]["submitted_ns"], 47 * SECOND);
     assert_eq!(passes[0]["frame"], 700);
     assert!(passes[0].get("ts").is_none());
+
     let mut second = Vec::new();
     reader
       .export_trace(47 * SECOND..48 * SECOND, &mut second)
@@ -409,6 +437,7 @@ mod segments {
         .count(),
       1
     );
+
     if let Some(destination) = std::env::var_os("LAMBDA_TEST_RANGE_FIXTURE") {
       fs::write(root.join("export.json"), output).unwrap();
       fs::copy(direct.join("trace.json"), root.join("direct.json")).unwrap();

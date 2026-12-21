@@ -361,6 +361,7 @@ fn report(reports: [Report; 3]) -> Result<(), RenderError> {
   let mut first = None;
   let mut failures = 0;
   let mut complete = true;
+
   for result in reports {
     let (name, reason) = match result {
       Report::Clear => continue,
@@ -388,6 +389,7 @@ fn report(reports: [Report; 3]) -> Result<(), RenderError> {
       state.emit(Stream::Render, name, state.now(), Payload::Marker)
     });
   }
+
   active(|state| {
     let time = state.now();
     if complete {
@@ -407,6 +409,7 @@ fn report(reports: [Report; 3]) -> Result<(), RenderError> {
       );
     }
   });
+
   if let Some(reason) = first {
     return Err(RenderError::Configuration(reason));
   }
@@ -426,16 +429,19 @@ mod tests {
       ProfilerBuilder,
       SnapshotWindow,
     };
+
     let _reservation = TEST_SESSION.lock().unwrap();
     let root = std::env::temp_dir()
       .join(format!("lambda-rejected-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
+
     let profiler = ProfilerBuilder::new()
       .with_output_directory(&root)
       .with_render_error_tracking(true)
       .build()
       .unwrap();
     let recording = profiler.start().unwrap();
+
     {
       let mut batch = Batch::begin().unwrap();
       batch.counts.attempt();
@@ -447,11 +453,13 @@ mod tests {
         Report::Validation("destroyed buffer".into()),
       ])
       .unwrap_err();
-      assert!(
-        matches!(error, RenderError::Configuration(reason) if reason == "destroyed buffer")
-      );
+      assert!(matches!(
+        error,
+        RenderError::Configuration(reason) if reason == "destroyed buffer"
+      ));
     }
     recording.stop().unwrap().wait().unwrap();
+
     let snapshot = profiler.snapshot().unwrap();
     let value = |key| {
       snapshot
@@ -459,6 +467,7 @@ mod tests {
         .unwrap()
         .value
     };
+
     assert_eq!(value("render.backend_checks"), 1.0);
     assert_eq!(value("render.backend_errors"), 1.0);
     assert_eq!(value("render.encoded_instances"), 100.0);
@@ -466,6 +475,7 @@ mod tests {
     assert_eq!(value("render.failed_lists"), 1.0);
     assert_eq!(value("render.draws"), 0.0);
     assert_eq!(value("render.instances"), 0.0);
+
     std::fs::remove_dir_all(root).unwrap();
   }
 

@@ -223,6 +223,7 @@ impl Publisher {
       gpu: std::mem::take(&mut self.recent_gpu),
     };
     self.start_ns = summary.elapsed_ns;
+
     let session = summary.session;
     let last = finalized.then(|| Arc::new(recent.clone()));
     summary.last_publication = last.clone();
@@ -233,6 +234,7 @@ impl Publisher {
       summary,
       recent,
     });
+
     let previous = {
       let mut slot = self
         .destination
@@ -286,6 +288,7 @@ mod tests {
     };
     let mut dictionary = Dictionary::new(&[]);
     let mut writer = snapshots.begin(summary.session, &[Stream::Application]);
+
     let mut held = Vec::new();
     for period in 1..=1000 {
       let end = period * PERIOD_NS;
@@ -311,8 +314,10 @@ mod tests {
         assert!(snapshots.latest().is_none());
       }
     }
+
     assert_eq!(held[0].summary.counters[0].value, 1.0);
     held.pop();
+
     let latest = snapshots.latest().unwrap();
     assert_eq!(latest.sequence, 1000);
     assert_eq!(latest.summary.counters[0].samples, 1000);
@@ -324,6 +329,7 @@ mod tests {
       latest.summary.coverage[0].end_ns,
       Timestamp(1000 * PERIOD_NS)
     );
+
     let _next = snapshots.begin(SessionId(6), &[Stream::Runtime]);
     let _ = writer.publish(summary, &mut dictionary, true);
     drop(held);

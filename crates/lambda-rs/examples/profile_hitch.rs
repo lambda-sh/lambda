@@ -1,7 +1,12 @@
 //! Reproduce an 80 ms stall with a named GPU pass and application probes.
 //!
-//! Set `LAMBDA_PROFILE=automatic` and run
-//! `cargo run -p lambda-rs --release --example profile_hitch --features profiling`.
+//! Set `LAMBDA_PROFILE=automatic` and run the example.
+//!
+//! ```sh
+//! cargo run -p lambda-rs --release --example profile_hitch \
+//!   --features profiling
+//! ```
+//!
 //! Repeat with `LAMBDA_PROFILE=continuous`
 //! to retain all frames. With no launch setting the same game runs without
 //! recording, even when built without profiler support.

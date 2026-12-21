@@ -152,6 +152,7 @@ fn verify_application_thread(directory: &std::path::Path) {
     ])
     .build()
     .unwrap();
+
   let boundary = std::sync::Barrier::new(2);
   std::thread::scope(|threads| {
     threads.spawn(|| {
@@ -176,12 +177,15 @@ fn verify_application_thread(directory: &std::path::Path) {
     boundary.wait();
     completion.wait().unwrap();
   });
+
   let view = profiler.snapshot().unwrap();
   let totals = view.allocation_totals().unwrap().unwrap();
+
   assert_eq!(
     (totals.allocations, totals.frees, totals.skipped),
     (1, 1, 0)
   );
   assert_eq!((totals.allocated_bytes, totals.freed_bytes), (64, 64));
+
   println!("verified a 64-byte request on a second application thread");
 }

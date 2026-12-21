@@ -204,6 +204,7 @@ fn published_overlap(root: &Path) {
   trigger(&mut producer, 41, 47);
   marker(&mut producer, 48, "once");
   marker(&mut producer, 49, "right_edge");
+
   let deadline = Instant::now() + Duration::from_secs(5);
   while !directory.join("captures/1/trace.json").is_file() {
     assert!(
@@ -212,6 +213,7 @@ fn published_overlap(root: &Path) {
     );
     std::thread::sleep(Duration::from_millis(1));
   }
+
   let first = read(&directory, 1);
   assert_eq!(labels(&first), ["first", "once"]);
   let window = &first["lambda"]["window"];
@@ -220,13 +222,17 @@ fn published_overlap(root: &Path) {
   assert_eq!(window["requested_end_ns"], 49 * SECOND);
   assert_eq!(window["actual_end_ns"], 49 * SECOND);
   assert_eq!(window["automatic"]["reasons"], json!([hitch(41, 47)]));
+
   trigger(&mut producer, 53, 52);
   marker(&mut producer, 53, "second");
   trigger(&mut producer, 60, 59);
   NOW.store(61 * SECOND, Ordering::Release);
+
   drop(producer);
   session.stop().wait().unwrap();
+
   assert_eq!(read(&directory, 1), first);
+
   let second = read(&directory, 2);
   assert_eq!(labels(&second), ["right_edge", "second"]);
   let extension = &second["lambda"]["window"];
@@ -239,6 +245,7 @@ fn published_overlap(root: &Path) {
     window["automatic"]["capture"]
   );
   assert_eq!(extension["automatic"]["reasons"], json!([hitch(53, 52)]));
+
   let third = read(&directory, 3);
   let separate = &third["lambda"]["window"]["automatic"];
   assert_ne!(separate["capture"], window["automatic"]["capture"]);
@@ -256,11 +263,14 @@ fn bounded_parts(root: &Path) {
   for _ in 0..6 {
     marker(&mut producer, 8, "tail");
   }
+
   NOW.store(9 * SECOND, Ordering::Release);
   drop(producer);
   session.stop().wait().unwrap();
+
   let count = fs::read_dir(directory.join("captures")).unwrap().count() as u64;
   assert!(count > 3);
+
   let mut frames = Vec::new();
   let mut markers = Vec::new();
   for part in 1..=count {
@@ -286,6 +296,7 @@ fn bounded_parts(root: &Path) {
         .map(|reason| reason["frame"].as_u64().unwrap()),
     );
   }
+
   assert_eq!(frames, [1, 2, 3, 4, 5, 6, 7]);
   assert_eq!(
     markers,

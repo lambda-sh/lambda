@@ -59,12 +59,14 @@ pub(super) fn coverage(
   unavailable: &[(Range<u64>, CoverageStatus)],
 ) -> Vec<Coverage> {
   let mut result = Vec::new();
+
   for span in &summary.coverage {
     let mut start = span.start_ns.0.max(range.start);
     let end = span.end_ns.0.min(range.end);
     if start >= end {
       continue;
     }
+
     let mut append = |left, right, status| {
       if left < right {
         result.push(Coverage {
@@ -75,6 +77,7 @@ pub(super) fn coverage(
         });
       }
     };
+
     let first = unavailable.partition_point(|(gap, _)| gap.end <= start);
     for (gap, status) in &unavailable[first..] {
       if gap.start >= end {
@@ -91,6 +94,7 @@ pub(super) fn coverage(
     }
     append(start, end, span.status);
   }
+
   return result;
 }
 
@@ -105,6 +109,7 @@ pub(super) fn filter_counters(
   if window.carried.is_empty() {
     return;
   }
+
   let earliest = unavailable
     .iter()
     .rev()
@@ -122,6 +127,7 @@ pub(super) fn filter_counters(
       *bound = (*bound).max(span.end_ns.0);
     }
   }
+
   let bounds: HashMap<_, _> = summary
     .metrics
     .iter()

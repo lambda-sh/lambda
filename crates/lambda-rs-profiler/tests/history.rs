@@ -64,6 +64,7 @@ fn complete_history_outlives_its_trace() {
     Stream,
     Timestamp,
   };
+
   let root =
     std::env::temp_dir().join(format!("lambda-reopen-{}", std::process::id()));
   let snapshots = Snapshots::default();
@@ -91,6 +92,7 @@ fn complete_history_outlives_its_trace() {
       aggregation: Aggregation::Last,
     }],
   };
+
   let session = ManualSession::start_publishing(
     config,
     None,
@@ -101,6 +103,7 @@ fn complete_history_outlives_its_trace() {
   .unwrap();
   let identity = session.id();
   let mut producer = session.register("runtime").unwrap();
+
   let mut elapsed = 0;
   for frame in 1..=66_000 {
     let duration = if frame == 65_900 {
@@ -117,12 +120,15 @@ fn complete_history_outlives_its_trace() {
       payload: Payload::Counter(duration as f64),
     }));
   }
+
   drop(producer);
   let directory = session.stop().wait().unwrap();
+
   let reader = SessionReader::open(&directory).unwrap();
   let final_view = snapshots.latest().unwrap();
   assert!(final_view.finalized);
   assert_eq!(final_view.summary, *reader.summary());
+
   let summary = reader.summary();
   assert_eq!(summary.frames.count(), 66_000);
   assert!(summary.gaps.is_empty());
@@ -131,27 +137,33 @@ fn complete_history_outlives_its_trace() {
     Some([800, 600])
   );
   assert_eq!(summary.metrics[0].unit, "ns");
+
   assert_eq!(reader.index().captures.len(), 1);
   assert_eq!(reader.index().captures[0].first_frame, Some(FrameId(1)));
   assert_eq!(reader.index().captures[0].last_frame, Some(FrameId(66_000)));
+
   let peak = summary.frames.peak().unwrap();
   assert_eq!(peak.frame, FrameId(65_900));
   assert_eq!(peak.duration_ns, 80_000_000);
+
   let estimate = summary.frames.percentile(99).unwrap();
   assert!(estimate.estimated);
   let exact = reader.exact_percentile(99).unwrap().unwrap();
   assert_eq!(exact, 75_340);
   assert!(estimate.duration_ns.abs_diff(exact) * 500 <= exact);
+
   let linked = reader.frame(identity, peak.frame).unwrap();
   assert_eq!(linked.peak, Some(peak));
   assert_eq!(linked.events.len(), 1);
   assert_eq!(linked.events[0]["args"]["value"], 80_000_000.0);
+
   let trace = directory.join("trace.json");
   fs::write(&trace, br#"{"lambda":{"version":19}}"#).unwrap();
   let metadata_only = SessionReader::open(&directory).unwrap();
   let error = metadata_only.frame(identity, peak.frame).unwrap_err();
   assert_eq!(error.path, trace);
   assert!(error.reason.contains("unsupported trace version 19"));
+
   fs::remove_file(trace).unwrap();
   let history = SessionReader::open(&directory).unwrap();
   let result = history.frame(identity, peak.frame).unwrap();
@@ -159,5 +171,6 @@ fn complete_history_outlives_its_trace() {
   assert!(!result.available());
   assert_eq!(history.summary().frames.percentile(99), Some(estimate));
   assert_eq!(history.exact_percentile(99).unwrap(), None);
+
   fs::remove_dir_all(root).unwrap();
 }

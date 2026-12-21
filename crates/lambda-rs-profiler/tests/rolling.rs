@@ -110,9 +110,9 @@ fn frozen_history_survives_a_wrap_and_preserves_only_real_gaps() {
   assert_eq!(
     metadata["window"],
     json!({
-      "requested_start_ns":42*SECOND, "requested_end_ns":47*SECOND,
-      "actual_start_ns":42*SECOND, "actual_end_ns":47*SECOND,
-      "gpu_pending":false
+      "requested_start_ns": 42 * SECOND, "requested_end_ns": 47 * SECOND,
+      "actual_start_ns": 42 * SECOND, "actual_end_ns": 47 * SECOND,
+      "gpu_pending": false
     })
   );
   let gaps = metadata["gaps"].as_array().unwrap();

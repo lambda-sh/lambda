@@ -38,11 +38,13 @@ pub fn sample() -> Option<u64> {
       return Some(information.assume_init().pti_resident_size);
     }
   }
+
   #[cfg(target_os = "linux")]
   {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     return resident_bytes(&status);
   }
+
   #[cfg(windows)]
   {
     use windows::Win32::System::{
@@ -65,6 +67,7 @@ pub fn sample() -> Option<u64> {
     }
     return u64::try_from(counters.WorkingSetSize).ok();
   }
+
   #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
   return None;
 }

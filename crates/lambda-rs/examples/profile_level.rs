@@ -1,5 +1,9 @@
 //! Measure one level buffer in an application that installs its own wrapper.
-//! Run with `cargo run -p lambda-rs --example profile_level --features profiling-allocations`.
+//!
+//! ```sh
+//! cargo run -p lambda-rs --example profile_level \
+//!   --features profiling-allocations
+//! ```
 
 #![allow(clippy::needless_return)]
 

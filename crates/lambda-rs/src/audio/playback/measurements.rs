@@ -108,8 +108,9 @@ mod audited {
   // This allocator exists only in the test executable. Count operations
   // on the callback thread alone, independently of worker allocations.
   thread_local! {
-    static OPERATIONS:Cell<Option<usize>>=const {Cell::new(None)};
+    static OPERATIONS: Cell<Option<usize>> = const { Cell::new(None) };
   }
+
   /// Test allocator that counts operations only on the audited thread.
   struct Audit;
   #[global_allocator]
@@ -294,6 +295,7 @@ fn callback_overhead() {
   let (_, _, mut controller) = fixture();
   let mut output = Output([0.0; FRAMES * 2]);
   let mut intervals = Vec::with_capacity(10000);
+
   let profiler = match mode.as_str() {
     "off" if !cfg!(feature = "profiling-core") => None,
     "inactive" | "recording" if cfg!(feature = "profiling-audio") => Some(
@@ -306,9 +308,11 @@ fn callback_overhead() {
       "choose off without probes, inactive or recording with profiling-audio"
     ),
   };
+
   for _ in 0..256 {
     render(&mut controller, &mut output);
   }
+
   let recording = profiler
     .as_ref()
     .filter(|_| mode == "recording")
@@ -322,6 +326,7 @@ fn callback_overhead() {
     black_box(&output);
     intervals.push(u64::try_from(start.elapsed().as_nanos()).unwrap());
   }
+
   #[cfg(not(feature = "profiling-audio"))]
   assert!(recording.is_none());
   #[cfg(feature = "profiling-audio")]
@@ -338,6 +343,7 @@ fn callback_overhead() {
     );
     println!("Saved session {}", directory.display());
   }
+
   let checksum = output.0.iter().fold(0_u64, |value, sample| {
     value
       .wrapping_mul(31)
@@ -363,6 +369,7 @@ fn callback_overhead() {
 fn playback_operation_overhead() {
   const BATCHES: usize = 128;
   const OPERATIONS: usize = 256;
+
   let mode = std::env::var("LAMBDA_AUDIO_BENCH").unwrap();
   let builder = ProfilerBuilder::new()
     .with_limits(crate::profiling::RecordingLimits {
@@ -378,6 +385,7 @@ fn playback_operation_overhead() {
   }
   .build()
   .unwrap();
+
   let (mut context, _instance, _controller) = fixture();
   let mut intervals = Vec::with_capacity(BATCHES);
   let mut batch = || {
@@ -386,17 +394,21 @@ fn playback_operation_overhead() {
       context.set_master_volume(black_box(volume));
     }
   };
+
   for _ in 0..8 {
     batch();
   }
+
   let recording = profiler.start().unwrap();
   for _ in 0..BATCHES {
     let start = Instant::now();
     batch();
     intervals.push(u64::try_from(start.elapsed().as_nanos()).unwrap());
   }
+
   let directory = recording.stop().unwrap().wait().unwrap();
   assert_eq!(context.master_volume(), 0.75);
+
   let view = profiler.snapshot().unwrap();
   assert_eq!(view.dropped(ProfileStream::Audio), 0);
   let measured = view
@@ -404,6 +416,7 @@ fn playback_operation_overhead() {
     .map(|scope| scope.count);
   let expected = u64::try_from(BATCHES * OPERATIONS).unwrap();
   assert_eq!(measured, (mode == "detail").then_some(expected));
+
   println!("Saved session {}", directory.display());
   println!(
     "Report {}",

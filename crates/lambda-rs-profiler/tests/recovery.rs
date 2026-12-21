@@ -65,6 +65,7 @@ fn capture(
     None,
   )
   .unwrap();
+
   let directory = root.join(session.id().0.to_string());
   match fault {
     Fault::Index => fs::create_dir_all(directory.join("index.json")).unwrap(),
@@ -74,6 +75,7 @@ fn capture(
     }
     _ => {}
   }
+
   let mut producer = session.register("game").unwrap();
   for frame in 1..=7 {
     assert!(producer.record_named(Event {
@@ -84,6 +86,7 @@ fn capture(
       payload: Payload::Counter(frame as f64),
     }));
   }
+
   drop(producer);
   return (directory, snapshots, session.stop().wait());
 }
@@ -102,10 +105,12 @@ fn storage_errors(root: &Path, first_bytes: u64) {
     assert!(message.contains(reason), "{message}");
     assert!(message.contains(path.to_str().unwrap()), "{message}");
     assert!(message.contains("writable directory"));
+
     let SessionError::Continuous { last_saved, .. } = error else {
       panic!("expected a storage report")
     };
     assert_eq!(last_saved, (written != 0).then_some((10, 21)));
+
     let live = snapshots.latest().unwrap();
     assert!(live.finalized);
     let output = live.summary.continuous.unwrap();
@@ -116,6 +121,7 @@ fn storage_errors(root: &Path, first_bytes: u64) {
     assert_eq!(live.summary.counters[0].samples, 7);
     assert_eq!(live.summary.gaps[0].count, 7 - written);
     assert_eq!(live.summary.gaps[0].last, Timestamp(70));
+
     if written > 0 {
       let recovered = SessionReader::recover(&path).unwrap();
       assert_eq!(recovered.index().captures.len(), 1);
@@ -123,6 +129,7 @@ fn storage_errors(root: &Path, first_bytes: u64) {
       assert_eq!(recovered.frame(FrameId(1)).unwrap().events.len(), 1);
       assert!(!recovered.issues().is_empty());
     }
+
     if matches!(fault, Fault::Limit(_)) {
       assert_eq!(output.bytes, first_bytes);
       assert_eq!(SessionReader::open(&path).unwrap().summary(), &live.summary);

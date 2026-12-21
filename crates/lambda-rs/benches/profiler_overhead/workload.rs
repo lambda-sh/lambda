@@ -1,4 +1,5 @@
-//! Deterministic simulation and frame measurement shared with integration tests.
+//! Deterministic simulation and frame measurement shared with
+//! integration tests.
 
 #[cfg(feature = "physics-2d")]
 #[path = "physics.rs"]
@@ -91,6 +92,7 @@ fn configuration(
     .with_argument(Argument::new("--bench").with_type(ArgumentType::Boolean))
     .parse(arguments)
     .map_err(|error| error.to_string())?;
+
   let scene = parsed.get_string("--scene").unwrap_or_default();
   let mode = parsed.get_string("--mode").unwrap_or_default();
   let rendering = match scene.as_str() {
@@ -104,22 +106,37 @@ fn configuration(
       )
     }
   };
+
   match (mode.as_str(), cfg!(feature = "profiling-core")) {
     ("off", false) => {}
-    (_, true) if scene == "physics" && !cfg!(feature = "profiling-physics") =>
-      return Err("enable profiling-physics for the physics benchmark".into()),
-    ("detail", true) if scene == "physics" && cfg!(feature = "profiling-physics-detail") => {}
-    ("detail", true) if scene == "physics" =>
-      return Err("enable profiling-physics-detail for --mode detail".into()),
-    ("recording" | "inactive" | "rolling" | "automatic", true) if !rendering => {}
+    (_, true) if scene == "physics" && !cfg!(feature = "profiling-physics") => {
+      return Err("enable profiling-physics for the physics benchmark".into())
+    }
+    ("detail", true)
+      if scene == "physics" && cfg!(feature = "profiling-physics-detail") => {}
+    ("detail", true) if scene == "physics" => {
+      return Err("enable profiling-physics-detail for --mode detail".into())
+    }
+    ("recording" | "inactive" | "rolling" | "automatic", true)
+      if !rendering => {}
     ("inactive" | "rolling" | "automatic" | "errors" | "detail", true)
       if rendering && cfg!(feature = "profiling-render") => {}
     (_, false) => return Err("use --mode off or compile the profiler".into()),
-    (_, true) if rendering => return Err(
-      "enable profiling-render and choose inactive, rolling, automatic, detail or errors".into(),
-    ),
-    _ => return Err("choose inactive, recording, rolling or automatic with profiling-core".into()),
+    (_, true) if rendering => {
+      return Err(
+        "enable profiling-render and choose inactive, \
+         rolling, automatic, detail or errors"
+          .into(),
+      )
+    }
+    _ => {
+      return Err(
+        "choose inactive, recording, rolling or automatic with profiling-core"
+          .into(),
+      )
+    }
   }
+
   match parsed.get_i64("--frames") {
     Some(count @ 1..=MAXIMUM_FRAMES) => {
       return Ok((count as usize, mode, scene))

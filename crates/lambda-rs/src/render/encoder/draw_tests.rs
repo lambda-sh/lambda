@@ -51,6 +51,7 @@ fn context() -> RenderContext {
     .with_draw_timestamps(true)
     .build(&instance, None)
     .unwrap();
+
   let config = SurfaceConfig {
     width: 512,
     height: 512,
@@ -58,6 +59,7 @@ fn context() -> RenderContext {
     present_mode: PresentMode::Fifo,
     usage: TextureUsages::RENDER_ATTACHMENT,
   };
+
   return RenderContext {
     label: "draw verification".into(),
     instance,

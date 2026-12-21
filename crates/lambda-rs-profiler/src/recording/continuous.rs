@@ -111,6 +111,7 @@ impl Continuous {
       buffers.detail_capacity = capacity;
       buffers.detail_bytes = (capacity * size_of::<SegmentRecord>()) as u64;
     }
+
     let (sender, receiver) = sync_channel::<Batch>(WAITING);
     let writer = spawn_worker("lambda-segments", heap, move || {
       let mut catalog = Catalog {
@@ -118,6 +119,7 @@ impl Continuous {
         ..Default::default()
       };
       let mut definitions = BTreeMap::new();
+
       for mut batch in receiver {
         if catalog.error.is_none() {
           match catalog.write(
@@ -145,15 +147,18 @@ impl Continuous {
         }
         catalog.discard(&batch.records);
       }
+
       return catalog;
     })
     .map_err(SessionError::Recorder)?;
+
     summary.continuous = Some(SegmentStatistics {
       capacity,
       queue_capacity: WAITING,
       byte_limit,
       ..Default::default()
     });
+
     return Ok(Self {
       capacity,
       first_record: 0,
@@ -289,9 +294,11 @@ impl Catalog {
       fs::create_dir(&path)
         .map_err(|cause| SessionError::Storage { path, cause })?;
     }
+
     for metric in batch.additions.drain(..) {
       definitions.insert(metric.id, metric);
     }
+
     let mut required = BTreeSet::new();
     let mut producers = BTreeSet::new();
     for record in &batch.records {
@@ -314,6 +321,7 @@ impl Catalog {
         required.insert(event.metric);
       }
     }
+
     let threads = {
       let registry = names
         .lock()
@@ -329,6 +337,7 @@ impl Catalog {
         })
         .collect()
     };
+
     let (start_ns, end_ns, first_frame, last_frame) = bounds(&batch.records)
       .ok_or(SessionError::Invalid("invalid continuous time range"))?;
     let header = SegmentHeader {
@@ -348,6 +357,7 @@ impl Catalog {
       threads,
     };
     let entry = header.entry();
+
     let path = directory.join(&entry.path);
     let bytes =
       header
@@ -356,6 +366,7 @@ impl Catalog {
           path: path.clone(),
           cause,
         })?;
+
     if let Some(limit) = self.byte_limit {
       if bytes.len() as u64 > limit.saturating_sub(self.bytes) {
         return Err(SessionError::Storage {
@@ -367,9 +378,11 @@ impl Catalog {
         });
       }
     }
+
     trace::publish(&path, crate::segment::MAX_BYTES, |output| {
       output.write_all(&bytes)
     })?;
+
     self.bytes += bytes.len() as u64;
     self.written += header.count as u64;
     self.entries.push(entry);

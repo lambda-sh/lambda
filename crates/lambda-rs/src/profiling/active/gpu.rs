@@ -171,6 +171,7 @@ impl Submission {
     if !ManualSession::is_reserved() {
       return None;
     }
+
     return with_state(|state| {
       state.sender.as_ref()?;
       let frame = state.frame?;
@@ -186,6 +187,7 @@ impl Submission {
           }
         }
       };
+
       #[cfg(feature = "profiling-gpu-detail")]
       if state.owner.gpu_detail {
         encoder.enable_draw_timestamps();
@@ -278,6 +280,7 @@ impl Submission {
         batch.read_draws(&mut draw_times);
       }
     }
+
     #[cfg(feature = "profiling-gpu-detail")]
     let mut remaining = draw_times.as_slice();
     for (index, duration) in durations.into_iter().take(self.count).enumerate()
@@ -290,6 +293,7 @@ impl Submission {
         Some(duration_ns) => PassResult::Measured { duration_ns },
         None => PassResult::Invalid,
       });
+
       let pass = GpuPass {
         draw: None,
         exhausted_draws: 0,
@@ -306,6 +310,7 @@ impl Submission {
         thread: self.thread,
         submitted: self.submitted,
       };
+
       #[cfg(feature = "profiling-gpu-detail")]
       let mut pass = pass;
       #[cfg(feature = "profiling-gpu-detail")]
@@ -318,8 +323,10 @@ impl Submission {
           receive,
         );
       }
+
       receive(pass);
     }
+
     return true;
   }
 }

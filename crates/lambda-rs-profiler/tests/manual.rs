@@ -81,6 +81,7 @@ fn observations() -> [Event; 5] {
     time: Timestamp(10_500_250),
     payload: Payload::Marker,
   };
+
   return [
     Event {
       metric: MetricId(2),

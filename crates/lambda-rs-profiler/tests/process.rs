@@ -48,6 +48,7 @@ fn frames_and_shutdown_do_not_wait_for_process_samples() {
   let directory = std::env::temp_dir()
     .join(format!("lambda-process-worker-{}", std::process::id()));
   let snapshots = Snapshots::default();
+
   let (entered, blocked) = channel();
   let (release, resume) = channel();
   let mut first = true;
@@ -65,6 +66,7 @@ fn frames_and_shutdown_do_not_wait_for_process_samples() {
       return Some(42);
     },
   );
+
   let session = ManualSession::start_with_samples(
     ManualConfig {
       directory: directory.clone(),
@@ -81,6 +83,7 @@ fn frames_and_shutdown_do_not_wait_for_process_samples() {
   )
   .unwrap();
   let mut producer = session.register("test frames").unwrap();
+
   // Advance in whole query intervals until the second request is blocked.
   // The consumer may observe the first result on any polling cycle.
   let deadline = Instant::now() + Duration::from_secs(5);
@@ -93,6 +96,7 @@ fn frames_and_shutdown_do_not_wait_for_process_samples() {
     NOW.fetch_add(5_000_000, Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(1));
   }
+
   for frame in 1..=12 {
     assert!(producer.record_named(Event {
       stream: Stream::Runtime,
@@ -103,6 +107,7 @@ fn frames_and_shutdown_do_not_wait_for_process_samples() {
     }));
   }
   drop(producer);
+
   let live = loop {
     NOW.fetch_add(100_000_000, Ordering::SeqCst);
     if let Some(view) = snapshots.latest() {
@@ -128,6 +133,7 @@ fn frames_and_shutdown_do_not_wait_for_process_samples() {
     Some(live.summary.elapsed_ns - at_ns)
   );
   assert!(memory.age_ns(live.summary.elapsed_ns).unwrap() > memory.interval_ns);
+
   let completion = session.stop();
   while !completion.is_finished() {
     assert!(Instant::now() < deadline);
@@ -135,6 +141,7 @@ fn frames_and_shutdown_do_not_wait_for_process_samples() {
   }
   let saved = completion.wait().unwrap();
   release.send(()).unwrap();
+
   let summary =
     Summary::read(fs::File::open(saved.join("summary.json")).unwrap()).unwrap();
   assert_eq!(summary.process_memory.as_ref(), Some(memory));
@@ -143,5 +150,6 @@ fn frames_and_shutdown_do_not_wait_for_process_samples() {
     .counters
     .iter()
     .any(|value| value.samples == 12 && value.value == 12.0));
+
   fs::remove_dir_all(directory).unwrap();
 }

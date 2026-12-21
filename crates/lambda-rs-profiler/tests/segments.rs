@@ -81,6 +81,7 @@ fn mixed(root: &Path) {
     Some(Box::new(Device(identity.clone(), false))),
   )
   .unwrap();
+
   let mut writer = session.register("runtime").unwrap();
   let marker = Event {
     metric: "tick",
@@ -91,6 +92,7 @@ fn mixed(root: &Path) {
   };
   assert!(writer.record_named(marker));
   assert!(writer.record_named(marker));
+
   let payload = Payload::Scope {
     id: ScopeId(2),
     parent: Some(ScopeId(1)),
@@ -112,11 +114,14 @@ fn mixed(root: &Path) {
     },
     ..marker
   }));
+
   identity.set(session.id()).unwrap();
   drop(writer);
   let path = session.stop().wait().unwrap();
+
   let reader = SessionReader::open(&path).unwrap();
   assert_eq!(reader.index().captures.len(), 5);
+
   let frame = reader.frame(*identity.get().unwrap(), FrameId(7)).unwrap();
   assert_eq!(frame.events.len(), 4);
   let link = frame
@@ -129,6 +134,7 @@ fn mixed(root: &Path) {
   assert_eq!(frame.events[0]["name"], "update");
   assert_eq!(frame.events[0]["lambda"]["component"], 3);
   assert_eq!(frame.passes[0]["duration_ns"], 77);
+
   let mut scopes = 0;
   let mut devices = 0;
   for capture in &reader.index().captures {
@@ -146,6 +152,7 @@ fn mixed(root: &Path) {
       _ => {}
     }
   }
+
   assert_eq!((scopes, devices), (1, 1));
 }
 
@@ -161,6 +168,7 @@ fn throughput(root: &Path) {
     ..Default::default()
   })
   .unwrap();
+
   let mut producer = session.register("game").unwrap();
   for sample in 1..=16_384 {
     assert!(producer.record_named(Event {
@@ -171,9 +179,11 @@ fn throughput(root: &Path) {
       payload: Payload::Counter(sample as f64)
     }));
   }
+
   drop(producer);
   let directory = session.stop().wait().unwrap();
   let elapsed = start.elapsed();
+
   let reader = SessionReader::open(&directory).unwrap();
   let output = reader.summary().continuous.unwrap();
   assert_eq!(
@@ -182,6 +192,7 @@ fn throughput(root: &Path) {
   );
   assert_eq!(reader.index().captures.len(), 4);
   assert!(reader.summary().gaps.is_empty());
+
   for entry in &reader.index().captures {
     assert_eq!(
       Segment::open(directory.join(&entry.path))
@@ -191,8 +202,15 @@ fn throughput(root: &Path) {
       4096
     );
   }
-  println!("{} records, {} bytes, {:.0} records/s and {:.0} bytes/s including setup and finalization",
-  output.written,output.bytes,output.written as f64/elapsed.as_secs_f64(),output.bytes as f64/elapsed.as_secs_f64());
+
+  let seconds = elapsed.as_secs_f64();
+  let records_per_second = output.written as f64 / seconds;
+  let bytes_per_second = output.bytes as f64 / seconds;
+  println!(
+    "{} records, {} bytes, {records_per_second:.0} records/s and \
+     {bytes_per_second:.0} bytes/s including setup and finalization",
+    output.written, output.bytes
+  );
 }
 
 /// Four full batches and a partial tail fit even if the disk worker
@@ -218,6 +236,7 @@ fn independent_segments_match_original_observations() {
     }],
     ..Default::default()
   };
+
   let start = Instant::now();
   let session = ManualSession::start_publishing(
     config,
@@ -229,6 +248,7 @@ fn independent_segments_match_original_observations() {
   .unwrap();
   let identity = session.id();
   let mut producer = session.register("runtime").unwrap();
+
   let mut time = 0;
   let mut expected = Vec::new();
   for frame in 1..=13 {
@@ -243,17 +263,21 @@ fn independent_segments_match_original_observations() {
     assert!(producer.record(event));
     expected.push(SegmentRecord::Host(producer.thread(), event));
   }
+
   drop(producer);
   let path = session.stop().wait().unwrap();
   let elapsed = start.elapsed();
+
   assert!(!path.join("trace.json").exists());
   let reader = SessionReader::open(&path).unwrap();
   assert_eq!(reader.summary(), &snapshots.latest().unwrap().summary);
+
   let statistics = reader.summary().continuous.unwrap();
   assert_eq!((statistics.written, statistics.dropped), (13, 0));
   assert_eq!(reader.index().captures.len(), 5);
   assert_eq!(reader.exact_percentile(99).unwrap(), Some(113));
   assert_eq!(reader.frame(identity, FrameId(12)).unwrap().events.len(), 1);
+
   let mut bytes = 0;
   let mut records = Vec::new();
   for (position, entry) in reader.index().captures.iter().enumerate() {
@@ -262,6 +286,7 @@ fn independent_segments_match_original_observations() {
     let standalone = root.join("standalone.lps");
     fs::copy(&file, &standalone).unwrap();
     let segment = Segment::open(&standalone).unwrap();
+
     let header = segment.header;
     assert_eq!(header.number, position as u64 + 1);
     assert_eq!(header.session, identity);
@@ -279,7 +304,9 @@ fn independent_segments_match_original_observations() {
       (header.start_ns, header.end_ns),
       (entry.start_ns, entry.end_ns)
     );
+
     records.extend(segment.records);
+
     let mut damaged = fs::read(&standalone).unwrap();
     let last = damaged.len() - 5;
     damaged[last] ^= 1;
@@ -289,6 +316,7 @@ fn independent_segments_match_original_observations() {
       .reason
       .contains("checksum"));
   }
+
   assert_eq!(statistics.bytes, bytes);
   assert_eq!(records, expected);
   println!(
@@ -297,9 +325,11 @@ fn independent_segments_match_original_observations() {
     elapsed,
     bytes as f64 / elapsed.as_secs_f64()
   );
+
   if let Some(output) = std::env::var_os("LAMBDA_TEST_SEGMENT_FIXTURE") {
     fs::rename(&path, output).unwrap();
   }
+
   mixed(&root);
   throughput(&root);
   fs::remove_dir_all(root).unwrap();

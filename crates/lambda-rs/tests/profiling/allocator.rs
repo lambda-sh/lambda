@@ -192,6 +192,7 @@ fn exercise(allocator: &impl GlobalAlloc) {
 #[test]
 fn allocator_contract() {
   const MODE: &str = "LAMBDA_TEST_ALLOCATOR_MODE";
+
   match std::env::var(MODE).as_deref() {
     Ok("direct") => exercise(&Controlled),
     Ok("installed") => {

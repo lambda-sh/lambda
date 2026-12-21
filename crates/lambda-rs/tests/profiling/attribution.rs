@@ -64,13 +64,16 @@ fn record(root: &Path, timing: bool, totals: bool) {
   if totals {
     streams.push(ProfileStream::Allocations);
   }
+
   let profiler = ProfilerBuilder::new()
     .with_output_directory(root)
     .with_streams(&streams)
     .build()
     .unwrap();
+
   let boundary = Barrier::new(2);
   let transfer = AtomicPtr::new(ptr::null_mut());
+
   let path = std::thread::scope(|threads| {
     threads.spawn(|| {
       boundary.wait();
@@ -86,6 +89,7 @@ fn record(root: &Path, timing: bool, totals: bool) {
       boundary.wait();
       boundary.wait();
     });
+
     boundary.wait();
     let recording = profiler.start().unwrap();
     {
@@ -104,10 +108,12 @@ fn record(root: &Path, timing: bool, totals: bool) {
       boundary.wait();
       boundary.wait();
     }
+
     let completion = recording.stop().unwrap();
     boundary.wait();
     return completion.wait().unwrap();
   });
+
   let snapshot = profiler.snapshot().unwrap();
   assert_eq!(snapshot.dropped(ProfileStream::AllocationScopes), 0);
   let mut groups = snapshot
@@ -125,12 +131,14 @@ fn record(root: &Path, timing: bool, totals: bool) {
       (Some("game.parent"), Some(ProfileStream::Application), 2, 96),
     ]
   );
+
   let activity = snapshot.allocation_totals().unwrap();
   assert_eq!(activity.is_some(), totals);
   if let Some(activity) = activity {
     assert_eq!((activity.allocations, activity.frees), (5, 5));
     assert_eq!((activity.allocated_bytes, activity.freed_bytes), (496, 496));
   }
+
   let summary: Value =
     serde_json::from_reader(fs::File::open(path.join("summary.json")).unwrap())
       .unwrap();
@@ -147,6 +155,7 @@ fn record(root: &Path, timing: bool, totals: bool) {
   );
   assert!(summary["gaps"].as_array().unwrap().is_empty());
   assert_eq!(summary.get("heap").is_some(), totals);
+
   println!("verified attribution {}", summary["allocation_scopes"]);
 }
 

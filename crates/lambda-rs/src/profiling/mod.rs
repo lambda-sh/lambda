@@ -13,7 +13,9 @@
 //!   runtimes::ApplicationRuntimeBuilder,
 //! };
 //!
-//! # fn configure(builder: ApplicationRuntimeBuilder) -> Result<(), ProfilerError> {
+//! # fn configure(
+//! #   builder: ApplicationRuntimeBuilder,
+//! # ) -> Result<(), ProfilerError> {
 //! let profiler = ProfilerBuilder::from_env().build()?;
 //! let runtime = builder.with_profiler(profiler.clone()).build();
 //! lambda::runtime::start_runtime(runtime);
@@ -616,6 +618,7 @@ impl Profiler {
   pub fn start(&self) -> Result<Recording, ProfilerError> {
     #[cfg(not(feature = "profiling-core"))]
     return Err(ProfilerError::Unavailable);
+
     #[cfg(feature = "profiling-core")]
     {
       if self.mode == CaptureMode::Off {
@@ -623,6 +626,7 @@ impl Profiler {
           "profiling is off, select manual to start a recording".into(),
         ));
       }
+
       // Take the opening balance before preparing recorder-owned storage.
       #[cfg(all(
         feature = "profiling-heap-baseline",
@@ -633,6 +637,7 @@ impl Profiler {
         )
       ))]
       let opening = allocator::startup::STARTUP.read();
+
       #[cfg(feature = "profiling-allocation-scopes")]
       let names = self.allocation_scopes.then(allocator::scopes::names);
       #[cfg(any(
@@ -660,6 +665,7 @@ impl Profiler {
         feature = "profiling-allocation-scopes"
       )))]
       let heap = None;
+
       let clock = lambda_platform::time::nanosecond_clock();
       #[cfg(feature = "profiling-gpu")]
       let (sender, source) = self.gpu.then(gpu::channel).unzip();
@@ -669,6 +675,7 @@ impl Profiler {
       });
       #[cfg(not(feature = "profiling-gpu"))]
       let source = None;
+
       let streams: Vec<_> = [
         (ProfileStream::Application, self.application),
         #[cfg(feature = "profiling-allocations")]
@@ -704,6 +711,7 @@ impl Profiler {
       .filter(|(_, enabled)| *enabled)
       .map(|(stream, _)| snapshot::source(stream))
       .collect();
+
       #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
       let (registration, samples) = if self.audio {
         let (registration, source) = audio::callback::prepare()?;
@@ -716,6 +724,7 @@ impl Profiler {
         feature = "audio-output-device"
       )))]
       let samples = None;
+
       #[cfg(feature = "profiling-resources")]
       let process = self.process_interval.map(|interval| {
         return lambda_profiler::recording::ProcessSampler::new(
@@ -726,6 +735,7 @@ impl Profiler {
       });
       #[cfg(not(feature = "profiling-resources"))]
       let process = None;
+
       let session = ManualSession::start_with_samples(
         (*self.config).clone(),
         clock,
@@ -739,6 +749,7 @@ impl Profiler {
         },
       )
       .map_err(translate)?;
+
       active::attach(
         &session,
         self,
@@ -747,18 +758,21 @@ impl Profiler {
         #[cfg(feature = "profiling-gpu")]
         sender,
       )?;
+
       #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
       if let Some(registration) = registration {
         registration.activate(session.clock());
       }
       // Release setup storage before opening the heap measurement window.
       drop(streams);
+
       #[cfg(any(
         feature = "profiling-allocations",
         feature = "profiling-allocation-stacks",
         feature = "profiling-allocation-scopes"
       ))]
       allocator::totals::activate(heap_ticket);
+
       return Ok(Recording {
         session: Some(session),
         local: PhantomData,
@@ -855,7 +869,9 @@ impl CaptureCompletion {
   ) -> Result<Self, ProfilerError> {
     let saver = handle.ok_or_else(|| {
       ProfilerError::Invalid(
-        "start rolling or automatic recording on this thread before saving history".into(),
+        "start rolling or automatic recording on this thread \
+         before saving history"
+          .into(),
       )
     })?;
     return Ok(Self {

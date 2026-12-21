@@ -216,6 +216,7 @@ fn concurrent_drain_accounts_for_each_stream() {
   })
   .unwrap();
   let mut producer = recorder.register().unwrap();
+
   let mut expected = Vec::new();
   let mut rejected = [0_u64; 2];
   for index in 0..50_000 {
@@ -231,7 +232,9 @@ fn concurrent_drain_accounts_for_each_stream() {
       rejected[(index % 2) as usize] += 1;
     }
   }
+
   recorder.finish().unwrap();
+
   let mut delivered = Vec::new();
   let mut lost = [0_u64; 2];
   for observation in observations {
@@ -258,6 +261,7 @@ fn concurrent_drain_accounts_for_each_stream() {
       }
     }
   }
+
   assert_eq!(delivered, expected);
   assert_eq!(lost, rejected);
   assert_eq!(delivered.len() as u64 + lost.iter().sum::<u64>(), 50_000);

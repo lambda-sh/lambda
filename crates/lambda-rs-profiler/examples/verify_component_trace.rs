@@ -24,6 +24,7 @@ fn main() -> Result<(), Box<dyn Error>> {
   let directory =
     PathBuf::from(arguments.next().ok_or("provide a session directory")?);
   let failed = arguments.any(|argument| argument == "--fail-first-update");
+
   let summary = Summary::read(File::open(directory.join("summary.json"))?)?;
   let trace: Value =
     serde_json::from_reader(File::open(directory.join("trace.json"))?)?;
@@ -33,12 +34,14 @@ fn main() -> Result<(), Box<dyn Error>> {
   {
     return Err("mismatched session or incomplete recording".into());
   }
+
   let events = trace["traceEvents"].as_array().ok_or("missing events")?;
   let find = |frame: u64, name: &str| {
     return events.iter().find(|event| {
       event["lambda"]["frame"] == frame && event["name"] == name
     });
   };
+
   if failed
     && (find(1, "minimal.update_failed").is_none()
       || find(1, "runtime.component.update").is_none()
@@ -47,6 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     return Err("failed update did not skip render preparation".into());
   }
   let frame = if failed { 2 } else { 1 };
+
   let work = find(frame, "runtime.frame_work").ok_or("missing frame")?;
   let update =
     find(frame, "runtime.component.update").ok_or("missing update")?;
@@ -55,6 +59,7 @@ fn main() -> Result<(), Box<dyn Error>> {
   let child = find(frame, "minimal.simulation").ok_or("missing child")?;
   let counter = find(frame, "minimal.steps").ok_or("missing counter")?;
   let marker = find(frame, "minimal.catch_up").ok_or("missing marker")?;
+
   if update["lambda"]["component"] != 1
     || render["lambda"]["component"] != 1
     || child["lambda"]["component"] != 1
@@ -67,6 +72,7 @@ fn main() -> Result<(), Box<dyn Error>> {
   {
     return Err("component attribution or application probes disagree".into());
   }
+
   for name in [
     "runtime.frame_work",
     "runtime.component.update",
@@ -94,6 +100,7 @@ fn main() -> Result<(), Box<dyn Error>> {
       return Err(format!("summary disagrees with trace for {name}").into());
     }
   }
+
   println!(
     "Verified session {}, frame {frame}, component 1, {} events",
     summary.session.0,

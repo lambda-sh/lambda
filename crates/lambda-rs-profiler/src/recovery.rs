@@ -120,12 +120,14 @@ fn inventory(
 ) -> Result<BTreeSet<usize>, ReadError> {
   let failure = |cause| ReadError::new(directory, cause);
   let mut numbers = BTreeSet::new();
+
   if !fs::symlink_metadata(directory).map_err(failure)?.is_dir() {
     return Err(ReadError::new(
       directory,
       "expected a local segments directory",
     ));
   }
+
   for (position, item) in fs::read_dir(directory).map_err(failure)?.enumerate()
   {
     if position > INDEX_LIMIT {
@@ -154,6 +156,7 @@ fn inventory(
       "skipped partial or noncanonical segment",
     ));
   }
+
   return Ok(numbers);
 }
 
@@ -176,6 +179,7 @@ impl SessionReader {
   ) -> Result<RecoveredSession, ReadError> {
     let root = directory.as_ref().to_owned();
     let mut issues = Vec::new();
+
     let path = root.join("summary.json");
     let mut identity = None;
     let mut expected = 0;
@@ -205,6 +209,7 @@ impl SessionReader {
       }
       Err(error) => issues.push(error),
     }
+
     let path = root.join("index.json");
     match checkpoint(&path) {
       Ok(index) if identity.is_none_or(|session| session == index.session) => {
@@ -216,6 +221,7 @@ impl SessionReader {
       }
       Err(error) => issues.push(error),
     }
+
     let folder = root.join("segments");
     let files = if identity.is_some()
       && !folder
@@ -233,6 +239,7 @@ impl SessionReader {
         .and_then(|name| name.parse::<u64>().ok())
         .map(SessionId);
     }
+
     let mut captures = Vec::new();
     let mut next = 0;
     for number in 1..=expected.max(files.last().copied().unwrap_or(0)) {
@@ -241,6 +248,7 @@ impl SessionReader {
         issues.push(ReadError::new(&path, "gap: missing complete segment"));
         continue;
       }
+
       let header = match Segment::open(&path) {
         Ok(segment) => segment.header,
         Err(error) => {
@@ -258,6 +266,7 @@ impl SessionReader {
         ));
         continue;
       }
+
       identity = Some(header.session);
       if header.first_record > next {
         issues.push(ReadError::new(
@@ -265,9 +274,11 @@ impl SessionReader {
           format!("gap: missing records [{next}, {})", header.first_record),
         ));
       }
+
       next = header.first_record + header.count as u64;
       captures.push(header.entry());
     }
+
     let session = identity.ok_or_else(|| {
       ReadError::new(
         &folder,
@@ -280,6 +291,7 @@ impl SessionReader {
         "recovered complete files beyond the last checkpoint",
       ));
     }
+
     return Ok(RecoveredSession {
       root,
       index: SessionIndex {

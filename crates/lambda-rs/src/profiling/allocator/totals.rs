@@ -235,7 +235,8 @@ pub(super) fn finish(ticket: u64, change: Change) {
 /// Identify missing wrapper support using the same signal as admission.
 pub(in crate::profiling) fn diagnostic() -> Option<&'static str> {
   return (!OBSERVED.load(Acquire)).then_some(
-    "install ProfilingAllocator around the application's global allocator to record the selected heap streams",
+    "install ProfilingAllocator around the application's \
+     global allocator to record the selected heap streams",
   );
 }
 
@@ -260,9 +261,11 @@ pub(in crate::profiling) fn prepare(
     #[cfg(feature = "profiling-allocation-scopes")]
     published: std::cell::Cell::new(None),
   };
+
   if diagnostic().is_some() {
     return Ok((0, Box::new(source(None))));
   }
+
   let generation = GENERATION
     .try_update(Relaxed, Relaxed, |current| {
       return (current < u64::MAX / BANK_COUNT as u64).then(|| current + 1);
@@ -291,6 +294,7 @@ pub(in crate::profiling) fn prepare(
       return Ok((ticket, Box::new(source)));
     }
   }
+
   return Err(ProfilerError::Recording(
     "heap counters are still draining, wait for an earlier recording".into(),
   ));

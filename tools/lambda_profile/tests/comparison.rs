@@ -159,9 +159,11 @@ fn render_pass_keys_survive_without_admitting_paths() {
     {"stream": "runtime", "start_ns": 0, "end_ns": 100, "status": "complete"},
     {"stream": "render", "start_ns": 0, "end_ns": 100, "status": "complete"}
   ]);
+
   let keys = ["render.pass/offscreen", "render.pass/surface"];
   session["metrics"][0]["stream"] = json!("render");
   session["metrics"][0]["key"] = json!(keys[0]);
+
   let mut second = session["metrics"][0].clone();
   second["key"] = json!(keys[1]);
   second["id"] = json!(2);
@@ -169,13 +171,16 @@ fn render_pass_keys_survive_without_admitting_paths() {
   session["scopes"].as_array_mut().unwrap().push(json!({
     "metric": 2, "count": 1, "inclusive_ns": 30, "self_ns": 30
   }));
+
   publish(&root, &session);
+
   run(&root, &["baseline", "latest", "--out", "passes.json"], 0);
   let output = run(
     &root,
     &["compare", "latest", "passes.json", "--json", "--strict"],
     0,
   );
+
   let report: Value = serde_json::from_slice(&output.stdout).unwrap();
   let changes = report["changes"].as_array().unwrap();
   for key in keys {
@@ -200,6 +205,7 @@ fn render_pass_keys_survive_without_admitting_paths() {
     run(&root, &["baseline", "latest", "--out", "unsafe.json"], 1);
     assert!(!root.join("unsafe.json").exists());
   }
+
   // A user counter or an unrelated stream cannot claim this namespace.
   session["metrics"][0]["key"] = json!(keys[0]);
   for (index, stream, key) in [
@@ -213,5 +219,6 @@ fn render_pass_keys_survive_without_admitting_paths() {
     run(&root, &["baseline", "latest", "--out", "unsafe.json"], 1);
     assert!(!root.join("unsafe.json").exists());
   }
+
   fs::remove_dir_all(root).unwrap();
 }

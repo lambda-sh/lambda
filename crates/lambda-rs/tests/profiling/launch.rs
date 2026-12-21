@@ -177,9 +177,10 @@ fn reject_invalid_limits() {
       max_events,
     };
     let result = ProfilerBuilder::new().with_limits(limits).build();
-    assert!(
-      matches!(result, Err(ProfilerError::Invalid(reason)) if reason.contains(field))
-    );
+    assert!(matches!(
+      result,
+      Err(ProfilerError::Invalid(reason)) if reason.contains(field)
+    ));
   }
 }
 
@@ -216,9 +217,10 @@ fn invalid_settings(root: &Path, field: &str) {
     .unwrap();
   let recording = host.start().unwrap();
   let invalid = ProfilerBuilder::from_env().build();
-  assert!(
-    matches!(invalid, Err(ProfilerError::Invalid(reason)) if reason.contains(field))
-  );
+  assert!(matches!(
+    invalid,
+    Err(ProfilerError::Invalid(reason)) if reason.contains(field)
+  ));
   assert!(matches!(host.start(), Err(ProfilerError::Busy)));
   profiling::marker!("preserved");
   let path = recording.stop().unwrap().wait().unwrap();
@@ -231,6 +233,7 @@ fn invalid_settings(root: &Path, field: &str) {
 fn exercise(case: &str) {
   let root =
     std::env::temp_dir().join(format!("lambda-launch-{}", std::process::id()));
+
   match case {
     "default" | "off" => {
       let profiler = ProfilerBuilder::from_env().build().unwrap();
@@ -280,6 +283,7 @@ fn exercise(case: &str) {
         .with_segment_byte_limit(1)
         .build()
         .is_err());
+
       let limited = ProfilerBuilder::from_env()
         .with_streams(&[ProfileStream::Application])
         .with_segment_byte_limit(1)
@@ -292,9 +296,11 @@ fn exercise(case: &str) {
         message.contains("segment byte limit 1")
           && message.contains("No segment saved")
       );
+
       let view = limited.snapshot().unwrap();
       assert_eq!(view.dropped(ProfileStream::Application), 1);
       assert_eq!(view.continuous_output().unwrap().unsaved, 1);
+
       let profiler = ProfilerBuilder::from_env()
         .with_streams(&[ProfileStream::Application])
         .with_limits(RecordingLimits {
@@ -305,6 +311,7 @@ fn exercise(case: &str) {
         .build()
         .unwrap();
       assert_eq!(profiler.mode(), CaptureMode::Continuous);
+
       let recording = profiler.start().unwrap();
       assert!(recording.save_recent().is_err());
       for value in 1..=7 {
@@ -312,6 +319,7 @@ fn exercise(case: &str) {
       }
       let directory = recording.stop().unwrap().wait().unwrap();
       assert!(!directory.join("trace.json").exists());
+
       let reader = profiling::SessionReader::open(&directory).unwrap();
       let output = reader.snapshot().continuous_output().unwrap();
       assert_eq!(
@@ -320,6 +328,7 @@ fn exercise(case: &str) {
       );
       assert_eq!((output.segments, output.records, output.dropped), (4, 7, 0));
       assert!(output.bytes > 0);
+
       let recovery = profiling::SessionReader::recover(&directory).unwrap();
       assert_eq!(recovery.session_id(), reader.snapshot().session_id());
       assert_eq!(recovery.issues().count(), 0);
@@ -333,6 +342,7 @@ fn exercise(case: &str) {
           .samples,
         7
       );
+
       fs::remove_dir_all(directory.parent().unwrap()).unwrap();
       return;
     }
@@ -342,12 +352,14 @@ fn exercise(case: &str) {
       let profiler = ProfilerBuilder::from_env().build().unwrap();
       assert_eq!(profiler.mode(), CaptureMode::Rolling);
       assert!(profiler.save_recent().is_err());
+
       let recording = profiler.start().unwrap();
       let other = ProfilerBuilder::new()
         .with_mode(CaptureMode::Rolling)
         .build()
         .unwrap();
       assert!(other.save_recent().is_err());
+
       profiling::marker!("first");
       let path = profiler.clone().save_recent().unwrap().wait().unwrap();
       let trace: serde_json::Value =
@@ -360,6 +372,7 @@ fn exercise(case: &str) {
           .unwrap()
           < 0
       );
+
       assert!(matches!(other.start(), Err(ProfilerError::Busy)));
       profiling::marker!("second");
       let last = recording.save_recent().unwrap();
@@ -368,6 +381,7 @@ fn exercise(case: &str) {
       assert_ne!(path, last.wait().unwrap());
       assert!(directory.join("summary.json").is_file());
       assert!(profiler.save_recent().is_err());
+
       fs::remove_dir_all(output).unwrap();
       return;
     }
@@ -395,6 +409,7 @@ fn exercise(case: &str) {
     "empty-directory" => invalid_settings(&root, "LAMBDA_PROFILE_DIR"),
     _ => invalid_settings(&root, "LAMBDA_PROFILE"),
   }
+
   fs::remove_dir_all(root).unwrap();
 }
 
@@ -404,6 +419,7 @@ fn exercise(case: &str) {
 fn detail_selection_checks_the_enabled_streams() {
   let requested =
     || ProfilerBuilder::new().with_detail(&[ProfileStream::Runtime]);
+
   assert!(requested()
     .with_streams(&[ProfileStream::Application])
     .build()
@@ -413,6 +429,7 @@ fn detail_selection_checks_the_enabled_streams() {
     requested().build().is_ok(),
     cfg!(feature = "profiling-runtime-detail")
   );
+
   let physics =
     || ProfilerBuilder::new().with_detail(&[ProfileStream::Physics]);
   assert_eq!(
@@ -426,6 +443,7 @@ fn detail_selection_checks_the_enabled_streams() {
     .with_streams(&[ProfileStream::Application])
     .build()
     .is_err());
+
   let audio = || ProfilerBuilder::new().with_detail(&[ProfileStream::Audio]);
   assert_eq!(
     audio().build().is_ok(),
@@ -438,6 +456,7 @@ fn detail_selection_checks_the_enabled_streams() {
     .with_streams(&[ProfileStream::Application])
     .build()
     .is_err());
+
   let draws = || ProfilerBuilder::new().with_detail(&[ProfileStream::Gpu]);
   assert_eq!(
     draws().build().is_ok(),
@@ -451,6 +470,7 @@ fn detail_selection_checks_the_enabled_streams() {
     draws().with_gpu_timestamps(false).build().is_ok(),
     cfg!(feature = "profiling-gpu-detail")
   );
+
   let render = || ProfilerBuilder::new().with_detail(&[ProfileStream::Render]);
   assert_eq!(
     render().build().is_ok(),
@@ -470,6 +490,7 @@ fn detail_selection_checks_the_enabled_streams() {
       feature = "profiling-runtime-detail"
     ))
   );
+
   assert!(ProfilerBuilder::new()
     .with_detail(&[ProfileStream::Application])
     .build()
@@ -483,6 +504,7 @@ fn launch_configuration() {
     exercise(&case);
     return;
   }
+
   for (case, policy) in [
     ("default", None),
     ("off", Some("off")),
@@ -588,6 +610,7 @@ fn missing_allocator_preserves_application_work() {
     );
     return;
   }
+
   let directory = std::env::temp_dir()
     .join(format!("lambda-no-allocator-{}", std::process::id()));
   let profiler = ProfilerBuilder::new()
@@ -606,9 +629,11 @@ fn missing_allocator_preserves_application_work() {
     .allocator_diagnostic()
     .unwrap()
     .contains("ProfilingAllocator"));
+
   let recording = profiler.start().unwrap();
   profiling::counter!("test.frames", 12);
   let path = recording.stop().unwrap().wait().unwrap();
+
   let view = profiler.snapshot().unwrap();
   assert!(view
     .allocation_totals()
@@ -630,9 +655,11 @@ fn missing_allocator_preserves_application_work() {
       .value,
     12.0
   );
+
   let saved: serde_json::Value =
     serde_json::from_reader(fs::File::open(path.join("summary.json")).unwrap())
       .unwrap();
+
   #[cfg(feature = "profiling-allocation-scopes")]
   {
     assert!(view.allocation_scopes().is_err());
@@ -662,8 +689,10 @@ fn missing_allocator_preserves_application_work() {
       profiling::StreamStatus::Unsupported
     );
   }
+
   assert_eq!(saved["heap"]["status"], "missing_allocator");
   assert!(saved["heap"].get("allocations").is_none());
+
   let disabled = ProfilerBuilder::new()
     .with_output_directory(&directory)
     .with_streams(&[ProfileStream::Application])
@@ -676,6 +705,7 @@ fn missing_allocator_preserves_application_work() {
     .allocation_totals()
     .unwrap()
     .is_none());
+
   fs::remove_dir_all(directory).unwrap();
   println!("verified missing allocator");
 }
@@ -684,7 +714,9 @@ fn missing_allocator_preserves_application_work() {
 #[test]
 fn stack_capture_requires_valid_policy_and_selection() {
   use profiling::AllocationStackPolicy;
+
   let valid = AllocationStackPolicy::default();
+
   assert_eq!(
     ProfilerBuilder::new()
       .with_allocation_stacks(valid)
@@ -697,6 +729,7 @@ fn stack_capture_requires_valid_policy_and_selection() {
     .with_streams(&[ProfileStream::Application])
     .build()
     .is_err());
+
   for policy in [
     AllocationStackPolicy { every: 0, ..valid },
     AllocationStackPolicy { depth: 0, ..valid },
@@ -739,6 +772,7 @@ fn streams_require_individual_features() {
     ProfilerBuilder::new().with_streams(&[]).build(),
     Err(ProfilerError::Invalid(_))
   ));
+
   for (stream, compiled) in [
     (ProfileStream::Application, true),
     (

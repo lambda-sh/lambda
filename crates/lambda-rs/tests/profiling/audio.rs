@@ -61,10 +61,12 @@ fn decode_preserves_samples() {
     );
     return;
   }
+
   let expected = samples();
   assert!(!expected.is_empty());
   let root =
     std::env::temp_dir().join(format!("lambda-decode-{}", std::process::id()));
+
   for stream in [ProfileStream::Application, ProfileStream::Audio] {
     let profiler = ProfilerBuilder::new()
       .with_output_directory(&root)
@@ -92,6 +94,7 @@ fn decode_preserves_samples() {
       );
     }
   }
+
   fs::remove_dir_all(root).unwrap();
   println!("verified decoding");
 }

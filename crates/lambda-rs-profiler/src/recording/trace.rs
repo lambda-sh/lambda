@@ -229,6 +229,7 @@ pub(super) fn write_trace(
     metrics
       .insert(metric.id, (metric.key.as_str(), metric.kind, metric.stream));
   }
+
   // Scope guards report at exit. Sort on entry, with longer parents first
   // on ties, so viewers see nesting even if all events share a thread.
   events.sort_by_key(|record| {
@@ -239,6 +240,7 @@ pub(super) fn write_trace(
     };
     return (time, depth_order);
   });
+
   if let Some(root) = directory.parent() {
     fs::create_dir_all(root).map_err(|cause| SessionError::Storage {
       path: root.to_owned(),
@@ -249,6 +251,7 @@ pub(super) fn write_trace(
     path: directory.to_owned(),
     cause,
   })?;
+
   publish(
     &directory.join("trace.json"),
     crate::session::TRACE_BYTES,
@@ -263,6 +266,7 @@ pub(super) fn write_trace(
         serde_json::to_writer(&mut *writer, &entry)?;
         return Ok(());
       };
+
       for (thread, name) in names {
         emit(json!({
           "ph": "M", "name": "thread_name", "pid": 1, "tid": thread,
@@ -283,6 +287,7 @@ pub(super) fn write_trace(
         }
         emit(value)?;
       }
+
       writer.write_all(
         b"],\"lambda\":{\"version\":1,\"time_unit\":\"ns\",\"session\":",
       )?;
@@ -291,6 +296,7 @@ pub(super) fn write_trace(
       serde_json::to_writer(&mut *writer, &summary.gaps)?;
       writer.write_all(b",\"coverage\":")?;
       serde_json::to_writer(&mut *writer, &summary.coverage)?;
+
       // Session-wide groups cannot describe a shorter rolling window.
       if let Some(stacks) = &summary.allocation_stacks {
         if window.is_none() {
@@ -310,6 +316,7 @@ pub(super) fn write_trace(
           serde_json::to_writer(&mut *writer, report)?;
         }
       }
+
       if let Some(memory) = &summary.process_memory {
         // The latest reading may fall outside a saved window. Only the
         // sampling policy applies to every range in the session.
@@ -325,6 +332,7 @@ pub(super) fn write_trace(
         writer.write_all(b",\"window\":")?;
         serde_json::to_writer(&mut *writer, bounds)?;
       }
+
       // Keep pass and draw results separate so older viewers cannot add
       // draw times to the enclosing pass. Neither clock implies a CPU span.
       for (draw, key) in [(false, "gpu_passes"), (true, "gpu_draws")] {
@@ -340,9 +348,11 @@ pub(super) fn write_trace(
           writer.write_all(b"]")?;
         }
       }
+
       return writer.write_all(b"}}\n");
     },
   )?;
+
   return Ok(());
 }
 
@@ -360,6 +370,7 @@ pub(super) fn coverage(
   pending: bool,
 ) -> Vec<Coverage> {
   let mut result = Vec::new();
+
   for stream in STREAMS {
     let device = stream == Stream::Gpu && !summary.gpu.is_empty();
     if !device
@@ -369,6 +380,7 @@ pub(super) fn coverage(
     {
       continue;
     }
+
     let available = if stream == Stream::AllocationStacks {
       match &summary.allocation_stacks {
         Some(report) if report.status != crate::StackStatus::Available => {
@@ -407,6 +419,7 @@ pub(super) fn coverage(
     } else {
       CoverageStatus::Complete
     };
+
     let mut ranges: Vec<_> = summary
       .gaps
       .iter()
@@ -415,6 +428,7 @@ pub(super) fn coverage(
       .collect();
     ranges.sort_unstable();
     let mut cursor = 0;
+
     let mut append = |start, end, status| {
       if start < end {
         result.push(Coverage {
@@ -425,6 +439,7 @@ pub(super) fn coverage(
         });
       }
     };
+
     for (start, end) in ranges {
       append(cursor, start, available);
       append(cursor.max(start), end, CoverageStatus::Lost);
@@ -432,6 +447,7 @@ pub(super) fn coverage(
     }
     append(cursor, summary.elapsed_ns, available);
   }
+
   return result;
 }
 
@@ -449,10 +465,14 @@ struct Limited<Destination> {
 impl<Destination: Write> Write for Limited<Destination> {
   fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
     if bytes.len() as u64 > self.limit - self.written {
-      return Err(io::Error::new(io::ErrorKind::InvalidData, format!(
-        "recording exceeds the {} byte reader limit, reduce metric names or capture size",
-        self.limit
-      )));
+      return Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+          "recording exceeds the {} byte reader limit, reduce \
+           metric names or capture size",
+          self.limit
+        ),
+      ));
     }
     let count = self.destination.write(bytes)?;
     self.written += count as u64;
@@ -474,9 +494,12 @@ pub(super) fn check_dictionary(
     limit: crate::summary::MAXIMUM_SUMMARY_BYTES,
     written: 0,
   };
-  return serde_json::to_writer(budget, metrics).map_err(|_| SessionError::Invalid(
-    "metric definitions exceed the 16 MiB summary limit, use fewer or shorter names and units",
-  ));
+  return serde_json::to_writer(budget, metrics).map_err(|_| {
+    return SessionError::Invalid(
+      "metric definitions exceed the 16 MiB summary limit, \
+       use fewer or shorter names and units",
+    );
+  });
 }
 
 /// Flush a complete sibling file before making it visible under its final

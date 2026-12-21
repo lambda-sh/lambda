@@ -73,6 +73,7 @@ pub(super) fn build(
   builder: ProfilerBuilder,
 ) -> Result<Profiler, ProfilerError> {
   let mode = builder.validate_launch()?;
+
   let (duration, bytes) = builder
     .history
     .unwrap_or((std::time::Duration::from_secs(5), 16 * 1024 * 1024));
@@ -86,6 +87,7 @@ pub(super) fn build(
       .capacity(builder.limits.max_events)
       .map_err(translate)?;
   }
+
   let context = &builder.context;
   for label in [
     &context.build,
@@ -107,6 +109,7 @@ pub(super) fn build(
       "session resolution must have positive width and height".into(),
     ));
   }
+
   let application = builder.selected(ProfileStream::Application);
   #[cfg(feature = "profiling-allocation-stacks")]
   let allocation_stacks = builder.allocation_stacks.or_else(|| {
@@ -122,6 +125,7 @@ pub(super) fn build(
     return builder.streams.is_some()
       && builder.selected(ProfileStream::Allocations);
   });
+
   #[cfg(all(
     feature = "profiling-audio",
     any(
@@ -139,6 +143,7 @@ pub(super) fn build(
   let runtime = builder.selected(ProfileStream::Runtime);
   #[cfg(feature = "profiling-gpu")]
   let gpu = builder.selected(ProfileStream::Gpu);
+
   #[cfg(feature = "profiling-resources")]
   let process_interval =
     builder.selected(ProfileStream::Resources).then(|| {
@@ -147,6 +152,7 @@ pub(super) fn build(
         .unwrap_or(std::time::Duration::from_secs(1));
     });
   let automatic_mode = mode == super::CaptureMode::Automatic;
+
   let mut config = ManualConfig {
     continuous: mode == super::CaptureMode::Continuous,
     segment_byte_limit: builder.segment_byte_limit,
@@ -182,6 +188,7 @@ pub(super) fn build(
     max_events: builder.limits.max_events,
     ..ManualConfig::default()
   };
+
   if let Some(directory) = builder.directory {
     if directory.as_os_str().is_empty() {
       return Err(ProfilerError::Invalid(
@@ -190,6 +197,7 @@ pub(super) fn build(
     }
     config.directory = directory;
   }
+
   if builder.counters.len() > 65_536 {
     return Err(ProfilerError::Invalid(
       "at most 65536 counters are supported".into(),
@@ -206,6 +214,7 @@ pub(super) fn build(
         "use nonempty counter names and units up to 256 bytes".into(),
       ));
     }
+
     if !names.insert(name.clone()) {
       return Err(ProfilerError::Invalid(format!(
         "counter {name} has multiple definitions"
@@ -214,6 +223,7 @@ pub(super) fn build(
     if !application {
       continue;
     }
+
     config.metrics.push(MetricDefinition {
       id: MetricId(config.metrics.len() as u32 + 1),
       key: name,
@@ -228,26 +238,32 @@ pub(super) fn build(
       },
     });
   }
+
   #[cfg(feature = "profiling-runtime")]
   if runtime {
     runtime::register(&mut config, &names)?;
   }
+
   #[cfg(feature = "profiling-render")]
   if render {
     render::register(&mut config, &names)?;
   }
+
   #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
   if physics {
     physics::register(&mut config, &names)?;
   }
+
   #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
   if audio {
     audio::register(&mut config, &names)?;
   }
+
   #[cfg(feature = "profiling-resources")]
   if process_interval.is_some() {
     resources::register(&mut config, &names)?;
   }
+
   #[cfg(feature = "profiling-resources")]
   if let (Some(_), Some(key)) =
     (process_interval, lambda_platform::process_memory::MEASURE)
@@ -257,7 +273,8 @@ pub(super) fn build(
       || config.metrics.len() == 65_536
     {
       return Err(ProfilerError::Invalid(format!(
-        "reserve a free process memory definition for {key} and memory.process.unavailable"
+        "reserve a free process memory definition for {key} \
+         and memory.process.unavailable"
       )));
     }
     config.metrics.push(MetricDefinition {
@@ -269,6 +286,7 @@ pub(super) fn build(
       aggregation: Aggregation::Last,
     });
   }
+
   #[cfg(feature = "profiling-allocations")]
   if allocation_totals {
     for (key, unit) in lambda_profiler::recording::HEAP_METRICS {
@@ -287,7 +305,9 @@ pub(super) fn build(
       });
     }
   }
+
   config.validate_limits().map_err(translate)?;
+
   return Ok(Profiler {
     #[cfg(feature = "profiling-allocations")]
     allocation_totals,
@@ -546,6 +566,7 @@ impl Workers {
       .endpoint
       .register(name.name().unwrap_or("application"))
       .map_err(translate)?;
+
     CURRENT.replace(Some(State {
       worker: session.is_none(),
       #[cfg(feature = "profiling-allocation-scopes")]
@@ -583,6 +604,7 @@ impl Workers {
       stack: Vec::with_capacity(128),
       next: 1,
     }));
+
     return Ok(());
   }
 }
@@ -641,7 +663,8 @@ pub(super) fn enabled() -> bool {
   return application_state(|state| state.owner.application).unwrap_or(false);
 }
 
-/// Scope labels can be active independently of application counters and markers.
+/// Scope labels can be active independently of application
+/// counters and markers.
 pub(super) fn scopes_enabled() -> bool {
   return application_state(|state| {
     state.owner.application || state.attributing()
@@ -801,6 +824,7 @@ impl State {
     if !timed && !self.attributing() {
       return None;
     }
+
     let start = if timed { self.now() } else { Timestamp(0) };
     if timed {
       if let Some(parent) =
@@ -809,6 +833,7 @@ impl State {
         parent.children = parent.children.saturating_add(1);
       }
     }
+
     let Some(identity) = NonZeroU64::new(self.next)
       .filter(|_| self.stack.len() < self.stack.capacity())
     else {
@@ -837,6 +862,7 @@ impl State {
     // If the identifier space is exhausted, reject subsequent scopes
     // instead of reusing identifiers referenced by live guards.
     self.next = self.next.wrapping_add(1);
+
     self.stack.push(OpenScope {
       timed,
       #[cfg(feature = "profiling-allocation-scopes")]
@@ -855,6 +881,7 @@ impl State {
     });
     #[cfg(feature = "profiling-allocation-stacks")]
     self.update_filter();
+
     return Some(Token {
       session: self.session,
       scope: identity,
@@ -888,6 +915,7 @@ impl State {
       }
       return;
     }
+
     if let Some(scope) = self.stack.pop() {
       self.restore_origin();
       if !scope.timed {
@@ -1118,9 +1146,11 @@ mod tests {
     }
     let profiler = builder.build().unwrap();
     let recording = profiler.start().unwrap();
+
     {
       let _startup = RuntimeFrame::startup(Some(&profiler));
     }
+
     let event = crate::events::Events::Runtime {
       event: crate::events::RuntimeEvent::Shutdown,
       issued_at: std::time::Instant::now(),
@@ -1141,11 +1171,13 @@ mod tests {
         profiling::marker!(marker);
       }
     }
+
     let path = recording.stop().unwrap().wait().unwrap();
     let trace: Value =
       serde_json::from_reader(fs::File::open(path.join("trace.json")).unwrap())
         .unwrap();
     let events = trace["traceEvents"].as_array().unwrap();
+
     let matching =
       |name: &str| events.iter().filter(|event| event["name"] == name).count();
     assert_eq!(matching("runtime.startup"), 1);
@@ -1156,6 +1188,7 @@ mod tests {
       matching("runtime.component.event"),
       if detail { 2 } else { 0 }
     );
+
     let markers: Vec<_> = events
       .iter()
       .filter(|event| event["ph"] == "I")
@@ -1176,6 +1209,7 @@ mod tests {
     let root = std::env::temp_dir()
       .join(format!("lambda-frames-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
+
     let context = profiling::SessionContext {
       workload: Some("test.level".into()),
       resolution: Some([1024, 768]),
@@ -1188,16 +1222,20 @@ mod tests {
       .unwrap();
     let other = ProfilerBuilder::new().build().unwrap();
     let attached = profiler.clone();
+
     let inactive = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
     assert!(inactive.session.is_none());
+
     let previous = profiler.start().unwrap();
     let stale = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
     let completion = previous.stop().unwrap();
+
     let recording = profiler.start().unwrap();
     {
       let unrelated = RuntimeFrame::begin(Some(&other), EventLoopPolicy::Poll);
       let _ignored = unrelated.phase(0, "unrelated");
     }
+
     {
       let frame = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
       // A delayed drop must leave the new session's first frame intact.
@@ -1205,6 +1243,7 @@ mod tests {
       drop(inactive);
       assert!(failed_update(&frame).is_err());
     }
+
     {
       let frame = RuntimeFrame::begin(Some(&attached), EventLoopPolicy::Poll);
       let _render = frame.phase(1, "runtime.component.render");
@@ -1217,9 +1256,11 @@ mod tests {
       }
       profiling::marker!("test.ready");
     }
+
     profiling::marker!("test.outside");
     let directory = recording.stop().unwrap().wait().unwrap();
     completion.wait().unwrap();
+
     let trace: Value = serde_json::from_reader(
       fs::File::open(directory.join("trace.json")).unwrap(),
     )
@@ -1230,6 +1271,7 @@ mod tests {
         ["lambda"];
     };
     assert!(!events.iter().any(|event| event["name"] == "unrelated"));
+
     let update = metadata("runtime.component.update");
     assert_eq!(update["frame"], 1);
     assert_eq!(update["component"], 1);
@@ -1237,6 +1279,7 @@ mod tests {
     assert_eq!(metadata("runtime.component.render")["component"], 2);
     assert_eq!(metadata("test.ready")["frame"], 2);
     assert_eq!(metadata("runtime.interval_ns")["frame"], 1);
+
     let links: Vec<_> = events
       .iter()
       .filter(|event| event["name"] == "runtime.presented")
@@ -1248,6 +1291,7 @@ mod tests {
       })
       .collect();
     assert_eq!(links, [(2, 1), (3, 2)]);
+
     for (counter, total) in
       [("runtime.submissions", 3.0), ("runtime.presentations", 2.0)]
     {
@@ -1258,6 +1302,7 @@ mod tests {
         .collect();
       assert_eq!(values, [0.0, total]);
     }
+
     let snapshot = profiler.snapshot().unwrap();
     let window = profiling::SnapshotWindow::Cumulative;
     let elapsed = snapshot.interval_ns(window).end;
@@ -1269,6 +1314,7 @@ mod tests {
       snapshot.presentation_rate(window),
       Some(2_000_000_000.0 / elapsed as f64)
     );
+
     // Final history must preserve the exact last publication, even after
     // reopening the saved session without a running application.
     let reader = profiling::SessionReader::open(&directory).unwrap();
@@ -1281,12 +1327,14 @@ mod tests {
       })
       .collect();
     assert_eq!(presented, [(Some(2), 1), (Some(3), 2)]);
+
     let saved = reader.snapshot();
     assert_eq!(saved.session_context(), Some(context));
     assert_eq!(saved.session_id(), snapshot.session_id());
     assert_eq!(saved.sequence(), snapshot.sequence());
     assert_eq!(saved.frame_trends().len(), 1);
     assert_eq!(saved.frame_peak(), snapshot.frame_peak());
+
     // An independent reference must yield the same comparison after the
     // application reopens the recording, using only the public facade.
     let path = root.join("reference.json");
@@ -1298,6 +1346,7 @@ mod tests {
     assert_eq!(report, baseline.compare(&saved).unwrap());
     assert!(!report.changes.is_empty());
     assert!(report.changes.iter().all(|row| row.change == 0.0));
+
     let peak = saved.frame_peak().unwrap();
     assert_eq!(peak.frame, 1);
     assert_eq!(
@@ -1308,6 +1357,7 @@ mod tests {
       saved.frame_percentile(99).unwrap().duration_ns,
       peak.duration_ns
     );
+
     for range in [window, profiling::SnapshotWindow::Recent] {
       assert_eq!(snapshot.interval_ns(range), saved.interval_ns(range));
       assert_eq!(
@@ -1315,6 +1365,7 @@ mod tests {
         saved.counter("runtime.updates", range)
       );
     }
+
     let update = reader.frame(saved.session_id(), 1).unwrap();
     assert!(update.detail_available);
     assert!(update
@@ -1322,12 +1373,14 @@ mod tests {
       .iter()
       .any(|event| event.name == "runtime.component.update"
         && event.component == Some(1)));
+
     let second = reader.frame(saved.session_id(), 2).unwrap();
     assert!(second.events.iter().any(|event| event.name == "test.ready"));
     assert!(second
       .events
       .iter()
       .all(|event| event.name != "test.outside"));
+
     assert!(metadata("test.outside")["frame"].is_null());
     assert!(trace["lambda"]["gaps"].as_array().unwrap().is_empty());
     // Use the same process reservation for the stream matrix so a parallel
@@ -1359,6 +1412,7 @@ mod tests {
       assert_eq!(trace.contains("runtime.component.update"), !application);
       assert_eq!(trace.contains("runtime.frame_work"), !application);
     }
+
     check_dispatch(&root, false);
     #[cfg(feature = "profiling-runtime-detail")]
     check_dispatch(&root, true);

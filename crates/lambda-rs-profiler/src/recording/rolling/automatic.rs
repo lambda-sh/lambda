@@ -112,6 +112,7 @@ impl History {
     if automatic.error.is_some() {
       return;
     }
+
     let requested_start =
       i128::from(hitch.at_ns) - i128::from(self.duration_ns);
     let end = hitch.at_ns.saturating_add(hitch.tail_ns);
@@ -131,11 +132,13 @@ impl History {
     if automatic.error.is_some() {
       return;
     }
+
     if let Some(part) = &mut automatic.active {
       part.end = part.end.max(end);
       part.reasons.push(hitch);
       return;
     }
+
     let previous = automatic
       .last
       .filter(|(_, _, until)| requested_start < i128::from(*until));
@@ -149,6 +152,7 @@ impl History {
       .max(covered)
       .max(self.floor)
       .min(end);
+
     let mut items = VecDeque::new();
     if items.try_reserve_exact(self.limit).is_err() {
       automatic.error = Some(SessionError::Invalid(
@@ -166,6 +170,7 @@ impl History {
         })
         .cloned(),
     );
+
     automatic.active = Some(Part {
       capture,
       previous_part,
@@ -247,6 +252,7 @@ impl Automatic {
       self.error = Some(SessionError::Invalid("thread registry unavailable"));
       return;
     };
+
     *number += 1;
     let summary = output.summary.clone();
     let directory = output
@@ -254,6 +260,7 @@ impl Automatic {
       .join(summary.session.0.to_string())
       .join("captures")
       .join(number.to_string());
+
     let items = std::mem::take(&mut part.items);
     // A late device result may have an earlier timestamp than an event
     // already in the part. Preserve all accepted records across a split.
@@ -281,6 +288,7 @@ impl Automatic {
         reasons: std::mem::take(&mut part.reasons),
       }),
     };
+
     if split {
       part.previous_part = Some(*number);
       if part.items.try_reserve_exact(items.capacity()).is_ok() {
@@ -293,6 +301,7 @@ impl Automatic {
     } else {
       self.last = Some((part.capture, *number, part.end));
     }
+
     let catalog = self.publisher.1.clone();
     match self.publisher.submit("lambda-hitch", move || {
       return write_window(

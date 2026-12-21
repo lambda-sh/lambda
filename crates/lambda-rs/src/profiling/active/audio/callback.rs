@@ -429,11 +429,13 @@ mod tests {
         rate: 48_000,
       });
     }
+
     assert_eq!(bank.lost.load(Ordering::Relaxed), 1);
     for (time, cell) in bank.cells.iter().enumerate() {
       assert_eq!(cell.take().unwrap().time, time as u64);
       assert!(cell.take().is_none());
     }
+
     bank.publish(Sample {
       time: 200,
       elapsed: 25,
@@ -446,6 +448,7 @@ mod tests {
     assert_eq!(gap.first, Timestamp(CAPACITY as u64));
     assert_eq!(gap.last, Timestamp(200));
     assert!(bank.gap_after(&mut reported).is_none());
+
     bank.publish(Sample {
       time: 300,
       elapsed: 25,
@@ -453,6 +456,7 @@ mod tests {
       rate: 48_000,
     });
     assert_eq!(bank.cells[2].take().unwrap().time, 300);
+
     // A second device may publish an earlier timestamp after a drain.
     bank.publish(Sample {
       time: 10,

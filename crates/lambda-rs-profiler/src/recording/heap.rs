@@ -92,6 +92,7 @@ pub(super) fn publish(
       count: totals.skipped - skipped,
     }));
   }
+
   let values = [
     totals.allocations as f64,
     totals.zeroed_allocations as f64,

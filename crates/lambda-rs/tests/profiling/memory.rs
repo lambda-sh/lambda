@@ -161,6 +161,7 @@ fn verify_heap(view: &ProfileSnapshot, mask: u8, pinned: bool) -> Value {
     assert_eq!((totals.starting_bytes, totals.ending_bytes), (None, None));
     assert_eq!(totals.skipped, 0);
   }
+
   let scoped_bytes = view.allocation_scopes().unwrap().map(|mut groups| {
     let group = groups.next().unwrap();
     assert_eq!(group.scope, Some("game.matrix"));
@@ -170,6 +171,7 @@ fn verify_heap(view: &ProfileSnapshot, mask: u8, pinned: bool) -> Value {
     return group.bytes;
   });
   assert_eq!(scoped_bytes.is_some(), mask & 4 != 0);
+
   let samples = view.allocation_stacks().map(|report| {
     assert_eq!((report.eligible, report.selected), (129, 129));
     if lambda_platform::stack::SUPPORTED {
@@ -184,8 +186,10 @@ fn verify_heap(view: &ProfileSnapshot, mask: u8, pinned: bool) -> Value {
     return report.samples().len();
   });
   assert_eq!(samples.is_some(), mask & 8 != 0);
+
   let gaps: u64 = STREAMS.iter().map(|&stream| view.dropped(stream)).sum();
   assert_eq!(gaps, 0);
+
   return json!({
     "mask": mask, "resources": view.process_memory().is_some(),
     "totals": totals.map(|value| value.allocations),
@@ -205,6 +209,7 @@ fn run_case(mask: u8, missing: bool) {
       streams.push(stream);
     }
   }
+
   let mut builder = ProfilerBuilder::new()
     .with_output_directory(&root)
     .with_streams(&streams);
@@ -215,24 +220,29 @@ fn run_case(mask: u8, missing: bool) {
     });
   }
   let profiler = builder.build().unwrap();
+
   let guidance = profiler.allocator_diagnostic();
   assert_eq!(guidance.is_some(), missing);
   if let Some(guidance) = guidance {
     assert!(guidance.contains("ProfilingAllocator"));
   }
+
   let resources = mask & 1 != 0;
   let pinned = mask == 15 && !missing;
   let mut held = Vec::with_capacity(3);
+
   let earlier = Layout::new::<[u8; 512]>();
   // SAFETY: Retain this nonzero request until after capture starts.
   let pointer = unsafe { black_box(ROUTER.alloc(earlier)) };
   assert!(!pointer.is_null());
+
   let recording = profiler.start().unwrap();
   // SAFETY: Release the sole live allocation with its original layout.
   unsafe { ROUTER.dealloc(pointer, earlier) };
   requests(1);
   let first = publication(&profiler, 0, resources);
   verify_resources(&first, resources);
+
   if pinned {
     assert_eq!(first.allocation_totals().unwrap().unwrap().allocations, 1);
     let second = publication(&profiler, first.sequence(), true);
@@ -241,6 +251,7 @@ fn run_case(mask: u8, missing: bool) {
     held.push(third);
   }
   held.push(first);
+
   requests(128);
   let path = recording.stop().unwrap().wait().unwrap();
   if pinned {
@@ -249,9 +260,11 @@ fn run_case(mask: u8, missing: bool) {
     assert_eq!(held[2].allocation_totals().unwrap().unwrap().allocations, 1);
   }
   drop(held);
+
   let view = profiler.snapshot().unwrap();
   assert!(view.is_final());
   verify_resources(&view, resources);
+
   let saved: Value =
     serde_json::from_reader(fs::File::open(path.join("summary.json")).unwrap())
       .unwrap();
@@ -272,6 +285,7 @@ fn run_case(mask: u8, missing: bool) {
       assert_eq!(saved.get(field), trace["lambda"].get(field));
     }
   }
+
   assert!(saved["gaps"].as_array().unwrap().is_empty());
   if missing {
     for &stream in &STREAMS[1..] {
@@ -290,6 +304,7 @@ fn run_case(mask: u8, missing: bool) {
   } else {
     println!("memory row {}", verify_heap(&view, mask, pinned));
   }
+
   fs::remove_dir_all(root).unwrap();
 }
 

@@ -349,6 +349,7 @@ impl Summary {
         "invalid frame trend range or distribution".into(),
       ));
     }
+
     if self.metadata.as_ref().is_some_and(|settings| {
       settings.time_unit != "ns"
         || settings.threads == 0
@@ -361,6 +362,7 @@ impl Summary {
         "invalid session settings or publication".into(),
       ));
     }
+
     if let Some(buffers) = &self.buffers {
       if buffers.queue_peaks.is_empty()
         || buffers.queue_peaks.len() > 4096
@@ -384,6 +386,7 @@ impl Summary {
         ));
       }
     }
+
     if self
       .process_memory
       .as_ref()
@@ -402,6 +405,7 @@ impl Summary {
         "invalid allocation scope groups".into(),
       ));
     }
+
     if self
       .allocation_stacks
       .as_ref()
@@ -411,11 +415,13 @@ impl Summary {
         "invalid allocation stack coverage".into(),
       ));
     }
+
     if let Some(crate::HeapReport::Measured(totals)) = self.heap {
       if !totals.valid() {
         return Err(SummaryError::Invalid("inconsistent heap totals".into()));
       }
     }
+
     let mut definitions = HashMap::new();
     let mut names = HashSet::new();
     for metric in &self.metrics {
@@ -438,6 +444,7 @@ impl Summary {
         )));
       }
     }
+
     for (label, totals) in &self.gpu {
       if label.trim().is_empty()
         || label.len() > 256
@@ -459,6 +466,7 @@ impl Summary {
         )));
       }
     }
+
     for range in &self.coverage {
       if range.start_ns > range.end_ns || range.end_ns.0 > self.elapsed_ns {
         return Err(SummaryError::Invalid(format!(
@@ -467,6 +475,7 @@ impl Summary {
         )));
       }
     }
+
     for gap in &self.gaps {
       if gap.count == 0 || gap.first > gap.last || gap.last.0 >= self.elapsed_ns
       {
@@ -476,6 +485,7 @@ impl Summary {
         )));
       }
     }
+
     let mut seen = HashSet::new();
     for counter in &self.counters {
       if definitions.get(&counter.metric) != Some(&MetricKind::Counter)
@@ -489,6 +499,7 @@ impl Summary {
         )));
       }
     }
+
     for scope in &self.scopes {
       if definitions.get(&scope.metric) != Some(&MetricKind::Scope)
         || !seen.insert(scope.metric)
@@ -501,6 +512,7 @@ impl Summary {
         )));
       }
     }
+
     return Ok(());
   }
 }

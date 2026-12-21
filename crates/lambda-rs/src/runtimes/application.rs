@@ -152,7 +152,8 @@ impl ApplicationRuntimeBuilder {
   /// - `profiler` - A clone of the handle controlling the recording.
   ///
   /// # Returns
-  /// The configured builder. Without recording support the builder is unchanged.
+  /// The configured builder. Without recording support the
+  /// builder is unchanged.
   pub fn with_profiler(self, profiler: crate::profiling::Profiler) -> Self {
     #[cfg(feature = "profiling-core")]
     return Self {

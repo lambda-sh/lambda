@@ -71,6 +71,7 @@ impl Project {
   fn publish(&self, session: u64, seconds: u64) -> PathBuf {
     let directory = self.0.join(session.to_string());
     fs::create_dir(&directory).unwrap();
+
     let summary = json!({
       "version": 1, "session": session, "elapsed_ns": 300,
       "metrics": [
@@ -109,6 +110,7 @@ impl Project {
         "invalid": 0, "exhausted": 0, "lost": 0, "timed_out": 0
       }}
     });
+
     let path = directory.join("summary.json");
     fs::write(&path, summary.to_string()).unwrap();
     File::options()
@@ -117,6 +119,7 @@ impl Project {
       .unwrap()
       .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
       .unwrap();
+
     return directory;
   }
 }
@@ -313,6 +316,7 @@ fn export_separates_data_and_usage_errors() {
     let result = project.run(&arguments, 2);
     assert!(!result.stderr.is_empty());
   }
+
   project.publish(73, 100);
   for (start, end, reason) in [
     ("0s", "100ns", "detail unavailable"),

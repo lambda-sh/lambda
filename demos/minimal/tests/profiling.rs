@@ -86,8 +86,10 @@ fn downstream_probes_follow_the_engine_build() {
   let evaluations = Cell::new(0);
   let root = std::env::temp_dir()
     .join(format!("lambda-downstream-{}", std::process::id()));
+
   observe(&evaluations);
   assert_eq!(evaluations.get(), 0);
+
   match ProfilerBuilder::new().with_output_directory(&root).build() {
     Err(ProfilerError::Unavailable) => {
       assert_ne!(expected.as_deref(), Some("enabled"));

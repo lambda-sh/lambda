@@ -167,12 +167,14 @@ fn export_range(options: &ParsedArgs) -> Result<Range<u64>, ArgsError> {
 fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
   let summary = command("summary", "Show a session directory or latest run.")
     .with_argument(machine_output());
+
   let baseline = command("baseline", "Save a portable performance baseline.")
     .with_argument(
       Argument::new("--out")
         .is_required(true)
         .with_description("New baseline file"),
     );
+
   let compare = command("compare", "Compare a session to a saved baseline.")
     .with_argument(
       Argument::new("reference")
@@ -186,6 +188,7 @@ fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
         .with_description("Reject missing or incompatible measurements"),
     )
     .with_argument(machine_output());
+
   let export =
     command("export", "Write a Chrome trace for a session interval.")
       .with_argument(
@@ -203,12 +206,14 @@ fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
           .is_required(true)
           .with_description("New trace file"),
       );
+
   let parser = ArgumentParser::new("lambda-profile")
     .with_description("Inspect saved Lambda profiling sessions.")
     .with_subcommand(summary)
     .with_subcommand(baseline)
     .with_subcommand(compare)
     .with_subcommand(export);
+
   let mut tokens = arguments.into_iter();
   let mut options: Vec<_> = tokens.by_ref().take(2).collect();
   let mut positional = Vec::new();
@@ -228,12 +233,15 @@ fn parse(arguments: Vec<String>) -> Result<ParsedArgs, ArgsError> {
       positional.push(token);
     }
   }
+
   options.push("--".to_owned());
   options.extend(positional);
+
   let parsed = parser.parse(&options)?;
   if parsed.subcommand().is_none() {
     return Err(ArgsError::MissingRequired("command (try --help)".into()));
   }
+
   return Ok(parsed);
 }
 
@@ -256,10 +264,12 @@ fn run() -> Result<ExitCode, Failure> {
       return Ok(ExitCode::from(2));
     }
   };
+
   let Some((command, options)) = parsed.subcommand() else {
     return Err("expected a profiling command".into());
   };
   let selector = options.get_string("session").ok_or("missing session")?;
+
   if command == "export" {
     let range = match export_range(options) {
       Ok(range) => range,
@@ -276,6 +286,7 @@ fn run() -> Result<ExitCode, Failure> {
     })?;
     return Ok(ExitCode::SUCCESS);
   }
+
   let reader = open_session(&selector)?;
   let machine = options.get_bool("--json").unwrap_or(false);
   match command {
@@ -295,6 +306,7 @@ fn run() -> Result<ExitCode, Failure> {
     }
     _ => return Err("unknown command".into()),
   }
+
   output.flush()?;
   return Ok(ExitCode::SUCCESS);
 }

@@ -17,7 +17,8 @@ use lambda::profiling::{
 };
 use serde_json::Value;
 
-/// Reject invalid polling intervals and accidental activation of a disabled stream.
+/// Reject invalid polling intervals and accidental activation
+/// of a disabled stream.
 #[test]
 fn process_interval_requires_a_valid_resource_stream() {
   for interval in [Duration::ZERO, Duration::from_micros(999), Duration::MAX] {

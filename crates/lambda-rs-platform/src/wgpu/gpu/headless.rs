@@ -246,6 +246,7 @@ fn verify_pixels(
     },
   );
   queue.submit([encoder.finish()]);
+
   let (sender, receiver) = std::sync::mpsc::channel();
   staging.map_async(wgpu::MapMode::Read, .., move |result| {
     sender.send(result).unwrap()
@@ -260,6 +261,7 @@ fn verify_pixels(
     .recv_timeout(std::time::Duration::from_secs(2))
     .unwrap()
     .unwrap();
+
   let data = staging.get_mapped_range(..);
   assert_eq!(&data[256..], &[255; 256]);
 }

@@ -204,6 +204,7 @@ impl Store {
     if every == 0 {
       return;
     }
+
     let bytes = match change {
       Change::Allocate(size)
       | Change::Zeroed(size)
@@ -225,10 +226,12 @@ impl Store {
     {
       return;
     }
+
     let ordinal = self.eligible.fetch_add(1, Relaxed);
     if ordinal % every != self.offset.load(Relaxed) {
       return;
     }
+
     let index = self.selected.fetch_add(1, Relaxed);
     if !supported || index >= self.capacity.load(Relaxed) as u64 {
       return;
@@ -239,11 +242,13 @@ impl Store {
       self.failed.fetch_add(1, Relaxed);
       return;
     };
+
     let mut trace = StackTrace::new();
     if !walk(&mut trace, self.depth.load(Relaxed)) {
       self.failed.fetch_add(1, Relaxed);
       return;
     }
+
     slot.ordinal.store(ordinal, Relaxed);
     slot.bytes.store(bytes, Relaxed);
     slot.trace.publish(&trace);
@@ -326,15 +331,18 @@ pub(super) fn publish(
   report.excluded_audio = counts.excluded_audio;
   report.failed = counts.failed;
   report.skipped = counts.skipped;
+
   if !supported {
     report.unsupported = counts.selected;
     return;
   }
   report.dropped = counts.selected.saturating_sub(policy.capacity as u64);
+
   let end = counts.selected.min(policy.capacity as u64) as usize;
   let Some(slots) = store.and_then(|storage| storage.slots.get()) else {
     return;
   };
+
   for slot in slots.iter().take(end).skip(start) {
     let Some(trace) = slot.trace.read() else {
       // A failed attempt consumed this position and incremented failed.

@@ -431,9 +431,12 @@ impl ProfileSnapshot {
     return match self.0.summary.heap {
       None => Ok(None),
       Some(HeapReport::MissingAllocator) => Err(super::ProfilerError::Recording(
-        "install ProfilingAllocator around the application's global allocator".into())),
+        "install ProfilingAllocator around the application's global allocator"
+          .into(),
+      )),
       Some(HeapReport::Overflow) => Err(super::ProfilerError::Recording(
-        "heap counter overflow, record a shorter interval".into())),
+        "heap counter overflow, record a shorter interval".into(),
+      )),
       Some(HeapReport::Measured(totals)) => Ok(Some(AllocationTotals {
         allocations: totals.allocations,
         zeroed_allocations: totals.zeroed_allocations,

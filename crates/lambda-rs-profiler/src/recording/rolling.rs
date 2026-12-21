@@ -471,6 +471,7 @@ impl History {
       .automatic
       .poll(watermark, pending, finished, output, &mut self.number);
     self.expire(watermark);
+
     let Output {
       root,
       summary,
@@ -487,6 +488,7 @@ impl History {
       frozen.swept = true;
       return;
     }
+
     let Some(frozen) = self.frozen.take() else {
       return;
     };
@@ -499,6 +501,7 @@ impl History {
         return;
       }
     };
+
     self.number += 1;
     let directory = root
       .join(summary.session.0.to_string())
@@ -506,6 +509,7 @@ impl History {
       .join(self.number.to_string());
     let summary = summary.clone();
     let catalog = self.publisher.1.clone();
+
     self.writer = self
       .publisher
       .submit("lambda-capture", move || {
@@ -615,6 +619,7 @@ fn write_window(
       Entry::Device(_) => {}
     }
   }
+
   summary.elapsed_ns = end;
   summary.gaps.retain_mut(|gap| {
     if gap.last.0 < start || gap.first.0 >= end {
@@ -629,6 +634,7 @@ fn write_window(
     range.start_ns.0 = range.start_ns.0.max(start);
     return range.start_ns < range.end_ns;
   });
+
   passes.sort_unstable_by_key(|pass| (pass.submission, pass.pass, pass.draw));
   let number = directory
     .file_name()
@@ -650,6 +656,7 @@ fn write_window(
     &passes,
     Some(&window),
   )?;
+
   let mut entries = catalog
     .lock()
     .map_err(|_| SessionError::Invalid("capture index unavailable"))?;

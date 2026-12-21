@@ -45,7 +45,8 @@ fn parse(
 /// demo default and propagates runtime errors to the benchmark supervisor.
 ///
 /// # Errors
-/// Returns invalid arguments or the bounded runtime's launch or recording error.
+/// Returns invalid arguments or the bounded runtime's launch
+/// or recording error.
 pub fn run_demo(
   builder: ApplicationRuntimeBuilder,
 ) -> Result<(), Box<dyn std::error::Error>> {

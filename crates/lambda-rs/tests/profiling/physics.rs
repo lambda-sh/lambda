@@ -49,12 +49,14 @@ fn simulate() -> Observations {
   Collider2DBuilder::rectangle(10.0, 0.5)
     .build(&mut world, floor)
     .unwrap();
+
   let ball = RigidBody2DBuilder::new(RigidBodyType::Dynamic)
     .build(&mut world)
     .unwrap();
   Collider2DBuilder::circle(0.5)
     .build(&mut world, ball)
     .unwrap();
+
   let mut positions = Vec::new();
   let mut velocities = Vec::new();
   for step in 0..4 {
@@ -70,8 +72,10 @@ fn simulate() -> Observations {
     assert!(world.query_aabb([20.0, 20.0], [21.0, 21.0]).is_empty());
     assert!(world.raycast([0.0, 8.0], [0.0, -1.0], 12.0).is_some());
   }
+
   // Validation exits also close the query guard.
   assert!(world.raycast([0.0, 0.0], [0.0, 0.0], 2.0).is_none());
+
   let transitions = world
     .collision_events()
     .map(|event| {
@@ -83,6 +87,7 @@ fn simulate() -> Observations {
     })
     .collect();
   assert_eq!(world.collision_events().count(), 0);
+
   return Observations {
     positions,
     velocities,

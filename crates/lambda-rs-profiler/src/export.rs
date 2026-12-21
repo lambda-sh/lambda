@@ -105,11 +105,13 @@ impl Window {
         }
         continue;
       }
+
       let (start, end) = times(source)
         .ok_or_else(|| ReadError::new(path, "invalid event interval"))?;
       if start >= range.end {
         continue;
       }
+
       let counter = source["ph"] == "C";
       if counter {
         let metric = source["lambda"]["metric"]
@@ -130,6 +132,7 @@ impl Window {
           self.at_start.insert(key);
         }
       }
+
       if start < range.start && end <= range.start {
         continue;
       }
@@ -141,11 +144,13 @@ impl Window {
       } else {
         source.to_string()
       };
+
       let count = occurrences.entry(key.clone()).or_insert(0_usize);
       *count += 1;
       if !self.seen.insert((key, *count)) {
         continue;
       }
+
       let mut event = source.clone();
       if scope.is_some() {
         let begin = start.max(range.start);
@@ -170,6 +175,7 @@ impl Window {
         event,
       });
     }
+
     for pass in ["gpu_passes", "gpu_draws"]
       .into_iter()
       .flat_map(|key| trace["lambda"][key].as_array().into_iter().flatten())
@@ -187,6 +193,7 @@ impl Window {
           .insert((key.0, key.1, pass["draw"].as_u64()), pass.clone());
       }
     }
+
     return Ok(());
   }
 
@@ -252,6 +259,7 @@ impl SessionReader {
         ),
       ));
     }
+
     let mut window = Window::default();
     let counters = summary
       .metrics
@@ -260,6 +268,7 @@ impl SessionReader {
     let mut retained = false;
     let mut windows = Vec::new();
     let mut segmented = false;
+
     for entry in &self.index().captures {
       if entry.start_ns >= range.end
         || (entry.end_ns <= range.start && !counters)
@@ -281,11 +290,13 @@ impl SessionReader {
       window.pending |= overlap && entry.gpu_pending;
       window.collect(trace, &range, &self.root.join(&entry.path))?;
     }
+
     let unavailable =
       retention::unavailable(range.end, &windows, &window.missing, segmented);
     retention::filter_counters(&mut window, summary, range.start, &unavailable);
     window.missing.retain(|gap| gap.end > range.start);
     window.finish(&range, range.start == 0 && range.end == summary.elapsed_ns);
+
     if !retained || (window.events.is_empty() && window.passes.is_empty()) {
       return Err(ReadError::new(
         &self.root,
@@ -293,6 +304,7 @@ impl SessionReader {
          or capture it again",
       ));
     }
+
     let coverage = retention::coverage(summary, &range, &unavailable);
     // A loss count describes its whole original interval. Do not
     // manufacture a count for just the overlapping fraction.
@@ -301,6 +313,7 @@ impl SessionReader {
       .iter()
       .filter(|gap| gap.first.0 < range.end && gap.last.0 >= range.start)
       .collect();
+
     let (draws, passes): (Vec<_>, Vec<_>) = window
       .passes
       .into_values()
@@ -323,6 +336,7 @@ impl SessionReader {
     if !draws.is_empty() {
       metadata["gpu_draws"] = Value::Array(draws);
     }
+
     let mut write = || -> std::io::Result<()> {
       output.write_all(b"{\"traceEvents\":[")?;
       for (index, entry) in window

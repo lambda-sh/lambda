@@ -171,9 +171,14 @@ impl GpuPass {
 pub(crate) fn trace_event(thread: ThreadId, event: Event, name: &str) -> Value {
   let mut entry = json!({
     "pid": 1, "tid": thread, "name": name, "cat": event.stream,
-    "lambda": { "frame": event.frame, "metric": event.metric, "end_ns":event.time },
+    "lambda": {
+      "frame": event.frame,
+      "metric": event.metric,
+      "end_ns": event.time
+    },
     "ts": event.time.0 as f64 / 1000.0,
   });
+
   match event.payload {
     Payload::Marker | Payload::Queue { .. } => {
       if let Payload::Queue {
@@ -215,5 +220,6 @@ pub(crate) fn trace_event(thread: ThreadId, event: Event, name: &str) -> Value {
       }
     }
   }
+
   return entry;
 }

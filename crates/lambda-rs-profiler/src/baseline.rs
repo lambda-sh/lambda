@@ -162,12 +162,14 @@ impl Baseline {
   /// Reports invalid summaries and nonportable identifiers.
   pub fn from_summary(summary: &Summary) -> Result<Self, String> {
     summary.validate().map_err(|error| error.to_string())?;
+
     let definitions: HashMap<_, _> = summary
       .metrics
       .iter()
       .map(|metric| (metric.id, metric))
       .collect();
     let mut measurements = Vec::new();
+
     for counter in &summary.counters {
       let definition = definitions[&counter.metric];
       measurements.push(Measurement {
@@ -180,6 +182,7 @@ impl Baseline {
         estimated: false,
       });
     }
+
     for scope in &summary.scopes {
       let definition = definitions[&scope.metric];
       for (statistic, unit, value) in [
@@ -198,6 +201,7 @@ impl Baseline {
         });
       }
     }
+
     for (rank, statistic) in [
       (50, Statistic::Median),
       (99, Statistic::Tail),
@@ -215,6 +219,7 @@ impl Baseline {
         });
       }
     }
+
     let detailed = summary
       .metadata
       .as_ref()
@@ -227,6 +232,7 @@ impl Baseline {
         && pass.exhausted == 0
         && pass.lost == 0
         && pass.timed_out == 0;
+
       for (statistic, unit, value) in [
         (Statistic::PassTime, "ns", pass.total_ns),
         (Statistic::PassCount, "count", pass.measured),
@@ -241,6 +247,7 @@ impl Baseline {
           estimated: false,
         });
       }
+
       if detailed {
         // A draw position can refer to different objects across runs.
         // Compare measured draw work by stable pass label instead.
@@ -278,6 +285,7 @@ impl Baseline {
         }
       }
     }
+
     if let Some(process) = &summary.process_memory {
       measurements.push(Measurement {
         key: process.measure.clone().unwrap_or_else(|| "process".into()),
@@ -292,6 +300,7 @@ impl Baseline {
         estimated: false,
       });
     }
+
     let baseline = Self {
       version: 1,
       settings: summary.metadata.clone(),
@@ -323,6 +332,7 @@ impl Baseline {
     }) {
       return Err("invalid baseline coverage interval".into());
     }
+
     if let Some(context) = &self.settings {
       if context.time_unit != "ns" {
         return Err("expected baseline time in ns".into());
@@ -346,6 +356,7 @@ impl Baseline {
     {
       label(scope)?;
     }
+
     let mut identities = HashSet::new();
     for measurement in &self.measurements {
       // Only the engine's render scope aggregates own this separator.
@@ -370,6 +381,7 @@ impl Baseline {
         return Err("invalid or duplicate baseline measurement".into());
       }
     }
+
     return Ok(());
   }
 
@@ -469,6 +481,7 @@ impl Baseline {
       report.errors.push("observation window differs".into());
       comparable = false;
     }
+
     let (Some(reference), Some(current)) = (&self.settings, &observed.settings)
     else {
       report
@@ -486,6 +499,7 @@ impl Baseline {
         reference.build, current.build
       ));
     }
+
     for (field, different) in [
       ("hardware", reference.hardware != current.hardware),
       ("platform", reference.platform != current.platform),
@@ -512,9 +526,11 @@ impl Baseline {
         report.errors.push(format!("{field} differs"));
       }
     }
+
     if reference.mode != current.mode {
       report.warnings.push("recording mode differs".into());
     }
+
     return comparable;
   }
 
@@ -534,6 +550,7 @@ impl Baseline {
     let observed = Self::from_summary(summary)?;
     let mut report = Comparison::default();
     let comparable = self.context(&observed, &mut report);
+
     if self.measurements.is_empty() {
       report.errors.push("missing reference measurements".into());
     }
@@ -564,6 +581,7 @@ impl Baseline {
         );
       }
     }
+
     let mut streams: HashSet<_> = self
       .measurements
       .iter()
@@ -572,6 +590,7 @@ impl Baseline {
     if let Some(settings) = &self.settings {
       streams.extend(settings.streams.iter().copied());
     }
+
     let mut incomplete = HashSet::new();
     for stream in streams {
       let policy = self.coverage_policy(stream);
@@ -582,6 +601,7 @@ impl Baseline {
         incomplete.insert(stream);
       }
     }
+
     let current: HashMap<_, _> = observed
       .measurements
       .iter()
@@ -595,6 +615,7 @@ impl Baseline {
           .push(format!("missing {name} {:?}", metric.statistic));
         continue;
       };
+
       if metric.unit != other.unit
         || metric.stream != other.stream
         || metric.aggregation != other.aggregation
@@ -604,6 +625,7 @@ impl Baseline {
           .push(format!("incompatible definition for {name}"));
         continue;
       }
+
       let (Some(previous), Some(current)) = (metric.value, other.value) else {
         if matches!(
           metric.statistic,
@@ -620,6 +642,7 @@ impl Baseline {
       if !comparable || incomplete.contains(&metric.stream) {
         continue;
       }
+
       let change = current - previous;
       let percent = (previous != 0.0).then(|| change / previous * 100.0);
       if !change.is_finite() || percent.is_some_and(|value| !value.is_finite())
@@ -629,6 +652,7 @@ impl Baseline {
           .push(format!("difference out of range for {name}"));
         continue;
       }
+
       report.changes.push(Change {
         key: name.clone(),
         statistic: format!("{:?}", metric.statistic).to_ascii_lowercase(),
@@ -640,6 +664,7 @@ impl Baseline {
         estimated: metric.estimated || other.estimated,
       });
     }
+
     report.errors.sort();
     report.errors.dedup();
     return Ok(report);

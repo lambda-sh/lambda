@@ -383,11 +383,13 @@ impl RecoveredSession {
   }
 }
 
-/// Keep the public representation consistent across finalized and recovered files.
+/// Keep the public representation consistent across finalized
+/// and recovered files.
 fn inspection(detail: lambda_profiler::FrameDetail) -> FrameInspection {
   let session = detail.session.0;
   let frame = detail.frame.0;
   let detail_available = detail.available();
+
   let mut events = Vec::new();
   for entry in detail.events {
     let links = &entry["lambda"];
@@ -417,6 +419,7 @@ fn inspection(detail: lambda_profiler::FrameDetail) -> FrameInspection {
       value: entry["args"]["value"].as_f64(),
     });
   }
+
   let passes = detail
     .passes
     .iter()
@@ -429,6 +432,7 @@ fn inspection(detail: lambda_profiler::FrameDetail) -> FrameInspection {
       duration_ns: entry["duration_ns"].as_u64(),
     })
     .collect();
+
   let draws = detail
     .draws
     .iter()
@@ -441,6 +445,7 @@ fn inspection(detail: lambda_profiler::FrameDetail) -> FrameInspection {
       duration_ns: entry["duration_ns"].as_u64(),
     })
     .collect();
+
   return FrameInspection {
     draws,
     session,

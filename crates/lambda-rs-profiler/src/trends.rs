@@ -263,6 +263,7 @@ impl FrameHistory {
         frequencies: BTreeMap::new(),
       }));
     }
+
     let Some(last) = self.buckets.last_mut() else {
       return;
     };
@@ -272,6 +273,7 @@ impl FrameHistory {
     if sample.duration_ns > bucket.peak.duration_ns {
       bucket.peak = sample;
     }
+
     let key = if bucket.compacted {
       lower(sample.duration_ns)
     } else {
@@ -280,6 +282,7 @@ impl FrameHistory {
     let frequency = bucket.frequencies.entry(key).or_default();
     self.entries += usize::from(*frequency == 0);
     *frequency += 1;
+
     if self.entries > MAX_ENTRIES {
       for entry in &mut self.buckets {
         Arc::make_mut(entry).compact();
@@ -299,9 +302,11 @@ impl FrameHistory {
     if self.buckets.len() > MAX_BUCKETS || self.entries > MAX_ENTRIES {
       return false;
     }
+
     let mut previous = 0;
     let mut entries = 0;
     let mut total = 0_u64;
+
     for bucket in self.buckets() {
       let peak = bucket.peak;
       let maximum = if bucket.compacted {
@@ -331,6 +336,7 @@ impl FrameHistory {
       {
         return false;
       }
+
       let Some(updated) = total.checked_add(bucket.count) else {
         return false;
       };
@@ -338,6 +344,7 @@ impl FrameHistory {
       entries += bucket.frequencies.len();
       previous = bucket.end_ns.0;
     }
+
     return entries == self.entries;
   }
 }

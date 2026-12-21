@@ -94,6 +94,7 @@ impl Pacing {
     if self.suspended {
       return None;
     }
+
     self.previous = Some(Update {
       frame,
       start: at_ns,
@@ -105,10 +106,12 @@ impl Pacing {
     if end > at_ns {
       return None;
     }
+
     let interval_ns = at_ns.checked_sub(previous.start)?;
     let active = end.checked_sub(previous.start)?;
     // A wake stamp outside this update cannot safely describe its wait.
     let wait = previous.wait.filter(|wait| wait.duration <= at_ns - end);
+
     let (basis, measured_ns) = match (policy, wait) {
       (EventLoopPolicy::Poll, _) => (HitchBasis::Interval, interval_ns),
       (EventLoopPolicy::Wait, Some(wait)) => {
@@ -122,6 +125,7 @@ impl Pacing {
         (HitchBasis::ActiveWaitUntil, active)
       }
     };
+
     return Some(Interval {
       frame: previous.frame,
       at_ns,

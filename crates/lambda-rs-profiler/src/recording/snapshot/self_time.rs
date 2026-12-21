@@ -157,7 +157,9 @@ mod tests {
         frame: None,
       },
     );
+
     let expected = summarize_scopes(&spans).unwrap();
+
     for order in [[0, 4, 1, 3, 2, 5], [2, 5, 1, 3, 4, 0]] {
       let mut times = SelfTimes::default();
       for index in order {

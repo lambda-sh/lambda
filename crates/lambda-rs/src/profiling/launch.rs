@@ -17,7 +17,8 @@ pub enum CaptureMode {
   /// Save history and a tail when a complete frame meets the threshold.
   /// Requires `profiling-runtime` and the runtime stream.
   Automatic,
-  /// Write detail to a sequence of bounded segments. Requires `profiling-continuous`.
+  /// Write detail to a sequence of bounded segments. Requires
+  /// `profiling-continuous`.
   Continuous,
 }
 
@@ -36,7 +37,8 @@ pub enum ProfileStream {
   Physics,
   /// Enabled decode, device and playback paths.
   Audio,
-  /// Process memory and logical buffers and textures with `profiling-resources`.
+  /// Process memory and logical buffers and textures with
+  /// `profiling-resources`.
   /// Logical counts cover new resources on the recording thread only.
   Resources,
   /// Requested heap activity observed through the application's allocator.
@@ -246,7 +248,8 @@ impl ProfilerBuilder {
   /// Set the retained time and storage budget for rolling or automatic capture.
   ///
   /// # Arguments
-  /// - `duration` - Desired history before each request. Defaults to five seconds.
+  /// - `duration` - Desired history before each request.
+  ///   Defaults to five seconds.
   /// - `bytes` - Per-window detail budget. Defaults to 16 MiB. The event
   ///   limit also applies. Each frozen part has the same bound.
   ///
@@ -349,30 +352,40 @@ impl ProfilerBuilder {
         )));
       }
     };
+
     if mode == CaptureMode::Automatic
       && (!cfg!(feature = "profiling-runtime")
         || !self.selected(ProfileStream::Runtime))
     {
       return Err(ProfilerError::Invalid(
-        "LAMBDA_PROFILE=automatic requires profiling-runtime and the runtime stream".into(),
+        "LAMBDA_PROFILE=automatic requires profiling-runtime \
+         and the runtime stream"
+          .into(),
       ));
     }
+
     if let Some(policy) = self.allocation_stacks {
       if !cfg!(feature = "profiling-allocation-stacks")
         || !self.selected(ProfileStream::AllocationStacks)
       {
         return Err(ProfilerError::Invalid(
-          "enable profiling-allocation-stacks and include the allocation stacks stream".into(),
+          "enable profiling-allocation-stacks and include the \
+           allocation stacks stream"
+            .into(),
         ));
       }
+
       if policy.every == 0
         || policy.minimum_bytes == 0
         || policy.maximum_bytes < policy.minimum_bytes
       {
         return Err(ProfilerError::Invalid(
-          "allocation stacks require every >= 1 and 1 <= minimum_bytes <= maximum_bytes".into(),
+          "allocation stacks require every >= 1 and 1 <= \
+           minimum_bytes <= maximum_bytes"
+            .into(),
         ));
       }
+
       if !(1..=32).contains(&policy.depth)
         || !(1..=256).contains(&policy.capacity)
       {
@@ -380,6 +393,7 @@ impl ProfilerBuilder {
           "allocation stacks require depth 1..=32 and capacity 1..=256".into(),
         ));
       }
+
       if policy
         .scope
         .is_some_and(|label| label.trim().is_empty() || label.len() > 256)
@@ -390,6 +404,7 @@ impl ProfilerBuilder {
         ));
       }
     }
+
     if self.allocation_totals == Some(true)
       && (!cfg!(feature = "profiling-allocations")
         || !self.selected(ProfileStream::Allocations))
@@ -399,6 +414,7 @@ impl ProfilerBuilder {
           .into(),
       ));
     }
+
     if self.allocation_totals == Some(false)
       && self.streams.is_some()
       && self.selected(ProfileStream::Allocations)
@@ -408,22 +424,28 @@ impl ProfilerBuilder {
           .into(),
       ));
     }
+
     if let Some(interval) = self.process_interval {
       if !cfg!(feature = "profiling-resources")
         || !self.selected(ProfileStream::Resources)
       {
         return Err(ProfilerError::Invalid(
-          "enable profiling-resources and select the resources stream for process memory".into(),
+          "enable profiling-resources and select the resources \
+           stream for process memory"
+            .into(),
         ));
       }
       if interval < std::time::Duration::from_millis(1)
         || u64::try_from(interval.as_nanos()).is_err()
       {
         return Err(ProfilerError::Invalid(
-          "process memory interval must fit in 1 millisecond to u64::MAX nanoseconds".into(),
+          "process memory interval must fit in 1 millisecond to \
+           u64::MAX nanoseconds"
+            .into(),
         ));
       }
     }
+
     if self.hitch_threshold.is_some_and(|duration| {
       duration.is_zero() || duration.as_nanos() > i64::MAX as u128
     }) {
@@ -439,6 +461,7 @@ impl ProfilerBuilder {
         "capture tail must fit in 0 to i64::MAX nanoseconds".into(),
       ));
     }
+
     if mode == CaptureMode::Continuous
       && !cfg!(feature = "profiling-continuous")
     {
@@ -446,14 +469,18 @@ impl ProfilerBuilder {
         "LAMBDA_PROFILE=continuous requires profiling-continuous".into(),
       ));
     }
+
     if self.render_errors
       && (!cfg!(feature = "profiling-render-errors")
         || !self.selected(ProfileStream::Render))
     {
       return Err(ProfilerError::Invalid(
-        "enable profiling-render-errors and select the render stream for backend reports".into()
+        "enable profiling-render-errors and select the render \
+         stream for backend reports"
+          .into(),
       ));
     }
+
     for stream in &self.detail {
       if !self.selected(*stream) {
         return Err(ProfilerError::Invalid(format!(
@@ -468,13 +495,17 @@ impl ProfilerBuilder {
           )) => {}
         ProfileStream::Audio => {
           return Err(ProfilerError::Invalid(
-            "enable audio-playback and profiling-audio-detail for playback operations".into(),
+            "enable audio-playback and profiling-audio-detail for \
+             playback operations"
+              .into(),
           ));
         }
         ProfileStream::Physics if super::PHYSICS_DETAIL_COMPILED => {}
         ProfileStream::Physics => {
           return Err(ProfilerError::Invalid(
-            "enable physics-2d and profiling-physics-detail for substeps and queries".into(),
+            "enable physics-2d and profiling-physics-detail for \
+             substeps and queries"
+              .into(),
           ));
         }
         ProfileStream::Gpu if cfg!(feature = "profiling-gpu-detail") => {}
@@ -486,7 +517,8 @@ impl ProfilerBuilder {
         ProfileStream::Render if cfg!(feature = "profiling-render-detail") => {}
         ProfileStream::Render => {
           return Err(ProfilerError::Invalid(
-            "enable profiling-render-detail for individual commands and uploads".into(),
+            "enable profiling-render-detail for individual commands and uploads"
+              .into(),
           ));
         }
         ProfileStream::Runtime
@@ -504,6 +536,7 @@ impl ProfilerBuilder {
         }
       }
     }
+
     if let Some(selected) = &self.streams {
       if selected.is_empty() {
         return Err(ProfilerError::Invalid(
@@ -570,6 +603,7 @@ impl ProfilerBuilder {
         )));
       }
     }
+
     return Ok(mode);
   }
 

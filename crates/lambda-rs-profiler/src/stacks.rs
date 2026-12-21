@@ -116,6 +116,7 @@ impl StackReport {
     {
       return false;
     }
+
     let offset = policy.seed % policy.every;
     let expected = self.eligible / policy.every
       + u64::from(self.eligible % policy.every > offset);
@@ -125,6 +126,7 @@ impl StackReport {
     {
       return false;
     }
+
     match self.status {
       StackStatus::MissingAllocator
         if self.eligible != 0
@@ -139,6 +141,7 @@ impl StackReport {
       StackStatus::Available if self.unsupported != 0 => return false,
       _ => {}
     }
+
     let mut truncated = 0;
     let mut missing = 0;
     let mut ordinals = std::collections::HashSet::new();
@@ -160,6 +163,7 @@ impl StackReport {
         .filter(|frame| frame.symbol.is_none())
         .count() as u64;
     }
+
     return truncated == self.truncated && missing == self.missing_symbols;
   }
 

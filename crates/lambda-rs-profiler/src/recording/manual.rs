@@ -130,7 +130,8 @@ impl ManualConfig {
       || !super::buffer::Ring::fits(self.threads, self.capacity)
     {
       return Err(SessionError::Invalid(
-        "capacity must be positive and all thread buffers must fit in addressable memory",
+        "capacity must be positive and all thread buffers \
+         must fit in addressable memory",
       ));
     }
     if self.max_events == 0
@@ -450,6 +451,7 @@ impl ManualSession {
       .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
       .map_err(|_| SessionError::Busy)?;
     let reservation = Reservation;
+
     config.validate_limits()?;
     if config.metrics.len() > 65_536 {
       return Err(SessionError::Invalid("specify at most 65536 metrics"));
@@ -469,6 +471,7 @@ impl ManualSession {
         "continuous metric names and units must fit in 256 bytes each",
       ));
     }
+
     let session = next_session()?;
     let mut metadata = config.metadata;
     metadata.platform =
@@ -477,6 +480,7 @@ impl ManualSession {
     metadata.threads = config.threads;
     metadata.capacity = config.capacity;
     metadata.max_events = config.max_events;
+
     if source.is_some() && !metadata.streams.contains(&Stream::Gpu) {
       metadata.streams.push(Stream::Gpu);
     }
@@ -490,6 +494,7 @@ impl ManualSession {
       }
       .into();
     }
+
     if let Some(limits) = rolling {
       metadata.history_ns = Some(limits.duration.as_nanos() as u64);
       metadata.history_bytes = Some(limits.bytes);
@@ -501,6 +506,7 @@ impl ManualSession {
         }
       }
     }
+
     for metric in &config.metrics {
       if !metadata.streams.contains(&metric.stream) {
         metadata.streams.push(metric.stream);
@@ -516,6 +522,7 @@ impl ManualSession {
           && metric.unit == "ns"
       })
       .map(|metric| metric.id);
+
     let mut summary = Summary {
       buffers: None,
       metadata: Some(metadata),
@@ -538,6 +545,7 @@ impl ManualSession {
       gpu: BTreeMap::new(),
     };
     summary.validate().map_err(SessionError::Summary)?;
+
     let mut events = Vec::new();
     let reservation_size = if rolling.is_some() || config.continuous {
       0
@@ -547,6 +555,7 @@ impl ManualSession {
     events.try_reserve_exact(reservation_size).map_err(|_| {
       return SessionError::Invalid("reduce the manual capture event limit");
     })?;
+
     let result = Arc::new(OnceLock::new());
     let stopped = Arc::new(OnceLock::new());
     let heap::BackgroundSources {
@@ -554,14 +563,17 @@ impl ManualSession {
       process,
       heap,
     } = background;
+
     let mut tracks = BTreeMap::new();
     let prepare_heap = heap.is_some();
     if prepare_heap {
       tracks.insert(heap::TRACK, "Heap activity".to_owned());
     }
+
     if let Some(input) = &samples {
       tracks.insert(ThreadId(0), input.name().to_owned());
     }
+
     let clock = SessionClock::new(read_nanoseconds);
     let process = if let Some(sampler) = process {
       let (memory, worker) = sampler.start(clock, prepare_heap)?;
@@ -573,6 +585,7 @@ impl ManualSession {
     } else {
       None
     };
+
     let names = Arc::new(Mutex::new(tracks));
     let (history, saver) = rolling
       .map(|limits| {
@@ -580,6 +593,7 @@ impl ManualSession {
       })
       .transpose()?
       .unzip();
+
     let mut buffers = crate::RecorderBuffers {
       queue_capacity: config.capacity,
       queue_peaks: vec![0; config.threads],
@@ -592,6 +606,7 @@ impl ManualSession {
       history.measure(&mut buffers);
     }
     summary.buffers = Some(buffers);
+
     #[cfg(feature = "segments")]
     let continuous = if config.continuous {
       Some(super::continuous::Continuous::prepare(
@@ -605,6 +620,7 @@ impl ManualSession {
     } else {
       None
     };
+
     let generation = if summary
       .metadata
       .as_ref()
@@ -642,9 +658,11 @@ impl ManualSession {
       stopped: stopped.clone(),
       clock,
     };
+
     let recorder =
       Recorder::with_sink(config.threads, config.capacity, sink, prepare_heap)
         .map_err(SessionError::Recorder)?;
+
     REJECTED.store(generation, Ordering::Release);
     return Ok(Self {
       saver,
@@ -937,6 +955,7 @@ impl Capture {
     if pass.session != self.summary.session {
       return;
     }
+
     let gap = Gap {
       reason: None,
       thread: pass.thread,
@@ -955,15 +974,18 @@ impl Capture {
         ..gap
       });
     }
+
     if self.summary.gpu.len() == 1024
       && !self.summary.gpu.contains_key(&pass.label)
     {
       return self.loss(gap);
     }
+
     pass.accumulate(&mut self.summary.gpu);
     if let Some(publisher) = &mut self.publisher {
       publisher.pass(&pass);
     }
+
     let missing = pass.missing();
     #[cfg(feature = "segments")]
     if self.continuous.is_some() {
@@ -988,6 +1010,7 @@ impl Capture {
       }
       return;
     }
+
     let full = self.events.len() + self.passes.len() >= self.limit;
     if missing || full {
       self.loss(gap);
@@ -1019,6 +1042,7 @@ impl Capture {
     let Some(source) = &self.heap else {
       return true;
     };
+
     let previous = self
       .summary
       .allocation_stacks
@@ -1027,6 +1051,7 @@ impl Capture {
     if !source.read_stacks(&mut self.summary.allocation_stacks) {
       return false;
     }
+
     let lost = self
       .summary
       .allocation_stacks
@@ -1037,6 +1062,7 @@ impl Capture {
     if lost != 0 {
       self.heap_gap(crate::Stream::AllocationStacks, lost);
     }
+
     let Some(sample) = sample else {
       return false;
     };
@@ -1052,6 +1078,7 @@ impl Capture {
         self.heap_gap(crate::Stream::AllocationScopes, missed);
       }
     }
+
     let Some(report) = sample.totals else {
       return true;
     };
@@ -1059,6 +1086,7 @@ impl Capture {
     if previous == Some(report) {
       return true;
     }
+
     if let crate::HeapReport::Measured(totals) = report {
       // A known starting balance alone is not an allocation event.
       if totals.allocations != 0 || totals.frees != 0 || totals.skipped != 0 {
@@ -1491,6 +1519,7 @@ fn stalled_disk_preserves_producer_progress_and_bounds_memory() {
     SessionReader,
     Timestamp,
   };
+
   let root =
     std::env::temp_dir().join(format!("lambda-stalled-{}", std::process::id()));
   let snapshots = Snapshots::default();
@@ -1509,8 +1538,10 @@ fn stalled_disk_preserves_producer_progress_and_bounds_memory() {
     None,
   )
   .unwrap();
+
   let mut producer = session.register("game").unwrap();
   let lock = session.names.lock().unwrap();
+
   let start = Instant::now();
   for sample in 1..=512 {
     assert!(producer.record_named(Event {
@@ -1522,6 +1553,7 @@ fn stalled_disk_preserves_producer_progress_and_bounds_memory() {
     }));
   }
   let elapsed = start.elapsed();
+
   let wait = Instant::now();
   let live = loop {
     if let Some(view) = snapshots.latest() {
@@ -1540,17 +1572,20 @@ fn stalled_disk_preserves_producer_progress_and_bounds_memory() {
     );
     std::thread::sleep(Duration::from_millis(1));
   };
+
   let limits = live.summary.continuous.unwrap();
   let retained = 512 - limits.dropped;
   assert_eq!((limits.capacity, limits.queue_capacity), (8, 4));
   assert!((32..=40).contains(&retained));
   assert_eq!(live.summary.gaps.len(), 1);
+
   let gap = live.summary.gaps[0];
   assert_eq!(
     (gap.stream, gap.thread, gap.count),
     (Stream::Application, producer.thread(), limits.dropped)
   );
   assert_eq!(gap.last, Timestamp(512));
+
   drop(lock);
   // A partial tail still reaches disk after the worker resumes.
   assert!(producer.record_named(Event {
@@ -1561,18 +1596,26 @@ fn stalled_disk_preserves_producer_progress_and_bounds_memory() {
     payload: super::Payload::Marker
   }));
   drop(producer);
+
   let directory = session.stop().wait().unwrap();
   let reader = SessionReader::open(&directory).unwrap();
   let saved = reader.summary().continuous.unwrap();
+
   assert_eq!(saved.written + saved.dropped, 513);
   assert_eq!(saved.dropped, limits.dropped);
   assert_eq!(reader.summary().counters[0].samples, 512);
+
   let tail = crate::Segment::open(
     directory.join(&reader.index().captures.last().unwrap().path),
   )
   .unwrap();
   assert_eq!(tail.header.first_record, 512);
   assert_eq!(tail.header.metrics[0].key, "resumed");
-  println!("512 accepted in {elapsed:?} while blocked, {retained} retained, {} dropped, {} bytes saved with tail",limits.dropped,saved.bytes);
+
+  println!(
+    "512 accepted in {elapsed:?} while blocked, {retained} retained, \
+     {} dropped, {} bytes saved with tail",
+    limits.dropped, saved.bytes
+  );
   std::fs::remove_dir_all(root).unwrap();
 }

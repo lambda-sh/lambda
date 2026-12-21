@@ -170,10 +170,12 @@ impl<Allocator> ProfilingAllocator<Allocator> {
         feature = "profiling-allocation-scopes"
       )))]
       let recording = false;
+
       #[cfg(feature = "profiling-heap-baseline")]
       let startup = self.startup;
       #[cfg(not(feature = "profiling-heap-baseline"))]
       let startup = false;
+
       if !recording && !startup {
         return operation(&self.inner);
       }
@@ -201,6 +203,7 @@ impl<Allocator> ProfilingAllocator<Allocator> {
         return result;
       });
     }
+
     #[cfg(not(any(
       feature = "profiling-allocations",
       feature = "profiling-allocation-stacks",

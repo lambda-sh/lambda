@@ -51,6 +51,7 @@ fn draw_timing_negotiates_only_supported_features() {
   let passes = wgpu::Features::TIMESTAMP_QUERY;
   let draws = wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
   let encoders = wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+
   for (available, expected, support) in [
     (required, required, DrawTimestampSupport::Unsupported),
     (
@@ -225,7 +226,8 @@ fn real_adapter_reports_pass_timestamps_and_renders() {
     let report = graphics.pass_timestamps();
     let adapter = graphics.adapter().get_info();
     eprintln!(
-      "{} ({:?}) requested={requested} supported={supported} enabled={enabled} report={report:?}",
+      "{} ({:?}) requested={requested} \
+       supported={supported} enabled={enabled} report={report:?}",
       adapter.name, adapter.backend
     );
     assert_eq!(enabled, requested && supported);

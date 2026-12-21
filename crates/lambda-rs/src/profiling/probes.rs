@@ -54,7 +54,8 @@ impl ScopeGuard {
     return super::ManualSession::is_reserved() && active::enabled();
   }
 
-  /// Check whether a scope label is needed for timing or allocation attribution.
+  /// Check whether a scope label is needed for timing or
+  /// allocation attribution.
   ///
   /// # Returns
   /// True when the registered thread consumes application scope labels.

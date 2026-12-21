@@ -89,6 +89,7 @@ impl Pool {
     } else {
       size
     };
+
     let buffer = |label, usage| {
       return device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -105,6 +106,7 @@ impl Pool {
       ty: wgpu::QueryType::Timestamp,
       count: POOL_QUERIES,
     });
+
     let slots = std::array::from_fn(|index| {
       return Arc::new(Slot {
         busy: AtomicBool::new(false),
@@ -129,6 +131,7 @@ impl Pool {
         ),
       });
     });
+
     return Some(Self {
       device: device.clone(),
       period: nanoseconds_per_tick,
@@ -287,11 +290,13 @@ impl Readback {
         progress => return progress,
       }
     }
+
     let pass_bytes = u64::from(self.used) * 8;
     #[cfg(feature = "profile-gpu-draw-timestamps")]
     let bytes = self.draw_end().unwrap_or(pass_bytes);
     #[cfg(not(feature = "profile-gpu-draw-timestamps"))]
     let bytes = pass_bytes;
+
     let buffer = &self.slot.readback;
     let flag = self.mapping.get_or_insert_with(|| {
       // Each mapping has a distinct flag. A cancelled callback cannot
@@ -306,9 +311,11 @@ impl Readback {
       });
       return flag;
     });
+
     if self.device.poll(wgpu::PollType::Poll).is_err() {
       return Progress::Lost;
     }
+
     match flag.load(Ordering::Acquire) {
       PENDING => return Progress::Pending,
       MAPPED => {

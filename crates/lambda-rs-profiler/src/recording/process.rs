@@ -79,6 +79,7 @@ impl ProcessSampler {
     let Some(measure) = self.measure else {
       return Ok((memory, None));
     };
+
     let (request, requests) = sync_channel(1);
     let (reply, replies) = sync_channel(1);
     let started =
@@ -90,12 +91,14 @@ impl ProcessSampler {
           }
         }
       });
+
     if started.is_err() || request.try_send(()).is_err() {
       memory.reading = ProcessReading::Unavailable {
         at_ns: clock.elapsed_ns(),
       };
       return Ok((memory, None));
     }
+
     memory.reading = ProcessReading::Pending;
     return Ok((
       memory,
@@ -141,6 +144,7 @@ impl Worker {
       }
       return None;
     }
+
     let (at_ns, bytes) = match self.replies.try_recv() {
       Ok(response) => response,
       Err(TryRecvError::Empty) => return None,
@@ -153,6 +157,7 @@ impl Worker {
     if stopped && at_ns > now {
       return None;
     }
+
     self.next = Some(at_ns.saturating_add(memory.interval_ns));
     let (metric, payload) = if let Some(bytes) = bytes {
       memory.reading = ProcessReading::Sampled { at_ns, bytes };
@@ -161,6 +166,7 @@ impl Worker {
       memory.reading = ProcessReading::Unavailable { at_ns };
       ("memory.process.unavailable", Payload::Marker)
     };
+
     return Some(Observation::Named(
       TRACK,
       Event {
@@ -210,8 +216,10 @@ mod tests {
       interval_ns: 5_000_000,
       reading: ProcessReading::Pending,
     };
+
     assert!(worker.poll(&mut memory, 0, false).is_none());
     assert_eq!(memory.age_ns(0), None);
+
     reply.send((1_000_000, Some(130048))).unwrap();
     let Some(Observation::Named(_, event)) =
       worker.poll(&mut memory, 2_000_000, false)
@@ -222,6 +230,7 @@ mod tests {
     assert_eq!(event.time, Timestamp(1_000_000));
     assert_eq!(event.frame, None);
     assert!(!memory.valid(999_999));
+
     worker.poll(&mut memory, 5_999_999, false);
     assert!(requests.try_recv().is_err());
     worker.poll(&mut memory, 6_000_000, false);
@@ -229,6 +238,7 @@ mod tests {
     worker.poll(&mut memory, 10_000_000, false);
     assert_eq!(memory.age_ns(10_000_000), Some(9_000_000));
     assert!(requests.try_recv().is_err());
+
     reply.send((15_000_000, None)).unwrap();
     let Some(Observation::Named(_, event)) =
       worker.poll(&mut memory, 16_000_000, false)

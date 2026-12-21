@@ -1,4 +1,5 @@
-//! Worker-side handoff for asynchronous durations without a graphics dependency.
+//! Worker-side handoff for asynchronous durations without a
+//! graphics dependency.
 
 use std::collections::BTreeMap;
 
@@ -134,14 +135,17 @@ fn missing_draws_never_change_pass_totals() {
     thread: ThreadId(1),
     submitted: Timestamp(10),
   };
+
   record.accumulate(&mut values);
   for ordinal in [0, crate::DRAW_LIMIT + 1] {
     record.draw = Some(ordinal);
     assert!(!record.valid_identity());
   }
+
   record.draw = Some(1);
   record.result = PassResult::Measured { duration_ns: 0 };
   assert!(!record.valid_identity());
+
   for result in [
     PassResult::Measured { duration_ns: 12 },
     PassResult::Invalid,
@@ -152,9 +156,11 @@ fn missing_draws_never_change_pass_totals() {
     record.accumulate(&mut values);
     record.submission += 1;
   }
+
   let totals = &values["world"];
   assert_eq!((totals.measured, totals.total_ns), (1, 70));
   assert_eq!((totals.invalid, totals.timed_out), (0, 0));
+
   let sample = &totals.draws[&1];
   assert_eq!(
     (sample.measured, sample.total_ns, sample.missing),

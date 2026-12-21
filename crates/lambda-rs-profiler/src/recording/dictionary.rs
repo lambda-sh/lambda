@@ -67,6 +67,7 @@ impl Dictionary {
       }
       Payload::Counter(_) => return Err(crate::GapReason::InvalidProbe),
     };
+
     let metric = if let Some(&index) = self.labels.get(key) {
       let definition = &metrics[index];
       if definition.kind != kind || definition.stream != event.stream {
@@ -97,6 +98,7 @@ impl Dictionary {
       });
       identity
     };
+
     return Ok(Event {
       metric,
       frame: event.frame,

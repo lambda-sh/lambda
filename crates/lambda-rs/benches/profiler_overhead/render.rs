@@ -69,7 +69,9 @@ void main() {
   positions[1] = vec2(-0.08, 0.08);
   positions[2] = vec2(0.08, 0.08);
   vec2 cell = vec2(float(gl_InstanceIndex % 10), float(gl_InstanceIndex / 10));
-  gl_Position = vec4(positions[gl_VertexIndex] + cell * 0.2 - vec2(0.9), 0.0, 1.0);
+  gl_Position = vec4(
+    positions[gl_VertexIndex] + cell * 0.2 - vec2(0.9), 0.0, 1.0
+  );
 }
 "#;
 
@@ -453,6 +455,7 @@ pub(super) fn measure(
   }));
   let offscreen = scene == "offscreen";
   let errors = mode == "errors";
+
   let mut runtime = ApplicationRuntimeBuilder::new("Profiler render benchmark")
     .with_frame_limit(NonZeroU64::new(updates as u64).ok_or("empty run")?)
     .with_window_configured_as(|window| {
@@ -466,6 +469,7 @@ pub(super) fn measure(
       component.samples = samples.clone();
       return (runtime, component);
     });
+
   let mut recording = None;
   if mode != "off" {
     let policy = match mode {
@@ -487,11 +491,13 @@ pub(super) fn measure(
     }
     runtime = runtime.with_profiler(profiler);
   }
+
   let result = runtime.build().run();
   let directory = recording
     .map(|recording| recording.stop().and_then(|completion| completion.wait()))
     .transpose()?;
   result?;
+
   let samples = samples.borrow();
   let intervals = samples.complete(frames)?;
   let capture = if let Some(directory) = directory {
@@ -500,15 +506,17 @@ pub(super) fn measure(
     )?)?;
     validate(&summary, updates, offscreen, errors)?;
     validate_detail(&summary, updates, offscreen, mode == "detail")?;
-    Some(json!({"directory":directory, "gaps":summary["gaps"]}))
+    Some(json!({"directory": directory, "gaps": summary["gaps"]}))
   } else {
     None
   };
+
   let (size, presentation) = samples.display.ok_or("no display settings")?;
   let mut result = report(scene, mode, intervals, capture)?;
   result["viewport"] = json!(samples.viewport);
   result["resolution"] = json!(size);
   result["presentation"] = json!(format!("{presentation:?}"));
+
   // Includes time waiting in surface acquisition or submission, but
   // excludes time spent between callbacks in the window event loop.
   let work = samples
@@ -532,6 +540,7 @@ fn report(
   if frames == 0 {
     return Err("expected at least one measured frame".into());
   }
+
   let updates = WARMUP_FRAMES + frames + 1;
   let intervals = intervals
     .iter()
@@ -540,16 +549,22 @@ fn report(
         .map_err(|_| "frame interval exceeds the nanosecond range")
     })
     .collect::<Result<Vec<_>, _>>()?;
+
   let mut ordered = intervals.clone();
   ordered.sort_unstable();
   let percentile = |rank: usize| ordered[(rank * frames).div_ceil(100) - 1];
   let worst = percentile(100);
+  let slowest_frame = intervals
+    .iter()
+    .position(|&value| value == worst)
+    .map(|index| index + 1);
+
   return Ok(json!({
     "scene": scene, "mode": mode, "capture": capture, "frames": frames,
     "warmup_frames": WARMUP_FRAMES, "updates": updates,
     "presentations": updates, "intervals_ns": intervals,
     "median_ns": percentile(50), "p99_ns": percentile(99), "worst_ns": worst,
-    "slowest_frame": intervals.iter().position(|&value|value==worst).map(|index|index+1),
+    "slowest_frame": slowest_frame,
   }));
 }
 

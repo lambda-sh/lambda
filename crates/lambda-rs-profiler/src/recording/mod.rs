@@ -386,7 +386,8 @@ impl Drop for Producer {
 trait Sink: Send + 'static {
   fn observe(&mut self, observation: Observation);
 
-  /// Sample the ring once per nonempty drain, before dispatching the first record.
+  /// Sample the ring once per nonempty drain, before
+  /// dispatching the first record.
   fn sample_queue(&mut self, _index: usize, _ring: &Ring, _cursor: usize) {}
 
   fn poll(&mut self) {}
@@ -497,6 +498,7 @@ impl Recorder {
     if shared.stopping.load(Ordering::Acquire) {
       return Err(RecorderError::ConsumerFailed);
     }
+
     for (index, slot) in shared.slots.iter().enumerate() {
       if slot
         .state
@@ -510,6 +512,7 @@ impl Recorder {
       {
         continue;
       }
+
       let Ok(identity) = shared.next_thread.try_update(
         Ordering::Relaxed,
         Ordering::Relaxed,
@@ -521,6 +524,7 @@ impl Recorder {
         slot.state.store(FREE, Ordering::Release);
         return Err(RecorderError::IdentifiersExhausted);
       };
+
       slot.thread.store(identity, Ordering::Relaxed);
       slot.state.store(ACTIVE, Ordering::Release);
       return Ok(Producer {
@@ -531,6 +535,7 @@ impl Recorder {
         local: PhantomData,
       });
     }
+
     return Err(RecorderError::Full);
   }
 
@@ -563,6 +568,7 @@ fn consume(shared: &Shared, cursors: &mut [usize], mut sink: impl Sink) {
     let stopping = shared.stopping.load(Ordering::SeqCst);
     let mut pending = false;
     let mut progress = false;
+
     for (index, (slot, cursor)) in
       shared.slots.iter().zip(cursors.iter_mut()).enumerate()
     {
@@ -594,11 +600,13 @@ fn consume(shared: &Shared, cursors: &mut [usize], mut sink: impl Sink) {
         slot.state.store(FREE, Ordering::Release);
       }
     }
+
     sink.poll();
     if stopping && !pending {
       sink.finish();
       return;
     }
+
     if !progress {
       thread::sleep(Duration::from_millis(1));
     }

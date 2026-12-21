@@ -51,6 +51,7 @@ impl SegmentRecord {
   /// optional frame, parent and component use separate presence bits.
   fn encode(&self, bytes: &mut Vec<u8>) -> io::Result<()> {
     let (thread, time) = self.origin();
+
     bytes.push(match self {
       Self::Host(_, event) => match event.payload {
         Payload::Marker => 0,
@@ -62,6 +63,7 @@ impl SegmentRecord {
     });
     bytes.extend_from_slice(&thread.0.to_le_bytes());
     bytes.extend_from_slice(&time.0.to_le_bytes());
+
     match self {
       Self::Device(pass) => serde_json::to_writer(bytes, pass)?,
       Self::Host(_, event) => {
@@ -71,6 +73,7 @@ impl SegmentRecord {
           &event.frame.map_or(0, |frame| frame.0).to_le_bytes(),
         );
         bytes.extend_from_slice(&event.metric.0.to_le_bytes());
+
         match event.payload {
           Payload::Marker => {}
           Payload::Queue {
@@ -105,6 +108,7 @@ impl SegmentRecord {
         }
       }
     }
+
     return Ok(());
   }
 }

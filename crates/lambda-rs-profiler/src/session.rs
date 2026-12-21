@@ -227,6 +227,7 @@ impl SessionReader {
       File::open(&path).map_err(|error| ReadError::new(&path, error))?;
     let summary =
       Summary::read(file).map_err(|error| ReadError::new(&path, error))?;
+
     let path = root.join("index.json");
     let index = if let Some(data) = bytes(&path, INDEX_BYTES)? {
       /// Read only the format revision before decoding the full index.
@@ -243,6 +244,7 @@ impl SessionReader {
           format!("unsupported index version {}", header.version),
         ));
       }
+
       let index: SessionIndex = serde_json::from_slice(&data)
         .map_err(|error| ReadError::new(&path, error))?;
       let mut seen = BTreeSet::new();
@@ -266,6 +268,7 @@ impl SessionReader {
           "invalid session identity, capture count, path or bounds",
         ));
       }
+
       index
     } else if summary.metadata.is_none() {
       let mut captures = Vec::new();
@@ -288,6 +291,7 @@ impl SessionReader {
     } else {
       return Err(ReadError::new(&path, "missing finalized session index"));
     };
+
     return Ok(Self {
       root,
       summary,
@@ -342,9 +346,11 @@ impl SessionReader {
     let Some(data) = bytes(&path, TRACE_BYTES)? else {
       return Ok(None);
     };
+
     let trace: Value = serde_json::from_slice(&data)
       .map_err(|error| ReadError::new(&path, error))?;
     let metadata = &trace["lambda"];
+
     if metadata["version"] != 1 {
       return Err(ReadError::new(
         &path,
@@ -367,6 +373,7 @@ impl SessionReader {
         "invalid trace identity, units, events or device results",
       ));
     }
+
     for event in trace["traceEvents"].as_array().into_iter().flatten() {
       if event["ph"] == "M" {
         continue;
@@ -393,6 +400,7 @@ impl SessionReader {
         return Err(ReadError::new(&path, "invalid host event or frame link"));
       }
     }
+
     for key in ["gpu_passes", "gpu_draws"] {
       for pass in metadata[key].as_array().into_iter().flatten() {
         if key == "gpu_draws" {
@@ -424,6 +432,7 @@ impl SessionReader {
         }
       }
     }
+
     return Ok(Some(trace));
   }
 
@@ -477,10 +486,12 @@ impl SessionReader {
     };
     let mut seen = BTreeSet::new();
     let mut device = BTreeMap::new();
+
     for entry in index.captures.iter().filter(|entry| entry.includes(frame)) {
       let Some(trace) = Self::read_trace(root, session, entry)? else {
         continue;
       };
+
       // Only legacy captures need occurrence counts. Ordinals distinguish
       // equal events across linked parts even when scopes were clipped.
       let mut occurrences = std::collections::BTreeMap::new();
@@ -498,6 +509,7 @@ impl SessionReader {
           detail.events.push(event.clone());
         }
       }
+
       // Completion order can differ across captures. The same key used by
       // range export restores submission order and removes overlaps.
       for key in ["gpu_passes", "gpu_draws"] {
@@ -513,6 +525,7 @@ impl SessionReader {
         }
       }
     }
+
     for ((_, _, draw), result) in device {
       if draw.is_some() {
         detail.draws.push(result);
@@ -520,6 +533,7 @@ impl SessionReader {
         detail.passes.push(result);
       }
     }
+
     detail.events.sort_by(|left, right| {
       left["ts"]
         .as_f64()
@@ -553,6 +567,7 @@ impl SessionReader {
     {
       return Ok(None);
     }
+
     let mut samples = std::collections::BTreeMap::new();
     for entry in self.index.captures.iter().filter(|entry| entry.complete) {
       let Some(trace) = self.trace(entry)? else {
@@ -585,9 +600,11 @@ impl SessionReader {
         }
       }
     }
+
     if samples.len() as u64 != self.summary.frames.count() {
       return Ok(None);
     }
+
     let mut values: Vec<_> = samples.into_values().collect();
     let (_, value, _) = values.select_nth_unstable(position as usize - 1);
     return Ok(Some(*value));

@@ -54,6 +54,7 @@ fn record(
   if totals {
     streams.push(ProfileStream::Allocations);
   }
+
   let profiler = ProfilerBuilder::new()
     .with_output_directory(root)
     .with_streams(&streams)
@@ -61,6 +62,7 @@ fn record(
     .build()
     .unwrap();
   let recording = profiler.start().unwrap();
+
   {
     let _parent = profiling::scope!("game.load");
     lambda_known_heap_site(1024);
@@ -73,9 +75,11 @@ fn record(
   for _ in 0..5 {
     lambda_known_heap_site(1024);
   }
+
   let directory = recording.stop().unwrap().wait().unwrap();
   let snapshot = profiler.snapshot().unwrap();
   let report = snapshot.allocation_stacks().unwrap();
+
   let eligible = match policy.scope {
     Some("game.load") => 2,
     Some(_) => 1,
@@ -89,6 +93,7 @@ fn record(
     (0, 0, 0)
   );
   assert!(snapshot.allocation_scopes().unwrap().is_none());
+
   let activity = snapshot.allocation_totals().unwrap();
   assert_eq!(activity.is_some(), totals);
   if let Some(activity) = activity {
@@ -100,6 +105,7 @@ fn record(
     );
     assert_eq!(activity.skipped, 0);
   }
+
   let stream = ProfileStream::AllocationStacks;
   if lambda_platform::stack::SUPPORTED {
     assert_eq!(report.status, AllocationStackStatus::Available);
@@ -141,14 +147,17 @@ fn record(
       StreamStatus::Unsupported
     );
   }
+
   let file = fs::File::open(directory.join("summary.json")).unwrap();
   let saved = lambda_profiler::Summary::read(file).unwrap();
   assert!(saved.scopes.is_empty());
+
   let summary = saved.allocation_stacks.unwrap();
   assert_eq!(summary.eligible, report.eligible);
   assert_eq!(summary.samples.len(), report.samples().len());
   assert_eq!(summary.policy.seed, policy.seed);
   assert_eq!(summary.policy.scope.as_deref(), policy.scope);
+
   let trace: Value = serde_json::from_reader(
     fs::File::open(directory.join("trace.json")).unwrap(),
   )

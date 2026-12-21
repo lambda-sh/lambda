@@ -88,6 +88,7 @@ impl<'a> Report<'a> {
         "duration_ns": value.duration_ns, "estimated": value.estimated
       })
     };
+
     let scopes: Vec<_> = self
       .scopes
       .iter()
@@ -97,6 +98,7 @@ impl<'a> Report<'a> {
         return entry;
       })
       .collect();
+
     let counters: Vec<_> = self
       .counters
       .iter()
@@ -109,6 +111,7 @@ impl<'a> Report<'a> {
         });
       })
       .collect();
+
     let stacks = summary.allocation_stacks.as_ref().map(|report| {
       json!({
         "status": report.status, "eligible": report.eligible,
@@ -119,6 +122,7 @@ impl<'a> Report<'a> {
         "missing_symbols": report.missing_symbols
       })
     });
+
     return json!({
       "version": 1, "session": summary.session,
       "elapsed_ns": summary.elapsed_ns,
@@ -144,6 +148,7 @@ impl<'a> Report<'a> {
       summary.elapsed_ns as f64 / 1e9,
       summary.frames.count()
     )?;
+
     if let Some(peak) = summary.frames.peak() {
       for (label, value) in [("p50", self.median), ("p99", self.tail)] {
         if let Some(value) = value {
@@ -159,6 +164,7 @@ impl<'a> Report<'a> {
     } else {
       writeln!(output, "Frame pacing unavailable")?;
     }
+
     if !self.scopes.is_empty() {
       writeln!(
         output,
@@ -176,6 +182,7 @@ impl<'a> Report<'a> {
         scope.inclusive_ns, scope.count
       )?;
     }
+
     for (definition, counter) in &self.counters {
       writeln!(
         output,
@@ -187,6 +194,7 @@ impl<'a> Report<'a> {
         counter.samples
       )?;
     }
+
     if summary.gpu.is_empty() {
       writeln!(output, "GPU timings unavailable")?;
     }
@@ -197,6 +205,7 @@ impl<'a> Report<'a> {
         format!("{} ns across {} measurements", pass.total_ns, pass.measured)
       };
       writeln!(output, "GPU {name}  {duration}")?;
+
       for (draw, totals) in &pass.draws {
         if totals.measured == 0 {
           writeln!(
@@ -212,6 +221,7 @@ impl<'a> Report<'a> {
           )?;
         }
       }
+
       if pass.exhausted_draws > 0 {
         writeln!(
           output,
@@ -219,6 +229,7 @@ impl<'a> Report<'a> {
           pass.exhausted_draws
         )?;
       }
+
       for (reason, count) in [
         ("disabled", pass.disabled),
         ("unsupported", pass.unsupported),
@@ -232,12 +243,20 @@ impl<'a> Report<'a> {
         }
       }
     }
+
     if let Some(buffers) = &summary.buffers {
       writeln!(
         output,
-        "Recorder queues sampled peak {}/{} entries per slot, {} reserved bytes",
-        buffers.queue_peaks.iter().max().copied().unwrap_or_default(),
-        buffers.queue_capacity, buffers.queue_bytes,
+        "Recorder queues sampled peak {}/{} entries per slot, \
+         {} reserved bytes",
+        buffers
+          .queue_peaks
+          .iter()
+          .max()
+          .copied()
+          .unwrap_or_default(),
+        buffers.queue_capacity,
+        buffers.queue_bytes,
       )?;
       writeln!(
         output,
@@ -245,7 +264,9 @@ impl<'a> Report<'a> {
         buffers.detail_peak, buffers.detail_capacity, buffers.detail_bytes,
       )?;
     }
+
     write_memory(summary, output)?;
+
     for range in &summary.coverage {
       writeln!(
         output,
@@ -260,6 +281,7 @@ impl<'a> Report<'a> {
         gap.stream, gap.thread.0, gap.count, gap.first.0, gap.last.0
       )?;
     }
+
     return Ok(());
   }
 }
@@ -281,6 +303,7 @@ fn write_memory(summary: &Summary, output: &mut impl Write) -> io::Result<()> {
     },
     None => writeln!(output, "Process memory unavailable")?,
   }
+
   match summary.heap {
     Some(HeapReport::Measured(totals)) => {
       writeln!(
@@ -298,6 +321,7 @@ fn write_memory(summary: &Summary, output: &mut impl Write) -> io::Result<()> {
     Some(status) => writeln!(output, "Heap {status:?}")?,
     None => writeln!(output, "Heap unavailable")?,
   }
+
   match &summary.allocation_scopes {
     Some(AllocationReport::Measured { groups, skipped }) => {
       writeln!(output, "Allocation groups ({} skipped)", skipped)?;
@@ -313,6 +337,7 @@ fn write_memory(summary: &Summary, output: &mut impl Write) -> io::Result<()> {
     Some(status) => writeln!(output, "Allocation scopes {status:?}")?,
     None => {}
   }
+
   if let Some(report) = &summary.allocation_stacks {
     writeln!(
       output,
@@ -322,6 +347,7 @@ fn write_memory(summary: &Summary, output: &mut impl Write) -> io::Result<()> {
       report.dropped
     )?;
   }
+
   return Ok(());
 }
 

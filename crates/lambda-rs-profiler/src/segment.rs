@@ -268,6 +268,7 @@ fn decode_record(
   if !header.threads.contains_key(&thread) {
     return Err(invalid("unknown thread"));
   }
+
   if kind == 3 {
     let mut value: Value = serde_json::from_slice(data)?;
     let object = value
@@ -285,12 +286,14 @@ fn decode_record(
     }
     return Ok(SegmentRecord::Device(pass));
   }
+
   let [flags] = field(&mut data)?;
   let frame = integer(&mut data)?;
   let metric = MetricId(small(&mut data)?);
   let definition = metrics
     .get(&metric)
     .ok_or_else(|| invalid("unknown metric"))?;
+
   let payload = match (kind, definition.kind) {
     (0, MetricKind::Marker) => Payload::Marker,
     (4, MetricKind::Marker) if definition.stream == crate::Stream::Runtime => {
@@ -331,9 +334,11 @@ fn decode_record(
     }
     _ => return Err(invalid("incompatible payload and metric")),
   };
+
   if !data.is_empty() || flags > 7 || (kind != 2 && flags > 1) {
     return Err(invalid("invalid record size or flags"));
   }
+
   return Ok(SegmentRecord::Host(
     thread,
     Event {
@@ -368,6 +373,7 @@ impl Segment {
   pub(crate) fn decode(path: &Path, data: &[u8]) -> Result<Self, ReadError> {
     let mut input = data;
     let mut offset = 0;
+
     let mut parse = || -> io::Result<Self> {
       if field::<4>(&mut input)? != *MAGIC {
         return Err(invalid("bad segment signature"));
@@ -377,6 +383,7 @@ impl Segment {
       if version != VERSION {
         return Err(invalid(&format!("unsupported segment version {version}")));
       }
+
       offset = 8;
       let header_bytes = small(&mut input)? as usize;
       let body_bytes = small(&mut input)? as usize;
@@ -384,6 +391,7 @@ impl Segment {
       if header_bytes > 24 * 1024 * 1024 || body_bytes > MAX_RECORDS * 4100 {
         return Err(invalid("segment section exceeds size limit"));
       }
+
       let dictionary = block(&mut input, header_bytes)?;
       let mut body = block(&mut input, body_bytes)?;
       offset = data.len() - input.len();
@@ -391,6 +399,7 @@ impl Segment {
       if !input.is_empty() || checksum(&data[..offset]) != stored {
         return Err(invalid("invalid segment length or checksum"));
       }
+
       offset = 16;
       let header: SegmentHeader = serde_json::from_slice(dictionary)?;
       if header.number == 0
@@ -410,6 +419,7 @@ impl Segment {
       {
         return Err(invalid("invalid segment header"));
       }
+
       let mut metrics = BTreeMap::new();
       for metric in &header.metrics {
         if metric.key.trim().is_empty()
@@ -421,6 +431,7 @@ impl Segment {
           return Err(invalid("invalid segment dictionary"));
         }
       }
+
       let mut records = Vec::with_capacity(header.count);
       for _ in 0..header.count {
         offset = 16 + header_bytes + body_bytes - body.len();
@@ -434,6 +445,7 @@ impl Segment {
           &header,
         )?);
       }
+
       if !body.is_empty()
         || bounds(&records)
           != Some((
@@ -445,8 +457,10 @@ impl Segment {
       {
         return Err(invalid("segment count or bounds mismatch"));
       }
+
       return Ok(Self { header, records });
     };
+
     return parse().map_err(|cause| {
       ReadError::new(path, format!("byte {offset}: {cause}"))
     });
