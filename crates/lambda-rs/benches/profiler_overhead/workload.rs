@@ -21,6 +21,7 @@ use lambda::profiling::{
   self,
   CaptureMode,
   ProfilerBuilder,
+  RecordingLimits,
 };
 use serde_json::{
   json,
@@ -203,8 +204,17 @@ pub(super) fn measure(
   let profiler = if mode == "off" {
     None
   } else {
+    // This unpaced loop has one producer. Give it the full default
+    // queue budget so the worker can sleep through a burst without
+    // losing scopes. Keep the budget fixed for longer wraparound runs.
+    let limits = RecordingLimits::default();
     Some(
       simulation_builder(&mode)
+        .with_limits(RecordingLimits {
+          threads: 1,
+          capacity: limits.threads * limits.capacity,
+          ..limits
+        })
         .build()
         .map_err(|error| error.to_string())?,
     )

@@ -68,6 +68,70 @@ fn simulated_state_is_independent_of_the_timer() {
   assert_ne!(first["intervals_ns"], second["intervals_ns"]);
 }
 
+/// The single simulation producer emits one scope per step. Check the
+/// actual queue capacity as well as delivery so a fast worker cannot hide
+/// a regression. A child process isolates the active profiler and its files.
+#[cfg(feature = "profiling-core")]
+#[test]
+fn simulation_buffers_a_full_run() {
+  use std::{
+    fs,
+    process::Command,
+  };
+
+  use lambda::profiling::RecordingLimits;
+
+  const CHILD: &str = "LAMBDA_SIMULATION_QUEUE_TEST";
+  const FRAMES: usize = 10_000;
+  if std::env::var_os(CHILD).is_none() {
+    let root = std::env::temp_dir()
+      .join(format!("lambda-simulation-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let result = Command::new(std::env::current_exe().unwrap())
+      .current_dir(&root)
+      .args([
+        "--exact",
+        "profiler_overhead::simulation_buffers_a_full_run",
+        "--nocapture",
+      ])
+      .env(CHILD, "1")
+      .output()
+      .unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert!(
+      result.status.success()
+        && String::from_utf8_lossy(&result.stdout)
+          .contains("verified simulation queue"),
+      "{result:?}"
+    );
+    return;
+  }
+
+  let mut input = arguments(&FRAMES.to_string());
+  input[4] = "rolling".to_owned();
+  let mut elapsed = Duration::ZERO;
+  let report = workload::measure(&input, || {
+    elapsed += Duration::from_nanos(1_458);
+    return elapsed;
+  })
+  .unwrap();
+  let directory = report["capture"]["directory"].as_str().unwrap();
+  let summary: serde_json::Value = serde_json::from_slice(
+    &fs::read(std::path::Path::new(directory).join("summary.json")).unwrap(),
+  )
+  .unwrap();
+  let settings = &summary["metadata"];
+  let defaults = RecordingLimits::default();
+  let capacity = settings["capacity"].as_u64().unwrap();
+  assert!(capacity >= FRAMES as u64, "only {capacity} producer slots");
+  assert_eq!(settings["threads"], 1);
+  assert!(capacity <= (defaults.threads * defaults.capacity) as u64);
+  assert_eq!(settings["max_events"], defaults.max_events);
+  assert_eq!(summary["gaps"], json!([]));
+  assert_eq!(summary["scopes"][0]["count"], FRAMES);
+  println!("verified simulation queue");
+}
+
 /// Unsupported inputs must never produce a misleading baseline.
 #[test]
 fn invalid_runs_are_rejected_before_timing() {
