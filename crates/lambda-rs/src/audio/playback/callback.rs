@@ -324,7 +324,11 @@ impl PlaybackScheduler {
               frame_index0
             };
 
-            for channel_index in 0..writer_channels {
+            for (channel_index, last_sample) in self.last_frame_samples
+              [..writer_channels]
+              .iter_mut()
+              .enumerate()
+            {
               let s0_index = frame_index0
                 .saturating_mul(writer_channels)
                 .saturating_add(channel_index);
@@ -335,7 +339,7 @@ impl PlaybackScheduler {
               let s1 = samples.get(s1_index).copied().unwrap_or(s0);
               let sample = s0 + (s1 - s0) * frame_lerp_t;
 
-              self.last_frame_samples[channel_index] = sample;
+              *last_sample = sample;
               writer.set_sample(
                 frame_index,
                 channel_index,
@@ -356,8 +360,10 @@ impl PlaybackScheduler {
         }
       }
 
-      for channel_index in 0..writer_channels {
-        let sample = self.last_frame_samples[channel_index];
+      for (channel_index, &sample) in self.last_frame_samples[..writer_channels]
+        .iter()
+        .enumerate()
+      {
         writer.set_sample(
           frame_index,
           channel_index,
@@ -800,6 +806,30 @@ mod tests {
     assert!((writer.sample(2, 0) - 0.2).abs() <= 1e-6);
     assert!((writer.sample(3, 0) - 0.3).abs() <= 1e-6);
     return;
+  }
+
+  /// Interpolation and the pause ramp must preserve both channels of the
+  /// last frame. Use exactly representable values to catch channel swaps.
+  #[test]
+  fn stereo_pause_retains_the_last_interpolated_frame() {
+    let buffer = make_test_buffer(vec![0.0, 0.0, 0.25, -0.25, 0.75, -0.5], 2);
+    let mut scheduler = PlaybackScheduler::new_with_ramp_frames(2, 2);
+    scheduler.set_buffer(buffer);
+    scheduler.play();
+
+    let mut playback = TestAudioOutput::new(2, 4);
+    scheduler.render(&mut playback, 1.0, 1.0, 0.5);
+    assert_eq!(playback.sample(3, 0), 0.5);
+    assert_eq!(playback.sample(3, 1), -0.375);
+
+    scheduler.pause();
+    let mut fade = TestAudioOutput::new(2, 2);
+    scheduler.render(&mut fade, 1.0, 1.0, 0.5);
+    for channel in 0..2 {
+      let last = playback.sample(3, channel);
+      assert_eq!(fade.sample(0, channel), last);
+      assert_eq!(fade.sample(1, channel), last * 0.5);
+    }
   }
 
   /// Transport transitions MUST avoid hard discontinuities.

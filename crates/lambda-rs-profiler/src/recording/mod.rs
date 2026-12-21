@@ -475,7 +475,7 @@ impl Recorder {
       {
         continue;
       }
-      let Ok(identity) = self.shared.next_thread.fetch_update(
+      let Ok(identity) = self.shared.next_thread.try_update(
         Ordering::Relaxed,
         Ordering::Relaxed,
         |current| {

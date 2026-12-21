@@ -721,7 +721,7 @@ impl ArgumentParser {
       if let Ok(file_vals) = read_config_file(path, &self) {
         // collect names where not found yet
         let mut not_found = std::collections::HashSet::new();
-        for (_n, (arg, found, _)) in self.args.iter() {
+        for (arg, found, _) in self.args.values() {
           if !*found {
             not_found.insert(arg.name.clone());
           }

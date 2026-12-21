@@ -246,7 +246,7 @@ pub(in crate::profiling) fn prepare(
     return Ok((0, Box::new(source(None))));
   }
   let generation = GENERATION
-    .fetch_update(Relaxed, Relaxed, |current| {
+    .try_update(Relaxed, Relaxed, |current| {
       return (current < u64::MAX / BANK_COUNT as u64).then(|| current + 1);
     })
     .map_err(|_| {

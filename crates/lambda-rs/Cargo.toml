@@ -3,6 +3,7 @@ name = "lambda-rs"
 description = "A framework for building cross platform graphics & compute applications."
 version = "2023.1.30"
 edition = "2021"
+rust-version.workspace = true
 license = "MIT"
 keywords = ["graphics", "compute"]
 repository = "https://github.com/lambda-sh/lambda"

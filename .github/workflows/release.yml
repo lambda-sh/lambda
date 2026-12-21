@@ -35,8 +35,8 @@ jobs:
           fetch-depth: 0
           lfs: true
 
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the workspace Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -73,19 +73,15 @@ jobs:
           vulkaninfo --summary || true
 
       - name: Format check
-        run: cargo fmt --all -- --check
+        run: |
+          rustup component add rustfmt --toolchain nightly-2025-09-26
+          cargo +nightly-2025-09-26 fmt --all --check
 
+      # The build matrix covers audio tools and demos separately.
       - name: Clippy
         run: |
           cargo clippy --workspace \
-            # Excluded in the release workflow to avoid pulling in Linux ALSA
-            # build dependencies (`alsa-sys`) that are unnecessary for release
-            # binaries. Audio/tool validation runs in the CI build matrix when
-            # audio features are enabled.
             --exclude lambda-audio-tool \
-            # Demo crates are validated in the CI build matrix (compile & test
-            # workflow). Exclude them here to keep the release workflow focused
-            # on release artifacts.
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
             --exclude lambda-demos-render \
@@ -95,7 +91,6 @@ jobs:
       - name: Tests
         run: |
           cargo test --workspace \
-            # See note above in the Clippy step.
             --exclude lambda-audio-tool \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
@@ -122,8 +117,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the workspace Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Install cargo-workspaces
         run: cargo install cargo-workspaces --locked
@@ -193,8 +188,8 @@ jobs:
           lfs: true
           ref: ${{ needs.prepare_version.outputs.tag }}
 
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the workspace Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Install cargo-workspaces
         run: cargo install cargo-workspaces --locked
@@ -230,11 +225,8 @@ jobs:
           lfs: true
           ref: ${{ needs.prepare_version.outputs.tag }}
 
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          profile: minimal
-          components: clippy,rustfmt
+      - name: Install the workspace Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2

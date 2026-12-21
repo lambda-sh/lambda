@@ -3,6 +3,7 @@ name = "lambda-profile-tool"
 description = "Offline analysis of Lambda profiling sessions"
 version = "2023.1.30"
 edition = "2021"
+rust-version.workspace = true
 license = "MIT"
 repository = "https://github.com/lambda-sh/lambda"
 

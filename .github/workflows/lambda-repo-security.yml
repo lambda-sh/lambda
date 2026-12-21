@@ -30,13 +30,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Install the workspace Rust toolchain
+        run: rustup toolchain install --no-self-update
+
       - name: Cache cargo builds
         uses: Swatinem/rust-cache@v2
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
 
       - name: Install dependencies for converting clippy output to SARIF
         run: cargo install clippy-sarif sarif-fmt

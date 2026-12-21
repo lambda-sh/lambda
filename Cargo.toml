@@ -1,3 +1,6 @@
+[workspace.package]
+rust-version = "1.100.1"
+
 [workspace]
 resolver = "2"
 
