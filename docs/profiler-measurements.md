@@ -3,13 +3,13 @@ title: "Lambda Profiler Performance Measurements"
 document_id: "profiler-measurements-2026-12-21"
 status: "living"
 created: "2026-12-21T17:59:19Z"
-last_updated: "2026-12-21T17:59:19Z"
-version: "0.1.0"
+last_updated: "2026-12-21T19:44:50Z"
+version: "0.1.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "1b902b66752e975c1a928696602c0be7ea217aaf"
+repo_commit: "bb7491b16a57f63b37d32f2ff072a683fcacab17"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["report", "profiling", "performance"]
@@ -19,10 +19,15 @@ tags: ["report", "profiling", "performance"]
 
 ## Findings
 
-The four standard workloads retained every required measurement in the
-accepted runs. Timing varied enough to exceed the [advisory targets](specs/runtime/profiler.md#performance-considerations)
-even in some comparisons of identical binaries. These measurements do
-not establish a general overhead guarantee.
+Rolling and automatic recordings on `bb7491b` preserved self time for all
+216 scope aggregates across 48 active sessions. The updated
+[validator](../scripts/profiler_overhead.py) rejects a missing self time
+even when the event count matches. No accepted run lost an event.
+
+Simulation exceeded the [advisory targets](specs/runtime/profiler.md#performance-considerations)
+for both median and 99th percentile (p99) time in the longer active runs.
+Rendering intervals varied between runs, including identical
+controls. These measurements do not establish a general overhead guarantee.
 
 - Across 40 accepted rendering runs, the 20 active sessions retained
   **307,710 graphics processing unit (GPU) pass durations**. Each active
@@ -30,17 +35,23 @@ not establish a general overhead guarantee.
   and one closing presentation.
 - Across 40 accepted windowless runs, the 20 active sessions recorded
   **200,000 steps**. Each step produced one simulation or physics scope.
-- In the third physics comparison, automatic capture increased the
-  99th percentile (p99) from 48.000 to 229.333 microseconds. Its worst
-  interval was 6.687 ms. The longer repeat had a worst automatic interval
-  of 0.096 ms. The cause of the original delay remains unresolved.
+- The longer comparisons added **121,542 GPU timings** and **400,000
+  steps**. Across both sets, peak sampled process memory reached
+  114.81 mebibytes (MiB) in offscreen rendering and 15.83 MiB in
+  windowless physics.
+- Automatic capture saved a **99.097 ms** interval at frame 3,270 of the
+  second offscreen set. The CPU spent 88.055 ms in submission and 9.598 ms
+  in acquisition. The two GPU passes measured 0.032 ms and 0.058 ms.
+  The trace identifies the slow CPU call. It cannot establish why
+  submission took that long.
 
 ## Standard workloads
 
 The December 21, 2026 runs used an Apple M4 Max, macOS 27.0, Metal and
-Rust 1.100.1 in release mode. The rendering matrix used `c326735`.
-The windowless matrix and longer comparisons used `1b902b6`. The latter
-commit changed only the simulation benchmark and its regression test.
+Rust 1.100.1 in release mode. The tables use the same recorder revision
+for all workloads. The earlier results in `49a166b` predate the
+[self-time fix](../crates/lambda-rs-profiler/tests/history_scopes.rs).
+The earlier 6.687 ms physics outlier did not recur in this matrix.
 
 Each workload used five sets of four runs with rotating launch order.
 `off` compiles out the recorder. `inactive` prepares the same instrumentation
@@ -63,82 +74,82 @@ frame timer. Each central value is the median of five changes. Ranges
 show the smallest and largest changes. The two overage columns count
 pairs above the respective targets before rounding.
 
-| Workload   | Mode      | Median | Range             | Over 1% |
-| ---------- | --------- | ------ | ----------------- | ------- |
-| simulation | inactive  | +2.88% | -20.01% to +5.86% | 4       |
-| simulation | rolling   | +5.76% | -26.14% to +8.75% | 4       |
-| simulation | automatic | +2.88% | -36.93% to +8.75% | 4       |
-| physics    | inactive  | +1.02% | -0.79% to +2.92%  | 3       |
-| physics    | rolling   | +0.11% | -1.92% to +0.45%  | 0       |
-| physics    | automatic | +0.11% | -1.92% to +2.69%  | 2       |
-| instanced  | inactive  | -0.33% | -1.88% to +0.36%  | 0       |
-| instanced  | rolling   | -2.00% | -4.91% to +4.08%  | 1       |
-| instanced  | automatic | -0.13% | -4.17% to +2.32%  | 1       |
-| offscreen  | inactive  | +0.06% | -6.76% to +0.21%  | 0       |
-| offscreen  | rolling   | +0.51% | -8.42% to +2.24%  | 2       |
-| offscreen  | automatic | -4.33% | -15.97% to +2.32% | 1       |
+| Workload   | Mode      | Median | Range              | Over 1% |
+| ---------- | --------- | ------ | ------------------ | ------- |
+| simulation | inactive  | +5.86% | +0.00% to +39.05%  | 4       |
+| simulation | rolling   | +5.86% | +0.00% to +8.75%   | 4       |
+| simulation | automatic | +5.86% | -2.40% to +8.82%   | 4       |
+| physics    | inactive  | -0.58% | -0.92% to +0.46%   | 0       |
+| physics    | rolling   | -0.23% | -1.85% to +0.93%   | 0       |
+| physics    | automatic | -0.81% | -1.61% to +0.00%   | 0       |
+| instanced  | inactive  | +1.71% | -1.52% to +2.56%   | 4       |
+| instanced  | rolling   | +5.04% | +2.11% to +15.57%  | 5       |
+| instanced  | automatic | +4.69% | +2.04% to +26.95%  | 5       |
+| offscreen  | inactive  | -1.38% | -4.82% to +3.38%   | 2       |
+| offscreen  | rolling   | +1.30% | -1.83% to +132.61% | 3       |
+| offscreen  | automatic | +4.50% | -2.87% to +98.79%  | 4       |
 
-| Workload   | Mode      | p99    | Range               | Over 3% |
-| ---------- | --------- | ------ | ------------------- | ------- |
-| simulation | inactive  | +5.95% | -22.58% to +11.09%  | 3       |
-| simulation | rolling   | +7.97% | -34.40% to +13.33%  | 4       |
-| simulation | automatic | +3.98% | -43.02% to +13.33%  | 3       |
-| physics    | inactive  | -0.78% | -15.10% to +6.77%   | 1       |
-| physics    | rolling   | +0.00% | -12.70% to +6.86%   | 2       |
-| physics    | automatic | +5.28% | -12.32% to +377.78% | 3       |
-| instanced  | inactive  | -0.37% | -2.25% to +0.89%    | 0       |
-| instanced  | rolling   | +2.16% | -3.21% to +6.89%    | 1       |
-| instanced  | automatic | -0.58% | -3.84% to +0.17%    | 0       |
-| offscreen  | inactive  | -0.57% | -3.15% to +2.50%    | 0       |
-| offscreen  | rolling   | +0.98% | -3.68% to +2.47%    | 0       |
-| offscreen  | automatic | +1.11% | -3.32% to +2.79%    | 0       |
+| Workload   | Mode      | p99    | Range             | Over 3% |
+| ---------- | --------- | ------ | ----------------- | ------- |
+| simulation | inactive  | +0.00% | -5.88% to +39.67% | 2       |
+| simulation | rolling   | +4.06% | +0.00% to +27.92% | 3       |
+| simulation | automatic | +6.12% | -3.76% to +20.94% | 3       |
+| physics    | inactive  | -0.73% | -12.92% to +0.46% | 0       |
+| physics    | rolling   | -1.26% | -12.44% to +3.60% | 1       |
+| physics    | automatic | -1.38% | -14.26% to +1.47% | 0       |
+| instanced  | inactive  | -0.55% | -1.11% to -0.20%  | 0       |
+| instanced  | rolling   | -0.10% | -1.67% to +1.18%  | 0       |
+| instanced  | automatic | -0.25% | -1.60% to +1.70%  | 0       |
+| offscreen  | inactive  | +0.30% | -1.23% to +1.07%  | 0       |
+| offscreen  | rolling   | +0.01% | -1.50% to +1.05%  | 0       |
+| offscreen  | automatic | -0.51% | -4.86% to +4.52%  | 1       |
 
 ### Frame times and memory
 
 Times are in microseconds. Median, active and p99 columns show the median
 of the five run values. The worst interval and the peak sampled resident
-memory in mebibytes (MiB) are maxima across those runs. The process sampler
+memory in MiB are maxima across those runs. The process sampler
 can miss short peaks. Active work in the windowless loop spans the whole
 interval. In the renderer it includes surface acquisition and submission
 and excludes time between callbacks.
 
 | Workload   | Mode      | Median    | Active    | p99        | Worst      |
 | ---------- | --------- | --------- | --------- | ---------- | ---------- |
-| simulation | off       | 1.458     | 1.458     | 2.042      | 12.250     |
-| simulation | inactive  | 1.500     | 1.500     | 2.125      | 15.792     |
-| simulation | rolling   | 1.541     | 1.541     | 2.167      | 17.875     |
-| simulation | automatic | 1.500     | 1.500     | 2.167      | 14.917     |
-| physics    | off       | 36.917    | 36.917    | 48.000     | 149.167    |
-| physics    | inactive  | 36.958    | 36.958    | 48.000     | 120.167    |
-| physics    | rolling   | 36.667    | 36.667    | 47.541     | 175.167    |
-| physics    | automatic | 36.209    | 36.209    | 47.333     | 6,687.375  |
-| instanced  | off       | 7,868.667 | 7,791.209 | 15,489.625 | 21,989.042 |
-| instanced  | inactive  | 7,859.417 | 7,787.250 | 15,406.083 | 21,606.417 |
-| instanced  | rolling   | 7,711.458 | 7,621.875 | 15,506.500 | 32,370.708 |
-| instanced  | automatic | 7,838.375 | 7,751.500 | 15,180.875 | 28,359.833 |
-| offscreen  | off       | 7,736.209 | 7,657.084 | 15,533.583 | 21,932.375 |
-| offscreen  | inactive  | 7,631.833 | 7,557.500 | 15,327.375 | 21,415.500 |
-| offscreen  | rolling   | 7,454.458 | 7,377.000 | 15,741.208 | 31,790.292 |
-| offscreen  | automatic | 7,424.667 | 7,341.459 | 15,773.750 | 34,798.583 |
+| simulation | off       | 1.417     | 1.417     | 2.042      | 16.667     |
+| simulation | inactive  | 1.500     | 1.500     | 2.000      | 21.625     |
+| simulation | rolling   | 1.500     | 1.500     | 2.125      | 17.875     |
+| simulation | automatic | 1.541     | 1.541     | 2.166      | 18.417     |
+| physics    | off       | 35.917    | 35.917    | 45.750     | 80.958     |
+| physics    | inactive  | 35.792    | 35.792    | 45.417     | 140.042    |
+| physics    | rolling   | 35.750    | 35.750    | 45.625     | 79.125     |
+| physics    | automatic | 35.542    | 35.542    | 45.083     | 91.708     |
+| instanced  | off       | 2,962.708 | 2,905.917 | 18,152.167 | 27,257.375 |
+| instanced  | inactive  | 2,992.875 | 2,939.958 | 18,043.834 | 23,872.958 |
+| instanced  | rolling   | 3,067.042 | 3,003.833 | 18,129.833 | 27,920.125 |
+| instanced  | automatic | 3,101.625 | 3,032.708 | 18,114.875 | 30,422.209 |
+| offscreen  | off       | 5,592.583 | 5,522.792 | 17,961.458 | 24,636.625 |
+| offscreen  | inactive  | 5,626.208 | 5,561.417 | 17,953.916 | 24,465.959 |
+| offscreen  | rolling   | 5,784.750 | 5,718.875 | 17,813.875 | 32,550.542 |
+| offscreen  | automatic | 5,836.042 | 5,775.250 | 18,014.208 | 99,097.208 |
 
 Peak sampled resident memory in MiB includes the entire process.
 
 | Workload   | Off   | Inactive | Rolling | Automatic |
 | ---------- | ----- | -------- | ------- | --------- |
-| simulation | 7.67  | 6.05     | 6.11    | 6.05      |
-| physics    | 8.84  | 9.03     | 13.72   | 14.38     |
-| instanced  | 96.16 | 96.98    | 105.69  | 105.83    |
-| offscreen  | 96.61 | 97.14    | 106.88  | 108.38    |
+| simulation | 6.09  | 5.97     | 6.14    | 6.05      |
+| physics    | 8.86  | 8.98     | 13.75   | 13.77     |
+| instanced  | 95.62 | 96.48    | 105.38  | 105.80    |
+| offscreen  | 97.22 | 97.17    | 106.95  | 114.81    |
 
 Immediate presentation has no fixed deadline. The following counts show
 intervals longer than a 60 Hz reference across 50,000 measured intervals.
 A long interval alone cannot confirm a missed presentation. Windowless
 runs have no display deadline.
 
-| Workload  | Off | Inactive | Rolling | Automatic |
-| --------- | --- | -------- | ------- | --------- |
-| instanced | 209 | 172      | 283     | 192       |
-| offscreen | 288 | 290      | 309     | 294       |
+| Workload  | Off   | Inactive | Rolling | Automatic |
+| --------- | ----- | -------- | ------- | --------- |
+| instanced | 1,150 | 1,132    | 1,135   | 1,121     |
+| offscreen | 977   | 1,001    | 847     | 856       |
 
 ### Longer comparisons
 
@@ -149,19 +160,21 @@ All original pairs remain in the tables above.
 
 | Workload   | Frames  | Metric | Control | Inactive | Rolling | Automatic |
 | ---------- | ------- | ------ | ------- | -------- | ------- | --------- |
-| simulation | 100,000 | Median | +2.81%  | +5.69%   | +8.57%  | +8.50%    |
-| simulation | 100,000 | p99    | -2.06%  | +4.06%   | +10.19% | +10.19%   |
-| physics    | 100,000 | Median | +0.47%  | +1.52%   | +1.87%  | +2.45%    |
-| physics    | 100,000 | p99    | +0.53%  | +0.18%   | +0.80%  | +1.78%    |
-| instanced  | 20,000  | Median | -21.81% | -23.46%  | -18.25% | -22.59%   |
-| instanced  | 20,000  | p99    | -0.03%  | +2.01%   | +1.35%  | +1.69%    |
-| offscreen  | 20,000  | Median | -8.14%  | -4.00%   | -1.93%  | -5.54%    |
-| offscreen  | 20,000  | p99    | -0.06%  | -0.13%   | -0.63%  | -1.41%    |
+| simulation | 100,000 | Median | +0.00%  | +2.88%   | +8.57%  | +8.57%    |
+| simulation | 100,000 | p99    | +0.00%  | +6.25%   | +10.45% | +12.50%   |
+| physics    | 100,000 | Median | +0.93%  | -0.46%   | -0.12%  | -0.23%    |
+| physics    | 100,000 | p99    | +1.11%  | +0.09%   | +0.37%  | +0.09%    |
+| instanced  | 20,000  | Median | -15.86% | -15.27%  | -15.17% | -17.17%   |
+| instanced  | 20,000  | p99    | +0.55%  | +0.33%   | +0.01%  | +1.00%    |
+| offscreen  | 20,000  | Median | -4.34%  | -1.54%   | -2.43%  | -4.55%    |
+| offscreen  | 20,000  | p99    | +1.60%  | +1.16%   | +2.46%  | +1.42%    |
 
-The instanced control alone became 21.81% faster at the median.
-The negative rendering deltas cannot establish that profiling speeds
-up rendering. The simulation showed positive overhead even on the
-longer run. Further measurement is warranted before enforcing a budget.
+The instanced control alone became 15.86% faster at the median.
+The first offscreen set measured 2.936 ms with recording compiled out
+and 6.829 ms in rolling mode. The next compiled-out median was 5.749 ms.
+Retain the full range and repeat on a stable display before attributing
+the difference to recording. The longer simulation control reproduced its
+original median and p99 while both active modes exceeded both targets.
 
 ## Optional costs
 
@@ -175,20 +188,20 @@ in nanoseconds per pair, calculated from batch timings.
 
 | Option                 | Compared with       | Median | p99   |
 | ---------------------- | ------------------- | ------ | ----- |
-| Idle allocator wrapper | Compiled out        | 0.81   | 0.82  |
-| Startup accounting     | Idle wrapper        | 4.73   | 6.84  |
-| Allocation totals      | Idle wrapper        | 9.93   | 13.02 |
-| Scope attribution      | Idle wrapper        | 9.28   | 13.02 |
-| Size filter, no walks  | Idle wrapper        | 9.60   | 12.53 |
+| Idle allocator wrapper | Compiled out        | 0.98   | 1.63  |
+| Startup accounting     | Idle wrapper        | 3.74   | 5.37  |
+| Allocation totals      | Idle wrapper        | 9.93   | 12.53 |
+| Scope attribution      | Idle wrapper        | 10.26  | 13.84 |
+| Size filter, no walks  | Idle wrapper        | 9.28   | 11.56 |
 
 Sampling every 8,192 eligible requests selected 157 stacks per run. Its
-paired median difference from filtering alone ranged from −1.30 to
-+1.30 ns. A second test measured 256 allocations per run so that full
+paired median difference from filtering alone ranged from −0.97 to
++4.23 ns. A second test measured 256 allocations per run so that full
 tracing fit the bounded stack table. Across 20 alternating groups, the
 median extra time per pair over a filter excluding every allocation was
-6.19 ns for one walk in 16 and 47.77 ns for every walk. Restricting full
+0.41 ns for one walk in 16 and 39.88 ns for every walk. Restricting full
 tracing to the active scope selected the same 256 requests and changed the
-median by 0.57 ns. These short samples are sensitive to clock granularity.
+median by −4.80 ns. These short samples are sensitive to clock granularity.
 
 ### Memory and queue capacity
 
@@ -203,7 +216,7 @@ They overlap the process memory figures above.
 | Prepared and idle          | 1,702                 |
 | Rolling                    | 6,564,903             |
 | Automatic                  | 6,564,911             |
-| Continuous                 | 2,654,005             |
+| Continuous                 | 2,654,167             |
 | Rolling with eight saves   | 12,716,102            |
 
 A second check ran six consecutive sessions per mode in one process.
@@ -222,17 +235,17 @@ sample queue occupancy.
 
 Six alternating groups ran each storage mode with eight batches of
 2,048 counters. The save test waited for completion outside the measured
-producer loop. Each request took a median 0.40 microseconds to enqueue
-and 3.80 ms to finish. Median elapsed time including setup and shutdown
-was 1.04 ms for rolling, 30.60 ms with eight saves and 1.95 ms for
+producer loop. Each request took a median 0.35 microseconds to enqueue
+and 3.87 ms to finish. Median elapsed time including setup and shutdown
+was 1.03 ms for rolling, 30.63 ms with eight saves and 1.92 ms for
 continuous recording. Reopening the continuous output verified all
 16,384 records across four segments. Median detail throughput was
-156.88 MiB/s for repeated saves and 305.43 MiB/s for continuous output.
+156.67 MiB/s for repeated saves and 310.56 MiB/s for continuous output.
 These short writes include filesystem buffering.
 
 Six matched audio comparisons changed the volume of a test context in
 128 batches of 256 operations. Detailed recording added a median
-33.49 ns per operation over standard audio monitoring. This measures
+31.41 ns per operation over standard audio monitoring. This measures
 application control calls. The fixture opens no device.
 
 ### Earlier subsystem checks
@@ -273,9 +286,10 @@ done
 
 Use `--control-only` to compare identical binaries. Use
 `--occlusion-retries 2` on surface workloads to repeat a full matched set
-if a window becomes hidden. The primary runs retained two rejected sets,
-one per scene. Each succeeded on the first full retry. All other failures
-stop the driver. Keep raw sessions local.
+if a window becomes hidden. Instanced set four needed one full retry and
+set five needed two. All three rejected sets remain in local evidence.
+The offscreen runs and the longer repeats needed no retries. All other
+failures stop the driver. Keep raw sessions local.
 
 For isolated tests, run one release test process per mode in a separate
 working directory. The [storage test](../crates/lambda-rs/tests/profiling/launch.rs)
@@ -295,6 +309,10 @@ LAMBDA_AUDIO_BENCH=detail cargo test --release -p lambda-rs --lib \
 ```
 
 ## Changelog
+
+- 2026-12-21 (v0.1.1) — Repeat the four workloads and longer controls
+  after restoring rolling and automatic self time. Include the captured
+  submission delay and repeated heap, memory, save and audio measurements.
 
 - 2026-12-21 (v0.1.0) — Record the four workload comparisons, timing
   variability, memory limits and isolated optional costs.

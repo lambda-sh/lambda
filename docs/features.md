@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-21T03:42:06Z"
-version: "0.1.49"
+last_updated: "2026-12-21T20:14:43Z"
+version: "0.1.51"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "428aaf62c0632f22a11e03377c0dcf04616ffd2f"
+repo_commit: "2a6edd655788a2923fb93f32541b74ea0a46592b"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -187,6 +187,27 @@ hitches during play. Choose `continuous` with `profiling-continuous`
 to retain detail throughout a run. The builder rejects unavailable modes
 and empty paths.
 An unset directory uses `.cache/lambda/profiles`.
+
+Try the [hitch example](../crates/lambda-rs/examples/profile_hitch.rs)
+with a visible window. Update 721 simulates an 80 ms asset load. The game
+exits after 1,080 updates. The commands below isolate this run in a new
+local recording directory.
+
+```sh
+mkdir -p .cache/lambda
+export LAMBDA_PROFILE_DIR="$(mktemp -d .cache/lambda/game.XXXXXX)"
+LAMBDA_PROFILE=automatic cargo run -p lambda-rs --release \
+  --example profile_hitch --features profiling
+cargo run -p lambda-profile-tool -- summary latest
+unset LAMBDA_PROFILE_DIR
+```
+
+Find `game.hitch` in the retained trace. Its `game.load` scope is nested
+under `game.update`. The final summary subtracts the load from update
+self time, even if earlier updates have left rolling history. When a
+required child is missing, self time stays unknown. Use the
+[synthetic traces](specs/runtime/profiler.md#investigating-an-80-ms-frame)
+for a reproducible comparison without a display.
 
 ```rust
 use lambda::profiling::{CaptureMode, ProfileStream, ProfilerBuilder};
@@ -496,6 +517,10 @@ with different reports across devices shows `mixed` in aggregates.
 only. It allocates no draw query storage and emits no draw durations.
 [Diagnostic replay](specs/runtime/profiler.md#diagnostic-replay-on-apple-silicon)
 remains a separate experiment.
+
+The [CPU runner checks](specs/runtime/profiler.md#cpu-runner-checks) use
+the same granular features on software adapters. Compare those timings
+only within the same runner and workload.
 
 Keep the two-pass demo visible during release comparisons. On macOS,
 prefix the benchmark command with `caffeinate -d` to prevent display
@@ -957,6 +982,11 @@ and Adler-32 checksum. Open one with `Segment::open` or read the session
 through `SessionReader` without enabling any recorder features.
 
 ## Changelog
+
+- 0.1.51 (2026-12-21) — Distinguish software timestamp checks from
+  physical GPU timing measurements.
+- 0.1.50 (2026-12-21) — Show automatic hitch capture and explain how
+  expired and missing child scopes affect self time.
 - 0.1.49 (2026-12-21) — Clarify the advisory timing targets and required
   data quality checks for profiler benchmarks.
 - 0.1.48 (2026-12-20) — Describe continuous storage budgets, unsaved records,

@@ -1,0 +1,380 @@
+{
+  "traceEvents": [
+    {
+      "args": {
+        "name": "game"
+      },
+      "name": "thread_name",
+      "ph": "M",
+      "pid": 1,
+      "tid": 1
+    },
+    {
+      "args": {
+        "component": 1,
+        "frame": 1
+      },
+      "cat": "application",
+      "dur": 12000.0,
+      "lambda": {
+        "component": 1,
+        "end_ns": 46996000000,
+        "frame": 1,
+        "metric": 4,
+        "ordinal": 2,
+        "parent": null,
+        "scope": 1,
+        "start_ns": 46984000000
+      },
+      "name": "game.update",
+      "ph": "X",
+      "pid": 1,
+      "tid": 1,
+      "ts": 46984000.0
+    },
+    {
+      "args": {
+        "frame": 1
+      },
+      "cat": "physics",
+      "dur": 9000.0,
+      "lambda": {
+        "end_ns": 46994000000,
+        "frame": 1,
+        "metric": 2,
+        "ordinal": 0,
+        "parent": 1,
+        "scope": 2,
+        "start_ns": 46985000000
+      },
+      "name": "physics.step",
+      "ph": "X",
+      "pid": 1,
+      "tid": 1,
+      "ts": 46985000.0
+    },
+    {
+      "args": {
+        "value": 1.0
+      },
+      "cat": "application",
+      "lambda": {
+        "end_ns": 46994000000,
+        "frame": 1,
+        "metric": 3,
+        "ordinal": 1
+      },
+      "name": "game.steps",
+      "ph": "C",
+      "pid": 1,
+      "tid": 1,
+      "ts": 46994000.0
+    },
+    {
+      "args": {
+        "frame": 1
+      },
+      "cat": "application",
+      "dur": 4000.0,
+      "lambda": {
+        "end_ns": 47000000000,
+        "frame": 1,
+        "metric": 5,
+        "ordinal": 3,
+        "parent": null,
+        "scope": 3,
+        "start_ns": 46996000000
+      },
+      "name": "game.stream_assets",
+      "ph": "X",
+      "pid": 1,
+      "tid": 1,
+      "ts": 46996000.0
+    },
+    {
+      "args": {
+        "component": 1,
+        "frame": 2
+      },
+      "cat": "application",
+      "dur": 39000.0,
+      "lambda": {
+        "component": 1,
+        "end_ns": 47039000000,
+        "frame": 2,
+        "metric": 4,
+        "ordinal": 11,
+        "parent": null,
+        "scope": 4,
+        "start_ns": 47000000000
+      },
+      "name": "game.update",
+      "ph": "X",
+      "pid": 1,
+      "tid": 1,
+      "ts": 47000000.0
+    },
+    {
+      "args": {
+        "value": 16000000.0
+      },
+      "cat": "runtime",
+      "lambda": {
+        "end_ns": 47000000000,
+        "frame": 1,
+        "metric": 1,
+        "ordinal": 4
+      },
+      "name": "runtime.interval_ns",
+      "ph": "C",
+      "pid": 1,
+      "tid": 1,
+      "ts": 47000000.0
+    },
+    {
+      "cat": "application",
+      "lambda": {
+        "end_ns": 47000000000,
+        "frame": 2,
+        "metric": 6,
+        "ordinal": 5
+      },
+      "name": "game.catch_up",
+      "ph": "I",
+      "pid": 1,
+      "s": "t",
+      "tid": 1,
+      "ts": 47000000.0
+    },
+    {
+      "args": {
+        "frame": 2
+      },
+      "cat": "physics",
+      "dur": 9000.0,
+      "lambda": {
+        "end_ns": 47010000000,
+        "frame": 2,
+        "metric": 2,
+        "ordinal": 6,
+        "parent": 4,
+        "scope": 5,
+        "start_ns": 47001000000
+      },
+      "name": "physics.step",
+      "ph": "X",
+      "pid": 1,
+      "tid": 1,
+      "ts": 47001000.0
+    },
+    {
+      "args": {
+        "frame": 2
+      },
+      "cat": "physics",
+      "dur": 9000.0,
+      "lambda": {
+        "end_ns": 47019000000,
+        "frame": 2,
+        "metric": 2,
+        "ordinal": 7,
+        "parent": 4,
+        "scope": 6,
+        "start_ns": 47010000000
+      },
+      "name": "physics.step",
+      "ph": "X",
+      "pid": 1,
+      "tid": 1,
+      "ts": 47010000.0
+    },
+    {
+      "args": {
+        "frame": 2
+      },
+      "cat": "physics",
+      "dur": 9000.0,
+      "lambda": {
+        "end_ns": 47028000000,
+        "frame": 2,
+        "metric": 2,
+        "ordinal": 8,
+        "parent": 4,
+        "scope": 7,
+        "start_ns": 47019000000
+      },
+      "name": "physics.step",
+      "ph": "X",
+      "pid": 1,
+      "tid": 1,
+      "ts": 47019000.0
+    },
+    {
+      "args": {
+        "frame": 2
+      },
+      "cat": "physics",
+      "dur": 9000.0,
+      "lambda": {
+        "end_ns": 47037000000,
+        "frame": 2,
+        "metric": 2,
+        "ordinal": 9,
+        "parent": 4,
+        "scope": 8,
+        "start_ns": 47028000000
+      },
+      "name": "physics.step",
+      "ph": "X",
+      "pid": 1,
+      "tid": 1,
+      "ts": 47028000.0
+    },
+    {
+      "args": {
+        "value": 4.0
+      },
+      "cat": "application",
+      "lambda": {
+        "end_ns": 47037000000,
+        "frame": 2,
+        "metric": 3,
+        "ordinal": 10
+      },
+      "name": "game.steps",
+      "ph": "C",
+      "pid": 1,
+      "tid": 1,
+      "ts": 47037000.0
+    },
+    {
+      "args": {
+        "frame": 2
+      },
+      "cat": "application",
+      "dur": 41000.0,
+      "lambda": {
+        "end_ns": 47080000000,
+        "frame": 2,
+        "metric": 5,
+        "ordinal": 12,
+        "parent": null,
+        "scope": 9,
+        "start_ns": 47039000000
+      },
+      "name": "game.stream_assets",
+      "ph": "X",
+      "pid": 1,
+      "tid": 1,
+      "ts": 47039000.0
+    },
+    {
+      "args": {
+        "value": 80000000.0
+      },
+      "cat": "runtime",
+      "lambda": {
+        "end_ns": 47080000000,
+        "frame": 2,
+        "metric": 1,
+        "ordinal": 13
+      },
+      "name": "runtime.interval_ns",
+      "ph": "C",
+      "pid": 1,
+      "tid": 1,
+      "ts": 47080000.0
+    }
+  ],
+  "lambda": {
+    "coverage": [
+      {
+        "end_ns": 49000000000,
+        "start_ns": 42000000000,
+        "status": "complete",
+        "stream": "application"
+      },
+      {
+        "end_ns": 49000000000,
+        "start_ns": 42000000000,
+        "status": "complete",
+        "stream": "runtime"
+      },
+      {
+        "end_ns": 49000000000,
+        "start_ns": 42000000000,
+        "status": "complete",
+        "stream": "physics"
+      }
+    ],
+    "gaps": [],
+    "gpu_passes": [],
+    "metrics": [
+      {
+        "aggregation": "last",
+        "id": 1,
+        "key": "runtime.interval_ns",
+        "kind": "counter",
+        "stream": "runtime",
+        "unit": "ns"
+      },
+      {
+        "aggregation": "sum",
+        "id": 2,
+        "key": "physics.step",
+        "kind": "scope",
+        "stream": "physics",
+        "unit": "ns"
+      },
+      {
+        "aggregation": "last",
+        "id": 3,
+        "key": "game.steps",
+        "kind": "counter",
+        "stream": "application",
+        "unit": "count"
+      },
+      {
+        "aggregation": "sum",
+        "id": 4,
+        "key": "game.update",
+        "kind": "scope",
+        "stream": "application",
+        "unit": "ns"
+      },
+      {
+        "aggregation": "sum",
+        "id": 5,
+        "key": "game.stream_assets",
+        "kind": "scope",
+        "stream": "application",
+        "unit": "ns"
+      },
+      {
+        "aggregation": "count",
+        "id": 6,
+        "key": "game.catch_up",
+        "kind": "marker",
+        "stream": "application",
+        "unit": "events"
+      },
+      {
+        "aggregation": "count",
+        "id": 7,
+        "key": "game.end",
+        "kind": "marker",
+        "stream": "application",
+        "unit": "events"
+      }
+    ],
+    "session": 2,
+    "time_unit": "ns",
+    "version": 1,
+    "window": {
+      "gpu_pending": false,
+      "missing_files": [],
+      "requested_end_ns": 49000000000,
+      "requested_start_ns": 42000000000
+    }
+  }
+}

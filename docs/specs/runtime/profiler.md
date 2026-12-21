@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-21T17:59:19Z"
-version: "0.1.14"
+last_updated: "2026-12-21T20:14:43Z"
+version: "0.1.16"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "1b902b66752e975c1a928696602c0be7ea217aaf"
+repo_commit: "2a6edd655788a2923fb93f32541b74ea0a46592b"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -65,6 +65,8 @@ tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"
 - [Implementation Milestones](#implementation-milestones)
   - [Deferred Overlay](#deferred-overlay)
 - [Verification and Testing](#verification-and-testing)
+  - [Release Evidence](#release-evidence)
+  - [CPU Runner Checks](#cpu-runner-checks)
   - [Unit and Integration Tests](#unit-and-integration-tests)
   - [Build Matrix](#build-matrix)
   - [Manual Checks](#manual-checks)
@@ -87,8 +89,9 @@ work across the central processing unit (CPU) and graphics processing unit
 The first release provides a Rust application programming interface (API),
 launch settings, and an offline command-line interface (CLI). The same
 data will support an overlay once Lambda has a native user interface (UI).
-The examples describe the proposed interfaces. The
-[requirements checklist](#requirements-checklist) tracks release readiness.
+The [release evidence](#release-evidence) records tested platforms,
+known limits, and the measurements behind the
+[requirements checklist](#requirements-checklist).
 
 ## Scope
 
@@ -151,10 +154,10 @@ Application scopes + engine probes + platform measurements
   probes, and translate platform capabilities into Lambda types.
 - **`lambda-rs-platform`.** Negotiate device support and encapsulate GPU
   queries, process memory sampling, and platform stack collection.
-- **Proposed `crates/lambda-rs-profiler`.** Own event definitions, bounded
+- **`crates/lambda-rs-profiler`.** Own event definitions, bounded
   collection, aggregation, recording formats, readers, comparisons, and export.
   Depend on neither engine crate.
-- **Proposed `tools/lambda_profile`.** Build `lambda-profile-tool` with binary
+- **`tools/lambda_profile`.** Build `lambda-profile-tool` with binary
   `lambda-profile` using `lambda-rs-args` and the shared reader. Keep
   windowing, audio, and GPU dependencies out of the CLI.
 
@@ -194,6 +197,12 @@ capture at launch. The runtime starts the session, records enabled engine
 and component phases, and finalizes it on exit. Unset `LAMBDA_PROFILE`
 or set it to `off` to run the same binary without recording. The
 [launch settings](#session-lifecycle) define the other modes.
+
+Run the [windowed example](../../../crates/lambda-rs/examples/profile_hitch.rs)
+using the [feature guide](../../features.md#profiling). It adds an 80 ms
+delay to update 721, marks the delay with `game.hitch`, and submits one
+named background pass. Compare `game.load` against `game.background` to
+distinguish the simulated CPU delay from the GPU work.
 
 #### Optional Application Measurements
 
@@ -384,6 +393,15 @@ give the wrong presentation rate in both cases.
    child spans are missing. Worker threads and GPU passes can overlap the
    update, so summing their durations would overstate elapsed time.
 
+Rolling, automatic, and continuous recording MUST account for scopes on
+the consumer before a history window expires or a segment leaves memory.
+Keep at most 16,384 unresolved parent and child links. Match by thread
+and scope across publications. An expired trace can still have complete
+session totals. If any call cannot be reconciled, leave that metric's
+self time unknown. A measured zero means children covered the full span.
+Use the finalized cumulative snapshot for comparison. Recent windows can
+split a scope from its children.
+
 ### Engine Instrumentation
 
 Standard recording MUST cover enabled subsystems without application probes.
@@ -483,6 +501,12 @@ pass.
 
 ##### Native Draw Timing
 
+Step 18b checks timestamp writes and readback on CPU runners. Step 18c
+instruments Lambda draws on adapters that support in-pass timestamps.
+Step 18d defers physical accuracy and overhead checks until compatible
+hardware is available. A software renderer measures its own execution
+on the CPU. Keep those observations separate from hardware baselines.
+
 Enable `profiling-gpu-detail` and select
 `ProfilerBuilder::with_detail(&[ProfileStream::Gpu])` before device
 creation. This selects the optional `profile-gpu-draw-timestamps` path.
@@ -560,7 +584,7 @@ GPU bytes can overlap and MUST remain separate.
 #### Heap Tracking Setup
 
 Resource monitoring works without an allocator wrapper. For heap totals,
-enable `profiling-allocations` on `lambda-rs`. The following proposed
+enable `profiling-allocations` on `lambda-rs`. The following
 standalone application wraps Rust's system allocator once and records
 allocations while building a level buffer.
 
@@ -660,7 +684,7 @@ hook. Always forward the original operation to the wrapped allocator.
 ### Live and Historical Views
 
 The first release MUST publish bounded, immutable snapshots and expose a
-session reader. The proposed `ProfileSnapshot` and `SessionReader` use the
+session reader. The `ProfileSnapshot` and `SessionReader` use the
 same definitions for time ranges, metric lookup, and coverage. Applications
 can load a saved session or portable baseline through `lambda::profiling`
 without depending directly on the shared crate.
@@ -871,6 +895,12 @@ Return 0 on success, 1 on input, validation, or execution failure, and 2
 for invalid command syntax. Send diagnostics to standard error.
 
 #### Investigating an 80 ms Frame
+
+Open the synthetic [control](../../fixtures/profiler/control.json)
+and [hitch](../../fixtures/profiler/hitch.json) traces directly in
+Perfetto or Microsoft Edge DevTools. They use fixed session identifiers
+and omit real application and machine data. These files are viewer
+exports. Use the generated sessions below for CLI comparisons.
 
 The [frame hitch example](../../../crates/lambda-rs-profiler/examples/frame_hitch.rs)
 writes two frames through the continuous recorder using synthetic timestamps.
@@ -1176,54 +1206,71 @@ testing.
 
 ## Requirements Checklist
 
-For each checked item, cite a file, commit, or pull request that demonstrates
-the behavior. The [implementation milestones](#implementation-milestones)
-describe the order of work.
+The checked items link to the implementation or its regression tests.
+[Release evidence](#release-evidence) records the platform and end-to-end
+checks. Physical draw verification and both [overlay tasks](#deferred-overlay)
+remain deferred.
 
 - Functionality
-  - [ ] Standard and detailed probes attribute CPU, GPU, physics, audio,
-    and rendering work to the correct session and frame.
-  - [x] Each of the four memory streams works independently and in
-    combination. The [memory matrix](../../../crates/lambda-rs/tests/profiling/memory.rs)
-    covers all 16 selections and on-demand activation. The
-    [startup test](../../../crates/lambda-rs/tests/profiling/startup.rs)
-    checks balances before, during, and between recordings.
-  - [ ] Manual, rolling, automatic, and continuous recording preserve
-    selected intervals and report their actual coverage.
-  - [x] Saved sessions support [recovery](../../../crates/lambda-rs-profiler/tests/recovery.rs),
+  - [x] Correlate [runtime callbacks](../../../crates/lambda-rs/src/profiling/active/runtime.rs),
+    [render commands](../../../crates/lambda-rs/src/profiling/active/render.rs),
+    and [GPU passes](../../../crates/lambda-rs-profiler/tests/gpu.rs) by
+    session and frame. Preserve [physics event delivery](../../../crates/lambda-rs/tests/profiling/physics.rs)
+    and [decoded audio](../../../crates/lambda-rs/tests/profiling/audio.rs)
+    during standard and detailed measurement.
+  - [ ] Verify in-pass queries on the Linux and Windows software renderers.
+  - [ ] Match each encoded draw to its duration in live and saved data.
+  - [ ] Measure native per-draw durations on compatible physical hardware.
+    The [negotiation tests](../../../crates/lambda-rs-platform/src/wgpu/gpu/timestamp_tests.rs)
+    cover the capability report. Step 18d requires physical hardware.
+  - [x] Select all 16 combinations of the [four memory streams](../../../crates/lambda-rs/tests/profiling/memory.rs).
+    Verify [startup balances](../../../crates/lambda-rs/tests/profiling/startup.rs)
+    before, during, and between recordings.
+  - [x] Preserve actual coverage for [manual](../../../crates/lambda-rs-profiler/tests/manual.rs),
+    [rolling](../../../crates/lambda-rs-profiler/tests/rolling.rs),
+    [automatic](../../../crates/lambda-rs-profiler/tests/automatic.rs),
+    and [continuous](../../../crates/lambda-rs-profiler/tests/segments.rs)
+    recordings.
+  - [x] Support [recovery](../../../crates/lambda-rs-profiler/tests/recovery.rs),
     [range export](../../../crates/lambda-rs-profiler/tests/export.rs), and
     [portable comparisons](../../../tools/lambda_profile/tests/comparison.rs).
-  - [ ] Live and saved readers agree on finalized frames and missing data.
+  - [x] Match final live and saved measurements after [history expiry](../../../crates/lambda-rs-profiler/tests/history_scopes.rs)
+    and [segment rotation](../../../crates/lambda-rs-profiler/tests/continuous_scopes.rs).
+    Preserve the [peak frame when detail expires](../../../crates/lambda-rs-profiler/tests/history.rs).
 - API Surface
-  - [ ] Each public profiling feature automatically selects the core.
-    Existing component callbacks and default builds remain compatible.
-  - [ ] The Rust builder, launch settings, capture handles, scopes, counters,
-    and markers work without exposing platform types.
-  - [x] The [offline CLI](../../../tools/lambda_profile/Cargo.toml) supports
-    [summaries and trace export](../../../tools/lambda_profile/tests/summary.rs)
-    and [baselines, comparisons, and strict validation](../../../tools/lambda_profile/tests/comparison.rs)
-    without engine dependencies.
+  - [x] Check core selection and optional dependencies with the
+    [feature matrix](../../../scripts/profiler_matrix.py). Build and run
+    a [packaged consumer](../../../scripts/test_profiler_packages.py)
+    with recording enabled and compiled out.
+  - [x] Expose [Rust controls and application probes](../../../crates/lambda-rs/src/profiling/mod.rs)
+    without leaking platform types. Verify [launch modes and completion](../../../crates/lambda-rs/tests/profiling/launch.rs).
+  - [x] Provide [summaries and trace export](../../../tools/lambda_profile/tests/summary.rs)
+    and [strict comparisons](../../../tools/lambda_profile/tests/comparison.rs)
+    through the [reader-only CLI](../../../tools/lambda_profile/Cargo.toml).
 - Validation and Errors
-  - [ ] Invalid settings and unsupported measurements yield actionable
-    diagnostics and preserve supported streams.
-  - [ ] Late results, saturation, and storage failures preserve usable
-    data and identify gaps without crossing session boundaries.
-  - [ ] Strict analysis rejects incomplete required measurements and
-    distinguishes rolling expiry from unexpected loss.
+  - [x] Report [invalid settings and unavailable streams](../../../crates/lambda-rs/tests/profiling/launch.rs)
+    while permitting supported measurements.
+  - [x] Isolate [late results](../../../crates/lambda-rs-profiler/tests/gpu.rs)
+    across sessions. Report [recorder saturation](../../../crates/lambda-rs-profiler/tests/recording.rs)
+    and [storage failures](../../../crates/lambda-rs-profiler/tests/manual.rs).
+  - [x] Reject [incomplete required measurements](../../../tools/lambda_profile/tests/comparison.rs)
+    and distinguish [expired history from loss](../../../crates/lambda-rs-profiler/tests/rolling.rs).
 - Performance
-  - [ ] Recording stays within configured memory limits and never blocks
-    application, rendering, or audio work.
-  - [ ] Benchmarks report median and p99 changes, overruns, and measurement
-    variability for each workload and mode. Validation rejects incomplete
-    runs and unexpected loss.
-  - [ ] Benchmarks characterize idle, detailed, heap, and storage costs.
+  - [x] Verify [bounded producer buffers](../../../crates/lambda-rs-profiler/tests/recording.rs),
+    [stalled readers](../../../crates/lambda-rs-profiler/src/recording/snapshot.rs),
+    and [blocked storage](../../../crates/lambda-rs-profiler/src/recording/manual.rs).
+  - [x] Report [paired overhead and variability](../../profiler-measurements.md#paired-changes).
+    Reject [lost events and missing self times](../../../scripts/test_profiler_overhead.py)
+    independently of advisory timing targets.
+  - [x] Measure [inactive, detailed, heap and storage costs](../../profiler-measurements.md).
 - Documentation and Examples
-  - [ ] The feature guide, public Rustdoc, and migration notes match the
-    implemented controls and platform support.
-  - [ ] Runnable examples cover runtime setup, custom measurements, and
-    an application-installed allocator.
-  - [ ] Sample recordings demonstrate baseline comparison and viewer
-    import with known expected results.
+  - [x] Link the [feature guide](../../features.md#profiling), public
+    [Rustdoc](../../../crates/lambda-rs/src/profiling/mod.rs), and
+    [migration notes](#compatibility-and-migration).
+  - [x] Run the [instrumented game](../../../crates/lambda-rs/examples/profile_hitch.rs)
+    and [application-installed allocator](../../../crates/lambda-rs/examples/profile_level.rs).
+  - [x] Reproduce the [synthetic comparison](../../../crates/lambda-rs-profiler/examples/frame_hitch.rs)
+    and inspect the [viewer fixtures](#investigating-an-80-ms-frame).
 
 ## Implementation Milestones
 
@@ -1257,6 +1304,81 @@ identify a summary-only peak. Check presentation behavior with the overlay
 hidden. Include cost measurements and screenshots or clips.
 
 ## Verification and Testing
+
+### Release Evidence
+
+The December 21, 2026 review used Rust 1.100.1. The
+[performance report](../../profiler-measurements.md) covers the recorder
+at `bb7491b`. The release example and Rustdoc add no engine probes.
+
+- **Game and history.** The downstream game ran without the recorder in
+  its default dependency graph. An inactive build wrote no session. Both
+  automatic runs retained five seconds before the trigger and two seconds
+  after it. Frame 721 peaked at 81.33 ms and 81.64 ms. Each run recorded
+  1,080 pass timings. All ten scope self times survived strict comparison.
+  Omitting `game.progress` produced a missing-counter diagnostic and exit
+  code 1. A summary without its trace still identified the original peak.
+- **Views and export.** The finalized snapshot and saved session agreed on
+  the interval, frame peak, scope times, counters, pass timings, memory,
+  and coverage. The continuous run exported `[1.5 s, 8.5 s)`. Microsoft
+  Edge DevTools displayed nested work on the main thread. Perfetto showed
+  the `game.hitch` marker inside an 80.67 ms `game.load` and a numeric
+  `game.progress` track. Both viewers also imported the short instancing
+  capture and the two synthetic traces.
+- **Engine probes.** Each of eight instanced updates recorded one draw
+  with 100 instances. Both offscreen passes reported 60 measurements
+  with timestamps enabled and 60 disabled results each without them.
+  The collision demo preserved both contact transitions across 93 steps.
+  On update 60, four physics steps took 45 microseconds in total during
+  an 81 ms update. The injected delay preceded the steps.
+- **Heap and audio.** The allocator example allocated and freed 1,048,576
+  bytes with a zero net change. The standalone sine wave recorded 188
+  callbacks with no gaps or deadline overruns and closed the device.
+- **Packaging.** The [offline test](../../../scripts/test_profiler_packages.py)
+  built an external consumer from versioned packages, checked both
+  archive layouts and read a fixture with the extracted CLI. The
+  [release staging script](../../../scripts/stage_release.py) requires
+  the CLI in the current build and excludes benchmark targets.
+
+The [hosted checks](https://github.com/lambda-sh/lambda/actions/runs/50883536357)
+used the same Rust sources at `c568fcf`. The physical Mac and all three
+hosted runners passed 40 feature configurations and strict Clippy. Each
+Mac recorded 1,472 passing tests. Linux and Windows each recorded 1,467.
+Each matrix also reported 34 ignored tests. Counts include repeated tests
+across configurations.
+
+The pass column gives the reported nanoseconds per timestamp tick.
+Draw and stack columns show whether the device supports in-pass queries
+and whether the platform can capture allocation call stacks, respectively.
+
+| Host           | Adapter and API           | Pass   | Draw | Stacks |
+| -------------- | ------------------------- | ------ | ---- | ------ |
+| macOS arm64    | M4 Max, Metal             | 1 ns   | No   | Yes    |
+| macOS arm64    | Apple Paravirtual, Metal  | No     | No   | Yes    |
+| Linux x86_64   | llvmpipe, Vulkan          | 1 ns   | Yes  | No     |
+| Windows x86_64 | Basic Render Driver, DX12 | 100 ns | Yes  | No     |
+
+The physical Mac recorded both passes with draw timing requested and
+reported draw timing as unsupported. The Linux and Windows runners used
+software adapters. Their capability reports leave native per-draw
+measurement on physical hardware unverified for step 18d.
+
+### CPU Runner Checks
+
+Standard hosted runners MUST run windowless simulation and physics with
+the same compiled-out, inactive, rolling and automatic modes. Pair runs
+on one host. Use five sets of 10,000 measured steps. Keep the sampled
+768 MiB process limit, deadlines and sequential execution. Reject missing
+measurements, unexpected loss and changed inputs. Archive the revision,
+workload, environment and results. Hosted timing changes are advisory.
+
+Use a private texture so the timestamp check needs no desktop or visible
+surface. On Linux and Windows require the expected software adapter,
+correct pixels and positive timestamp differences around real draws.
+On macOS verify the reported capability and render even when timestamps
+are unavailable. Missing devices and empty test selections MUST fail the
+job. A successful software run verifies recording behavior. It provides
+no evidence about physical GPU accuracy, display pacing or driver costs.
 
 ### Unit and Integration Tests
 
@@ -1317,9 +1439,10 @@ Run global allocator and environment cases in separate processes.
 
 ### Build Matrix
 
-The commands below apply after the corresponding packages and features
-exist. Run separate builds for individual granular features, both bundles,
-and optional subsystem combinations to expose accidental feature coupling.
+Run these checks from the workspace root. The matrix script builds
+individual features, bundles, and optional subsystem combinations
+separately to expose accidental feature coupling. The package test uses
+Python 3.12 or newer and an existing Cargo cache. It works offline.
 
 ```sh
 cargo +nightly fmt --all
@@ -1336,6 +1459,12 @@ cargo clippy -p lambda-rs --all-targets \
   --features profiling-all,physics-2d,audio -- -D warnings
 cargo test -p lambda-profile-tool
 cargo tree -p lambda-profile-tool -e features
+cargo test -p lambda-rs --doc --features profiling-all,physics-2d,audio
+cargo doc -p lambda-rs --no-deps --features profiling-all,physics-2d,audio
+cargo test -p lambda-rs --features profiling --example profile_hitch
+cargo test -p lambda-rs-profiler --features segments --example frame_hitch
+python3 -B scripts/profiler_matrix.py
+python3 -B scripts/test_profiler_packages.py
 ```
 
 ### Manual Checks
@@ -1359,10 +1488,21 @@ cargo tree -p lambda-profile-tool -e features
 
 ## Compatibility and Migration
 
-Existing applications keep their callbacks, allocator, and default build
-behavior. Adoption requires explicit Cargo features and runtime selection.
-Applications using heap probes must opt into the wrapper before startup.
-An application can bind recording controls to its own shortcuts.
+Use Rust 1.100.1 with this workspace. Existing applications keep their
+callbacks, allocator, and default build behavior.
+
+1. Add `profiling` to an instrumented build and attach the profiler before
+   creating the renderer. Leave `LAMBDA_PROFILE` unset during ordinary
+   play. Use `automatic` to investigate a hitch or `continuous` when
+   the diagnosis needs detail from the full session.
+2. Add application scopes, counters, and markers without duplicating the
+   engine's Cargo flags. For heap probes, explicitly install the
+   [allocator wrapper](#heap-tracking-setup) before startup.
+3. Retain raw sessions locally. Share a baseline only after confirming a
+   stable workload name, matching settings, and complete coverage. An
+   older rolling or automatic summary may lack self time. Record a new
+   reference with `bb7491b` or later. A saved window cannot reconstruct
+   the nesting of calls outside that window.
 
 Tools MUST check recording versions before comparison or export. Adding an
 optional field MAY preserve compatibility. A changed metric definition or
@@ -1370,6 +1510,13 @@ unit MUST prevent a silent comparison with an older baseline. Document any
 required migration before changing a persisted format.
 
 ## Changelog
+
+- 2026-12-21 (v0.1.16) — Define headless runner checks and separate
+  software draw verification from physical GPU measurements.
+
+- 2026-12-21 (v0.1.15) — Link release evidence and reference traces,
+  document adoption and self-time recovery, and separate capability
+  detection from deferred native draw measurements.
 
 - 2026-12-21 (v0.1.14) — Link the four workload comparisons, optional
   measurement costs and checks for complete recording.
