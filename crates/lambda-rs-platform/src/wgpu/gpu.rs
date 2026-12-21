@@ -1,3 +1,8 @@
+use std::sync::atomic::{
+  AtomicBool,
+  Ordering,
+};
+
 use pollster::block_on;
 
 use super::{
@@ -317,6 +322,7 @@ impl GpuBuilder {
       adapter,
       device,
       queue,
+      pending_uploads: AtomicBool::new(false),
       limits: descriptor.required_limits,
     });
   }
@@ -361,6 +367,7 @@ pub struct Gpu {
   adapter: wgpu::Adapter,
   device: wgpu::Device,
   queue: wgpu::Queue,
+  pending_uploads: AtomicBool,
   limits: wgpu::Limits,
 }
 
@@ -438,12 +445,36 @@ impl Gpu {
     };
   }
 
+  /// Mark a completed queue write that needs a future submission.
+  pub(super) fn mark_upload(&self) {
+    self.pending_uploads.store(true, Ordering::Release);
+  }
+
+  /// Submit outstanding transfers when a render attempt ends early.
+  ///
+  /// Native queue writes hold staging allocations until a submission
+  /// completes. An empty submission starts the transfers without waiting
+  /// for completion or presenting a frame.
+  ///
+  /// # Returns
+  /// True if this call issued a transfer-only submission.
+  pub fn flush_pending_uploads(&self) -> bool {
+    if !self.pending_uploads.swap(false, Ordering::AcqRel) {
+      return false;
+    }
+    self.queue.submit([]);
+    return true;
+  }
+
   /// Submit one or more command buffers to the device queue.
   pub fn submit<I>(&self, list: I)
   where
     I: IntoIterator<Item = CommandBuffer>,
   {
     let iter = list.into_iter().map(|cb| cb.into_raw());
+    // Clear before submitting. A concurrent write can then cause a
+    // redundant flush, but its notification cannot be erased afterwards.
+    self.pending_uploads.store(false, Ordering::Relaxed);
     self.queue.submit(iter);
   }
 

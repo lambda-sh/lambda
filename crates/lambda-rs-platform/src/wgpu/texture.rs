@@ -1027,6 +1027,7 @@ impl TextureBuilder {
       gpu
         .queue()
         .write_texture(copy_dst, &staging, data_layout, size);
+      gpu.mark_upload();
     }
 
     return Ok(Texture {

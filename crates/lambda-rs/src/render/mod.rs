@@ -601,10 +601,22 @@ impl RenderContext {
     &mut self,
     commands: Vec<RenderCommand>,
   ) -> Result<bool, RenderError> {
+    // Components can queue writes before handing us the command list.
+    // On an early exit there is no command buffer to carry those writes.
     if commands.is_empty() || self.size.0 == 0 || self.size.1 == 0 {
+      self.gpu.platform().flush_pending_uploads();
       return Ok(false);
     }
+    return self.submit_commands(commands).inspect_err(|_| {
+      self.gpu.platform().flush_pending_uploads();
+    });
+  }
 
+  /// Acquire any required surface, encode and submit a nonempty list.
+  fn submit_commands(
+    &mut self,
+    commands: Vec<RenderCommand>,
+  ) -> Result<bool, RenderError> {
     // Determine whether this command list needs access to the presentation
     // surface. We only acquire a surface frame when a surface-backed pass is
     // requested; offscreen-only command lists can render without a window.
@@ -2244,11 +2256,48 @@ mod tests {
       pipeline_id,
       viewport.clone(),
     );
+    // An upload needs exactly one handoff, even if rendering exits
+    // before encoding a pass. Check both native upload entry points.
+    let upload = |context: &RenderContext| {
+      uniform.write_bytes(context.gpu(), 0, &[0; 16]);
+    };
+    let flush = |context: &RenderContext| {
+      return context.gpu().platform().flush_pending_uploads();
+    };
+    upload(&render_context);
+    assert!(flush(&render_context));
+    assert!(!flush(&render_context));
+    let _texture = TextureBuilder::new_2d(TextureFormat::Rgba8Unorm)
+      .with_size(1, 1)
+      .with_data(&[0; 4])
+      .build(render_context.gpu())
+      .unwrap();
+    assert!(flush(&render_context));
+
+    upload(&render_context);
     assert!(!render_context.try_render(Vec::new()).unwrap());
+    assert!(!flush(&render_context), "empty list retained uploads");
+
+    let size = render_context.size;
+    render_context.size = (0, 0);
+    upload(&render_context);
+    assert!(!render_context.try_render(commands.clone()).unwrap());
+    assert!(!flush(&render_context), "zero size retained uploads");
+    render_context.size = size;
+
+    let mut incomplete = commands.clone();
+    incomplete.pop();
+    upload(&render_context);
+    assert!(render_context.try_render(incomplete).is_err());
+    assert!(!flush(&render_context), "encoding error retained uploads");
+
+    upload(&render_context);
     assert!(!render_context
       .try_render(commands)
       .expect("headless rendering should support offscreen passes"));
+    assert!(!flush(&render_context), "offscreen pass left uploads");
 
+    upload(&render_context);
     let err = render_context
       .try_render(vec![RenderCommand::BeginRenderPassTo {
         render_pass: pass_id,
@@ -2260,6 +2309,11 @@ mod tests {
       err,
       RenderError::Configuration(msg) if msg.contains("No surface")
     ));
+
+    assert!(
+      !flush(&render_context),
+      "acquisition error retained uploads"
+    );
 
     // Cover offscreen configuration error paths.
     let mismatch_samples = [4_u32, 2]
