@@ -82,7 +82,6 @@ use lambda::{
     viewport::ViewportBuilder,
     ResourceId,
   },
-  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -708,7 +707,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
       .with_profiler(settings.build()?)
       .with_frame_limit(NonZeroU64::new(90).unwrap());
   }
-  let runtime = builder
+  let builder = builder
     .with_window_configured_as(move |window_builder| {
       return window_builder
         .with_dimensions(WINDOW_WIDTH, WINDOW_HEIGHT)
@@ -717,9 +716,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .with_component(move |runtime, mut demo: CollisionEvents2DDemo| {
       demo.scripted_update = automatic.then_some(0);
       return (runtime, demo);
-    })
-    .build();
+    });
 
-  start_runtime(runtime);
-  return Ok(());
+  return lambda_demos_physics::run_demo(builder);
 }

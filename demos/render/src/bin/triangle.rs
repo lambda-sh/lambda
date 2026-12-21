@@ -19,7 +19,6 @@ use lambda::{
     viewport,
     RenderContext,
   },
-  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -205,8 +204,8 @@ impl Default for DemoComponent {
   }
 }
 
-fn main() {
-  let runtime = ApplicationRuntimeBuilder::new("2D Triangle Demo")
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let builder = ApplicationRuntimeBuilder::new("2D Triangle Demo")
     .with_renderer_configured_as(move |render_context_builder| {
       return render_context_builder.with_render_timeout(1_000_000_000);
     })
@@ -217,8 +216,7 @@ fn main() {
     })
     .with_component(move |runtime, demo: DemoComponent| {
       return (runtime, demo);
-    })
-    .build();
+    });
 
-  start_runtime(runtime);
+  return lambda_demos_render::run_demo(builder);
 }

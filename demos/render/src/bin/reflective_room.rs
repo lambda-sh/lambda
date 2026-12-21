@@ -67,10 +67,8 @@ use lambda::{
     viewport::ViewportBuilder,
     ResourceId,
   },
-  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
-    ApplicationRuntime,
     ApplicationRuntimeBuilder,
   },
 };
@@ -946,18 +944,16 @@ fn build_floor_quad_mesh(extent: f32) -> Mesh {
   return mesh;
 }
 
-fn main() {
-  let runtime: ApplicationRuntime =
-    ApplicationRuntimeBuilder::new("Reflective Room Example")
-      .with_window_configured_as(|builder| {
-        builder
-          .with_dimensions(960, 600)
-          .with_name("Reflective Room")
-      })
-      .with_component(|runtime, example: ReflectiveRoomExample| {
-        (runtime, example)
-      })
-      .build();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let builder = ApplicationRuntimeBuilder::new("Reflective Room Example")
+    .with_window_configured_as(|builder| {
+      builder
+        .with_dimensions(960, 600)
+        .with_name("Reflective Room")
+    })
+    .with_component(|runtime, example: ReflectiveRoomExample| {
+      (runtime, example)
+    });
 
-  start_runtime(runtime);
+  return lambda_demos_render::run_demo(builder);
 }

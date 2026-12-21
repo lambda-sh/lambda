@@ -70,7 +70,6 @@ use lambda::{
     viewport::ViewportBuilder,
     ResourceId,
   },
-  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -1065,8 +1064,8 @@ impl Default for Colliders2DDemo {
   }
 }
 
-fn main() {
-  let runtime = ApplicationRuntimeBuilder::new("Physics: 2D Colliders")
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let builder = ApplicationRuntimeBuilder::new("Physics: 2D Colliders")
     .with_window_configured_as(move |window_builder| {
       return window_builder
         .with_dimensions(1200, 600)
@@ -1074,8 +1073,7 @@ fn main() {
     })
     .with_component(move |runtime, demo: Colliders2DDemo| {
       return (runtime, demo);
-    })
-    .build();
+    });
 
-  start_runtime(runtime);
+  return lambda_demos_physics::run_demo(builder);
 }

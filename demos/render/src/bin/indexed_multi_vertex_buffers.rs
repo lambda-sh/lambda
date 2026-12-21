@@ -45,7 +45,6 @@ use lambda::{
     RenderContext,
     ResourceId,
   },
-  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -341,8 +340,8 @@ impl Default for IndexedMultiBufferExample {
   }
 }
 
-fn main() {
-  let runtime =
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let builder =
     ApplicationRuntimeBuilder::new("Indexed Multi-Vertex-Buffer Example")
       .with_window_configured_as(move |window_builder| {
         return window_builder
@@ -354,8 +353,7 @@ fn main() {
       })
       .with_component(move |runtime, example: IndexedMultiBufferExample| {
         return (runtime, example);
-      })
-      .build();
+      });
 
-  start_runtime(runtime);
+  return lambda_demos_render::run_demo(builder);
 }
