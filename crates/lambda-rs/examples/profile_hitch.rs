@@ -111,6 +111,12 @@ impl Component<ComponentResult, String> for Game {
 }
 
 /// Attach the profiler before device creation. The runtime owns the session.
+///
+/// # Returns
+/// Success after the application runtime finishes.
+///
+/// # Errors
+/// Reports invalid profiler configuration or failure of the demo runtime.
 fn main() -> Result<(), Box<dyn Error>> {
   let mut builder = ApplicationRuntimeBuilder::new("Profiling a hitch")
     .with_event_loop_policy(EventLoopPolicy::WaitUntil { target_fps: 60 })

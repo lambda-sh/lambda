@@ -47,6 +47,10 @@ thread_local! {
 static FINISHED: AtomicBool = AtomicBool::new(false);
 
 /// Observe the operation selected by the wrapper, including nested calls.
+///
+/// # Arguments
+/// - `change` - Callback updating the current thread's observed allocator
+///   calls.
 fn observe(change: impl FnOnce(&mut Calls)) {
   let _ = OBSERVED.try_with(|slot| {
     if let Some(mut counts) = slot.get() {
@@ -57,6 +61,12 @@ fn observe(change: impl FnOnce(&mut Calls)) {
 }
 
 /// Reject this allocation size on the instrumented thread only.
+///
+/// # Arguments
+/// - `size` - Requested allocation size in bytes.
+///
+/// # Returns
+/// True for the injected 513-byte failure on the observed thread.
 fn reject(size: usize) -> bool {
   return size == 513
     && OBSERVED
@@ -146,6 +156,14 @@ impl Drop for FinalRequest {
 }
 
 /// Verify layouts, exact method dispatch, success, failure and ownership.
+///
+/// # Arguments
+/// - `allocator` - Allocator under test with controlled failures and call
+///   accounting.
+///
+/// # Panics
+/// If a layout is invalid or allocation behavior, ownership or dispatch differs
+/// from the contract.
 fn exercise(allocator: &impl GlobalAlloc) {
   let small = Layout::from_size_align(128, 64).unwrap();
   let large = Layout::from_size_align(512, 64).unwrap();

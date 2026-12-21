@@ -667,6 +667,12 @@ impl ProfilerBuilder {
   }
 
   /// With no list, availability is implicit. Heap streams still need opt-in.
+  ///
+  /// # Arguments
+  /// - `stream` - Stream whose inclusion is being checked.
+  ///
+  /// # Returns
+  /// True when the selection is implicit or explicitly contains this stream.
   pub(super) fn selected(&self, stream: ProfileStream) -> bool {
     return self
       .streams

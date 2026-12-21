@@ -113,6 +113,10 @@ struct Samples {
 impl Samples {
   /// Window creation may deliver the physical size between attachment and
   /// the first presentation. Keep both the viewport and the displayed size.
+  ///
+  /// # Arguments
+  /// - `size` - Physical dimensions of the surface in pixels.
+  /// - `mode` - Presentation mode observed on the active surface.
   fn observe_display(&mut self, size: (u32, u32), mode: PresentMode) {
     let first = self.display.get_or_insert((size, mode));
     if *first != (size, mode) {
@@ -123,6 +127,12 @@ impl Samples {
   }
 
   /// Never replace a missed presentation with a later, faster sample.
+  ///
+  /// # Arguments
+  /// - `outcome` - Render outcome indicating presentation, a skipped surface or
+  ///   an error.
+  /// - `interval` - Elapsed time between consecutive update starts.
+  /// - `work` - Active work during the update being presented.
   fn observe(
     &mut self,
     outcome: Result<bool, RenderError>,
@@ -156,6 +166,16 @@ impl Samples {
   }
 
   /// A shortened run or any surface error invalidates the whole report.
+  ///
+  /// # Arguments
+  /// - `frames` - Expected number of complete post-warmup intervals.
+  ///
+  /// # Returns
+  /// Measured intervals in nanoseconds in presentation order.
+  ///
+  /// # Errors
+  /// Reports the first presentation failure or a mismatch in the number of
+  /// measured updates.
   fn complete(&self, frames: usize) -> Result<&[u128], String> {
     if let Some(reason) = &self.failure {
       return Err(reason.clone());
@@ -336,6 +356,19 @@ impl Component<ComponentResult, String> for Scene {
 
 /// Require the full workload to reach the queue. An occluded window or a
 /// failed command list must never appear as a faster instrumented run.
+///
+/// # Arguments
+/// - `summary` - Finalized session summary to inspect.
+/// - `updates` - Expected updates including warmup and the closing frame.
+/// - `offscreen` - Whether each update renders through an intermediate target.
+/// - `errors` - Whether backend error tracking was requested.
+///
+/// # Returns
+/// Success when the counters confirm complete execution of the workload.
+///
+/// # Errors
+/// Reports lost observations, missing counters or unexpected draw, instance or
+/// backend counts.
 fn validate(
   summary: &Value,
   updates: usize,
@@ -377,6 +410,19 @@ fn validate(
 
 /// Verify both the number of timed draws and the absence of detail
 /// overhead in standard runs, including builds with the probes available.
+///
+/// # Arguments
+/// - `summary` - Session summary containing the metric dictionary and scope
+///   totals.
+/// - `updates` - Total updates including warmup and the final boundary.
+/// - `offscreen` - Whether the workload uses two rendering passes.
+/// - `detail` - Whether command-level timing was requested.
+///
+/// # Returns
+/// Success if detailed timings match the selected scene and mode.
+///
+/// # Errors
+/// Reports missing metadata or an unexpected operation count or detail scope.
 fn validate_detail(
   summary: &Value,
   updates: usize,
@@ -441,6 +487,18 @@ fn incomplete_render_workload_is_never_a_baseline() {
 
 /// Use one extra update to close the last measured interval. Recording
 /// spans setup and warmup, so totals include all updates.
+///
+/// # Arguments
+/// - `scene` - Rendering workload selected by the benchmark.
+/// - `mode` - Recording policy and diagnostics for this run.
+/// - `frames` - Number of complete measured intervals after warmup.
+///
+/// # Returns
+/// A JSON report with work, pacing, display and optional capture data.
+///
+/// # Errors
+/// Reports launch, rendering, recording or validation failures and
+/// unrepresentable samples.
 pub(super) fn measure(
   scene: &str,
   mode: &str,
@@ -530,6 +588,18 @@ pub(super) fn measure(
 
 /// Build the JSON report after timing to exclude sorting and conversion
 /// costs. Only complete, post-warmup intervals enter the distribution.
+///
+/// # Arguments
+/// - `scene` - Workload name included in the report.
+/// - `mode` - Profiler mode used during measurement.
+/// - `intervals` - Complete frame intervals in nanoseconds in original order.
+/// - `capture` - Optional recording location and loss information.
+///
+/// # Returns
+/// The serialized measurements, percentile values and first slowest frame.
+///
+/// # Errors
+/// Reports an empty sample or an interval outside the supported integer range.
 fn report(
   scene: &str,
   mode: &str,

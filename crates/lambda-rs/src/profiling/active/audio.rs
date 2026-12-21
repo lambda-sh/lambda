@@ -22,6 +22,16 @@ use super::{
 use crate::profiling::ScopeGuard;
 
 /// Assign units and aggregation policies before the application starts.
+///
+/// # Arguments
+/// - `config` - Recorder configuration receiving the audio metric definitions.
+/// - `names` - Application counter names reserved before audio registration.
+///
+/// # Returns
+/// Success after registering all required audio counters.
+///
+/// # Errors
+/// Reports a name collision or an exhausted dictionary.
 #[cfg(feature = "audio-output-device")]
 pub(super) fn register(
   config: &mut ManualConfig,
@@ -55,6 +65,12 @@ pub(super) fn register(
 }
 
 /// Time setup or decoding, including unsuccessful calls.
+///
+/// # Arguments
+/// - `name` - Static metric name for the audio phase.
+///
+/// # Returns
+/// A scope guard that times the phase when audio recording is enabled.
 pub(crate) fn phase(name: &'static str) -> ScopeGuard {
   if !ManualSession::is_reserved() {
     return ScopeGuard::inactive();
@@ -74,6 +90,12 @@ pub(crate) fn phase(name: &'static str) -> ScopeGuard {
 }
 
 /// Measure individual controls only when playback detail was selected.
+///
+/// # Arguments
+/// - `name` - Static name of the playback control operation.
+///
+/// # Returns
+/// A guard that stays inert when playback detail is disabled.
 #[cfg(all(feature = "audio-playback", feature = "profiling-audio-detail"))]
 pub(crate) fn operation(name: &'static str) -> ScopeGuard {
   if !ManualSession::is_reserved()
@@ -85,6 +107,10 @@ pub(crate) fn operation(name: &'static str) -> ScopeGuard {
 }
 
 /// Count accepted play requests separately from rejected transport commands.
+///
+/// # Arguments
+/// - `play` - Whether the command starts a sound.
+/// - `accepted` - Whether the playback queue accepted the command.
 #[cfg(feature = "audio-playback")]
 pub(crate) fn command(play: bool, accepted: bool) {
   use super::Payload;

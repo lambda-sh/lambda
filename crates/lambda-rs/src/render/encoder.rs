@@ -186,6 +186,10 @@ impl CommandEncoder {
   }
 
   /// Resolve device timestamps and finish encoding before timing submission.
+  ///
+  /// # Returns
+  /// Finished commands and the optional measurements retained until queue
+  /// submission.
   pub(super) fn prepare(self) -> Prepared {
     #[cfg(feature = "profiling-gpu")]
     let mut encoder = self.inner;
@@ -223,6 +227,16 @@ pub(super) struct Prepared {
 
 impl Prepared {
   /// Publish host and device observations only after a normal handoff.
+  ///
+  /// # Arguments
+  /// - `context` - Render context owning the queue that receives the command
+  ///   buffer.
+  ///
+  /// # Returns
+  /// Success after submission and the handoff of enabled measurements.
+  ///
+  /// # Errors
+  /// Reports a backend error detected by the submission checks.
   pub(super) fn submit(
     self,
     context: &RenderContext,

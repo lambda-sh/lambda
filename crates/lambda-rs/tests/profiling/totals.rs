@@ -142,6 +142,13 @@ fn main() {
 /// Start the application worker before capture and keep it alive past stop.
 /// Rust's own thread setup may allocate. Only the explicit request belongs
 /// to this interval, even when a process sampler starts alongside the recorder.
+///
+/// # Arguments
+/// - `directory` - Parent directory for the worker allocation session.
+///
+/// # Panics
+/// If recording fails or allocations are counted outside the intended
+/// application window.
 fn verify_application_thread(directory: &std::path::Path) {
   let profiler = ProfilerBuilder::new()
     .with_output_directory(directory)

@@ -44,6 +44,9 @@ pub(in crate::profiling) struct NameSlot {
 }
 
 /// Allocate labels before enabling the allocator hook.
+///
+/// # Returns
+/// Shared, fixed-capacity table for the session's allocation labels.
 pub(in crate::profiling) fn names() -> Names {
   return (0..ALLOCATION_SCOPE_LIMIT)
     .map(|_| NameSlot::default())
@@ -60,6 +63,12 @@ pub(in crate::profiling) struct Registry {
 
 impl Registry {
   /// Reserve enough space for every valid label before recording starts.
+  ///
+  /// # Arguments
+  /// - `names` - Label table shared by all threads in this recording.
+  ///
+  /// # Returns
+  /// A thread-local registry with reserved space for the shared labels.
   pub(in crate::profiling) fn new(names: Names) -> Self {
     return Self {
       names,
@@ -69,6 +78,14 @@ impl Registry {
 
   /// Publish a label before its first request. Use an explicit lost slot
   /// for invalid or excess labels so the parent never inherits their bytes.
+  ///
+  /// # Arguments
+  /// - `stream` - Stream owning the active scope.
+  /// - `label` - Static name to register or reuse.
+  ///
+  /// # Returns
+  /// The selected one-based slot or the unknown slot if the name cannot be
+  /// registered.
   pub(in crate::profiling) fn enter(
     &mut self,
     stream: Stream,
@@ -109,6 +126,10 @@ impl Registry {
 }
 
 /// Restore the parent slot on normal exit, early return or abandoned guards.
+///
+/// # Arguments
+/// - `index` - Previously selected attribution slot, including the unscoped or
+///   unknown slot.
 pub(in crate::profiling) fn select(index: usize) {
   let _ = CURRENT.try_with(|current| current.set(index));
 }
@@ -154,6 +175,10 @@ impl Slots {
   }
 
   /// Reinitialize the unused bank before publishing its generation.
+  ///
+  /// # Arguments
+  /// - `enabled` - Whether to collect scope attribution during the next
+  ///   recording.
   pub(super) fn reset(&self, enabled: bool) {
     self.enabled.store(enabled, Relaxed);
     if enabled {
@@ -167,6 +192,9 @@ impl Slots {
   }
 
   /// Update exactly one origin. A release never establishes a new origin.
+  ///
+  /// # Arguments
+  /// - `change` - Allocator outcome to attribute to the current origin.
   pub(super) fn apply(&self, change: Change) {
     if !self.enabled.load(Relaxed) {
       return;
@@ -202,6 +230,13 @@ impl Slots {
 
   /// Materialize only populated groups on the recorder thread. The caller
   /// checks the bank revision before publishing this result.
+  ///
+  /// # Arguments
+  /// - `names` - Published table associating occupied slots with stream and
+  ///   scope names.
+  ///
+  /// # Returns
+  /// An owned attribution report with measured groups and skipped requests.
   pub(super) fn snapshot(&self, names: &Names) -> AllocationReport {
     if self.overflow.load(Relaxed) {
       return AllocationReport::Overflow;

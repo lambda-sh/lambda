@@ -48,6 +48,15 @@ const _: () = assert!(DRAWS == lambda_profiler::DRAW_LIMIT as usize);
 
 /// Keep invalid and unavailable pairs in position. Never shift later draws
 /// into a missing slot or change the enclosing pass's result.
+///
+/// # Arguments
+/// - `pass` - Parent result whose exhausted draw count is updated in place.
+/// - `count` - Number of draws reported for this pass.
+/// - `remaining` - Unread draw durations in nanoseconds, advanced in query
+///   order.
+/// - `unavailable` - Pass-wide failure or unsupported status to propagate to
+///   draw results.
+/// - `receive` - Consumer receiving individual draw measurements.
 #[cfg(feature = "profiling-gpu-detail")]
 fn publish_draws(
   pass: &mut GpuPass,
@@ -94,6 +103,9 @@ pub(crate) struct Source {
 }
 
 /// Preallocate both sides before starting the recording.
+///
+/// # Returns
+/// Submission endpoint and worker source sharing a bounded queue.
 pub(crate) fn channel() -> (Sender, Source) {
   let (sender, receiver) = sync_channel(SUBMISSIONS);
   let pending = Arc::new(AtomicUsize::new(0));
@@ -111,6 +123,9 @@ pub(crate) fn channel() -> (Sender, Source) {
 }
 
 /// Report unprocessed passes without driving device callbacks.
+///
+/// # Returns
+/// Number of unprocessed passes, or zero without an active sender.
 pub(crate) fn pending() -> usize {
   return with_state(|state| {
     return state
@@ -124,6 +139,13 @@ pub(crate) fn pending() -> usize {
 
 /// Translate the negotiated capability before handing the submission to
 /// the worker. Pool exhaustion and delayed maps do not change support.
+///
+/// # Arguments
+/// - `graphics` - Device whose negotiated timestamp features are being
+///   reported.
+///
+/// # Returns
+/// The recorder's draw capability status for this device.
 #[cfg(feature = "profiling-gpu-detail")]
 fn draw_support(graphics: &Gpu) -> lambda_profiler::DrawSupport {
   use lambda_platform::wgpu::gpu::DrawTimestampSupport;
@@ -164,6 +186,14 @@ pub(crate) struct Submission {
 
 impl Submission {
   /// Start only inside a frame belonging to the attached profiler.
+  ///
+  /// # Arguments
+  /// - `graphics` - Device providing pass and draw query support.
+  /// - `encoder` - Encoder that will write the current submission's timestamps.
+  ///
+  /// # Returns
+  /// Submission state including any timing limitation, or `None` outside a
+  /// registered GPU frame.
   pub(crate) fn begin(
     graphics: &Gpu,
     encoder: &mut CommandEncoder,
@@ -210,6 +240,10 @@ impl Submission {
   }
 
   /// Keep names in query order. Additional passes still render normally.
+  ///
+  /// # Arguments
+  /// - `label` - Optional shared name retained until the pass result is
+  ///   collected.
   pub(crate) fn pass(&mut self, label: Option<Arc<str>>) {
     if let Some(slot) = self.labels.get_mut(self.count) {
       *slot = label;
@@ -226,6 +260,10 @@ impl Submission {
 
   /// Hand off only after queue submission. A stale encoder has no right
   /// to publish results to a new recording on the same thread.
+  ///
+  /// # Arguments
+  /// - `readback` - Asynchronous timestamp batch, absent when queries were
+  ///   unavailable.
   pub(crate) fn submit(mut self, readback: Option<Readback>) {
     if self.count == 0 {
       return;
@@ -251,6 +289,13 @@ impl Submission {
   }
 
   /// Retire a batch once, even if completion arrives during the final drain.
+  ///
+  /// # Arguments
+  /// - `expire` - Whether to mark unfinished work as timed out.
+  /// - `receive` - Consumer receiving the terminal pass and draw results.
+  ///
+  /// # Returns
+  /// True after delivery, false while the query batch is still pending.
   fn collect(
     &mut self,
     expire: bool,
@@ -333,6 +378,12 @@ impl Submission {
 
 impl Sender {
   /// Count before sending so a fast consumer cannot underflow the gauge.
+  ///
+  /// # Arguments
+  /// - `batch` - Submitted batch to transfer to the device worker.
+  ///
+  /// # Returns
+  /// True if the queue accepted the batch, false if full or disconnected.
   fn enqueue(&self, batch: Submission) -> bool {
     let count = batch.count.min(PASSES);
     self.pending.fetch_add(count, Ordering::Relaxed);
@@ -380,6 +431,14 @@ mod tests {
   use super::*;
 
   /// A submission with one named pass and no physical device.
+  ///
+  /// # Arguments
+  /// - `number` - Submission identifier for this test batch.
+  /// - `unavailable` - Optional device status to report without a physical
+  ///   readback.
+  ///
+  /// # Returns
+  /// A synthetic single-pass submission with the requested status.
   fn submission(number: u64, unavailable: Option<PassResult>) -> Submission {
     let mut batch = Submission {
       session: SessionId(44),

@@ -385,6 +385,13 @@ impl RecoveredSession {
 
 /// Keep the public representation consistent across finalized
 /// and recovered files.
+///
+/// # Arguments
+/// - `detail` - Frame detail decoded by the shared reader.
+///
+/// # Returns
+/// Public frame data preserving peak measurements and the availability of
+/// retained detail.
 fn inspection(detail: lambda_profiler::FrameDetail) -> FrameInspection {
   let session = detail.session.0;
   let frame = detail.frame.0;

@@ -20,6 +20,12 @@ use lambda::profiling::{
 static ALLOCATOR: ProfilingAllocator<System> = ProfilingAllocator::new(System);
 
 /// Create, use, and release a level before inspecting the final snapshot.
+///
+/// # Returns
+/// Success after stopping the recording and inspecting any available totals.
+///
+/// # Errors
+/// Reports profiler configuration, session or heap measurement failures.
 fn main() -> Result<(), ProfilerError> {
   let profiler = ProfilerBuilder::new()
     .with_streams(&[ProfileStream::Allocations])

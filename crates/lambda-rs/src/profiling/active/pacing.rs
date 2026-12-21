@@ -58,6 +58,12 @@ pub(super) struct Interval {
 
 impl Interval {
   /// Compare once per complete update, using the same values as the trace.
+  ///
+  /// # Arguments
+  /// - `settings` - Threshold and tail configured for automatic capture.
+  ///
+  /// # Returns
+  /// A trigger for a qualifying interval, or `None` below the threshold.
   pub(super) fn hitch(&self, settings: HitchPolicy) -> Option<Hitch> {
     return (self.measured_ns >= settings.threshold_ns).then_some(Hitch {
       frame: self.frame,
@@ -83,6 +89,15 @@ pub(super) struct Pacing {
 impl Pacing {
   /// Return one interval per pair of starts. An absent start breaks the
   /// chain, just like an incomplete scope or suspension.
+  ///
+  /// # Arguments
+  /// - `frame` - Identity assigned to the update that is starting.
+  /// - `start` - Optional start time in session nanoseconds.
+  /// - `policy` - Event loop policy used to interpret deliberate waiting.
+  ///
+  /// # Returns
+  /// The preceding complete pacing interval, or `None` across a missing or
+  /// suspended boundary.
   pub(super) fn begin(
     &mut self,
     frame: FrameId,
@@ -137,6 +152,9 @@ impl Pacing {
   }
 
   /// Ignore a wake without a preceding active update in this recording.
+  ///
+  /// # Arguments
+  /// - `wait` - Wake reason and timing for the preceding update.
   pub(super) fn wake(&mut self, wait: Wait) {
     if let Some(previous) = &mut self.previous {
       if previous.end.is_some() {
@@ -146,6 +164,9 @@ impl Pacing {
   }
 
   /// Retain the active boundary until the following start closes pacing.
+  ///
+  /// # Arguments
+  /// - `end` - End of active work in session nanoseconds.
   pub(super) fn complete(&mut self, end: u64) {
     if let Some(previous) = &mut self.previous {
       previous.end = Some(end);
@@ -154,6 +175,10 @@ impl Pacing {
 
   /// Neither the suspended period nor time before the first resumed
   /// update belongs to a complete frame.
+  ///
+  /// # Arguments
+  /// - `suspended` - True to suspend frame accounting, false to restart it on
+  ///   resume.
   pub(super) fn suspend(&mut self, suspended: bool) {
     self.previous = None;
     self.suspended = suspended;

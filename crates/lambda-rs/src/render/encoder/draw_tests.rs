@@ -37,6 +37,12 @@ use crate::{
 };
 
 /// Build the same device on which both the pipeline and query sets operate.
+///
+/// # Returns
+/// An offscreen context backed by the selected headless adapter.
+///
+/// # Panics
+/// If the test cannot initialize its graphics device.
 fn context() -> RenderContext {
   let backend = if cfg!(windows) {
     Backends::DX12

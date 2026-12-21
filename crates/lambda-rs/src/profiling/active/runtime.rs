@@ -28,6 +28,16 @@ use super::{
 use crate::profiling::ScopeGuard;
 
 /// Reserve units and aggregation rules before accepting any observations.
+///
+/// # Arguments
+/// - `config` - Configuration receiving frame and dispatch counters.
+/// - `names` - Counter names already reserved for the application.
+///
+/// # Returns
+/// Success when all runtime counters have been registered.
+///
+/// # Errors
+/// Reports an incompatible name or insufficient metric capacity.
 pub(super) fn register(
   config: &mut ManualConfig,
   names: &HashSet<String>,
@@ -91,6 +101,10 @@ impl State {
   }
 
   /// Close the previous interval before switching the thread's frame.
+  ///
+  /// # Arguments
+  /// - `policy` - Event loop policy used to classify waiting in the preceding
+  ///   interval.
   pub(super) fn start_update(&mut self, policy: EventLoopPolicy) {
     let start = self
       .frame_scope
@@ -128,6 +142,9 @@ impl State {
   }
 
   /// Count completed operations once, including updates without any draws.
+  ///
+  /// # Arguments
+  /// - `time` - Session timestamp marking the end of active frame work.
   pub(super) fn finish_update(&mut self, time: Timestamp) {
     self.counter("runtime.updates", time, 1);
     self.counter("runtime.submissions", time, self.activity.submissions);
@@ -150,6 +167,9 @@ impl State {
   }
 
   /// These events occurred outside an update. Keep the aggregate unframed.
+  ///
+  /// # Arguments
+  /// - `time` - Session time assigned to the accumulated event measurements.
   pub(super) fn flush_dispatch(&mut self, time: Timestamp) {
     if self.activity.events != 0 {
       self.counter("runtime.events", time, self.activity.events);
@@ -161,6 +181,13 @@ impl State {
 }
 
 /// Only the attached runtime can contribute startup and event measurements.
+///
+/// # Arguments
+/// - `profiler` - Handle attached to the runtime that produced the event.
+/// - `observe` - Callback to run with the matching thread state.
+///
+/// # Returns
+/// The callback result, or `None` without a matching active registration.
 fn attached<T>(
   profiler: Option<&Profiler>,
   observe: impl FnOnce(&mut State) -> T,
@@ -178,6 +205,12 @@ fn attached<T>(
 
 impl RuntimeFrame {
   /// Cover window, device and runtime setup even on an early return.
+  ///
+  /// # Arguments
+  /// - `profiler` - Handle attached before runtime initialization.
+  ///
+  /// # Returns
+  /// A guard covering setup, inert when no matching measurement is active.
   pub(crate) fn startup(profiler: Option<&Profiler>) -> ScopeGuard {
     let Some(profiler) = profiler.filter(|_| ManualSession::is_reserved())
     else {
@@ -201,6 +234,10 @@ impl RuntimeFrame {
 
   /// Record the platform's wait duration without mixing its absolute
   /// clock origin with the session clock.
+  ///
+  /// # Arguments
+  /// - `profiler` - Handle attached to the runtime receiving the event.
+  /// - `cause` - Platform wake reason including any wait timing.
   pub(crate) fn wake(profiler: Option<&Profiler>, cause: StartCause) {
     if matches!(cause, StartCause::Poll | StartCause::Init) {
       return;
@@ -252,6 +289,13 @@ impl RuntimeFrame {
   }
 
   /// Accumulate dispatch cost and optionally record each delivered event.
+  ///
+  /// # Arguments
+  /// - `profiler` - Handle attached to the runtime dispatching the event.
+  /// - `event` - Translated event about to be delivered to listeners.
+  ///
+  /// # Returns
+  /// A guard accumulating dispatch time and optionally timing this event.
   pub(crate) fn dispatch(
     profiler: Option<&Profiler>,
     event: &crate::events::Events,
@@ -275,6 +319,14 @@ impl RuntimeFrame {
   }
 
   /// Scope one component operation only when explicitly selected.
+  ///
+  /// # Arguments
+  /// - `profiler` - Handle selecting detailed runtime instrumentation.
+  /// - `label` - Static key for this operation.
+  /// - `index` - Optional zero-based position of the receiving component.
+  ///
+  /// # Returns
+  /// A guard for the operation, inert outside a matching detailed recording.
   #[cfg(feature = "profiling-runtime-detail")]
   pub(crate) fn operation(
     profiler: Option<&Profiler>,

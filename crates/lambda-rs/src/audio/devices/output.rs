@@ -353,6 +353,12 @@ impl AudioOutputDeviceBuilder {
 
 /// Keep the output closure and the deterministic sample test on the same
 /// path. Only the caller's work belongs in the measured interval.
+///
+/// # Arguments
+/// - `writer` - Output destination borrowed for this device callback.
+/// - `info` - Timing and format information provided by the audio device.
+/// - `callback` - Application code that fills the output through the supplied
+///   writer.
 #[inline]
 pub(crate) fn write_output(
   writer: &mut dyn AudioOutputWriter,

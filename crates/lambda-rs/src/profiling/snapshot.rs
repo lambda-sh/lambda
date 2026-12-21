@@ -624,6 +624,12 @@ impl ProfileSnapshot {
   }
 
   /// Resolve a stable name only within this publication's own dictionary.
+  ///
+  /// # Arguments
+  /// - `name` - Stable metric key to look up in this snapshot.
+  ///
+  /// # Returns
+  /// The publication-local metric identifier, or `None` if the key is absent.
   fn metric(&self, name: &str) -> Option<MetricId> {
     return self
       .0
@@ -753,6 +759,12 @@ impl ProfileSnapshot {
 }
 
 /// Translate the public selection without exposing the recorder crate.
+///
+/// # Arguments
+/// - `stream` - Stream selected through the application API.
+///
+/// # Returns
+/// The corresponding stream identity used by the recorder.
 pub(super) fn source(stream: ProfileStream) -> Stream {
   return match stream {
     ProfileStream::Application => Stream::Application,

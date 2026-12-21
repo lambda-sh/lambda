@@ -38,6 +38,16 @@ pub(crate) static TEST_SESSION: std::sync::Mutex<()> =
 
 /// Register additive counters before the first frame. A missing backend
 /// sample must remain distinguishable from a completed, clean check.
+///
+/// # Arguments
+/// - `config` - Recorder dictionary receiving rendering metrics.
+/// - `names` - Application metric names reserved during configuration.
+///
+/// # Returns
+/// Success once all rendering counters have been registered.
+///
+/// # Errors
+/// Reports a conflicting counter name or insufficient dictionary capacity.
 pub(super) fn register(
   config: &mut ManualConfig,
   names: &HashSet<String>,
@@ -76,6 +86,13 @@ pub(super) fn register(
 }
 
 /// Only a selected stream may read the clock or open backend scopes.
+///
+/// # Arguments
+/// - `observe` - Operation to run with the active render state.
+///
+/// # Returns
+/// The operation result, or `None` if render profiling or thread state is
+/// unavailable.
 fn active<T>(observe: impl FnOnce(&mut State) -> T) -> Option<T> {
   if !ManualSession::is_reserved() {
     return None;
@@ -87,6 +104,12 @@ fn active<T>(observe: impl FnOnce(&mut State) -> T) -> Option<T> {
 }
 
 /// Open a CPU phase independently of device timestamp support.
+///
+/// # Arguments
+/// - `name` - Static name of the host rendering phase.
+///
+/// # Returns
+/// A timing guard, inert when the rendering stream is disabled.
 pub(crate) fn phase(name: &'static str) -> ScopeGuard {
   if !ManualSession::is_reserved() {
     return ScopeGuard::inactive();
@@ -124,6 +147,18 @@ impl Drop for Component {
 }
 
 /// Bind the callback to its one-based runtime instance until the guard drops.
+///
+/// # Arguments
+/// - `profiler` - Profiler attached to the application runtime.
+/// - `index` - Zero-based index in the runtime component stack.
+///
+/// # Returns
+/// A component binding guard, or `None` if render detail is disabled or the
+/// active session does not match.
+///
+/// # Panics
+/// In checked builds if a component index of ~usize::MAX~ is converted to a
+/// one-based identifier.
 #[cfg(feature = "profiling-render-detail")]
 pub(crate) fn component(
   profiler: Option<&super::Profiler>,
@@ -147,6 +182,12 @@ pub(crate) fn component(
 
 /// Open a command or upload only when explicitly selected. Each scope id
 /// is also its position in producer entry order, even for equal timestamps.
+///
+/// # Arguments
+/// - `name` - Static key of the encoding or upload operation.
+///
+/// # Returns
+/// A scope guard that stays inactive without rendering detail.
 #[cfg(feature = "profiling-render-detail")]
 pub(crate) fn operation(name: &'static str) -> ScopeGuard {
   return detail(name, None);
@@ -154,6 +195,12 @@ pub(crate) fn operation(name: &'static str) -> ScopeGuard {
 
 /// Group command timings under a unique pass scope. Named passes retain
 /// the label through the worker's dictionary lookup.
+///
+/// # Arguments
+/// - `pass` - Render pass providing the optional shared label.
+///
+/// # Returns
+/// A guard grouping command measurements for the pass when detail is active.
 #[cfg(feature = "profiling-render-detail")]
 pub(crate) fn pass(
   pass: &crate::render::render_pass::RenderPass,
@@ -195,6 +242,9 @@ fn detail(
 }
 
 /// Count actual calls, including a second attempt after surface recovery.
+///
+/// # Arguments
+/// - `retry` - Whether this call retries a failed acquisition.
 pub(crate) fn acquisition(retry: bool) {
   active(|state| {
     let time = state.now();
@@ -240,6 +290,10 @@ impl Counts {
 
   /// Account only for nonempty ranges even when release builds elide
   /// the validation checks that normally skip empty draws.
+  ///
+  /// # Arguments
+  /// - `elements` - Vertex or index range accepted for encoding.
+  /// - `instances` - Instance range associated with the draw.
   pub(crate) fn accepted(
     &mut self,
     elements: &Range<u32>,
@@ -257,6 +311,13 @@ impl Counts {
   }
 
   /// Failed lists retain evidence of what was attempted and encoded.
+  ///
+  /// # Arguments
+  /// - `submitted` - Whether the command list reached the submission queue.
+  ///
+  /// # Returns
+  /// Eight named counts separating attempted, encoded, rejected and submitted
+  /// work.
   fn totals(&self, submitted: bool) -> [(&'static str, u64); 8] {
     return [
       ("render.attempts", self.attempts),
@@ -291,6 +352,10 @@ pub(crate) struct Batch {
 
 impl Batch {
   /// Capture one session identity for both successful and abandoned lists.
+  ///
+  /// # Returns
+  /// A new batch bound to the current session and frame, or `None` when
+  /// rendering measurements are inactive.
   pub(crate) fn begin() -> Option<Self> {
     return active(|state| Self {
       session: state.session,
@@ -329,6 +394,13 @@ pub(crate) struct CheckedPhase {
 
 impl CheckedPhase {
   /// Start backend checks only when the application explicitly requests them.
+  ///
+  /// # Arguments
+  /// - `label` - Static metric key of the rendering phase.
+  /// - `gpu` - Device on which to open optional backend error scopes.
+  ///
+  /// # Returns
+  /// A phase guard with backend checks only when error tracking is active.
   pub(crate) fn begin(label: &'static str, gpu: &Gpu) -> Self {
     let timing = phase(label);
     #[cfg(not(feature = "profiling-render-errors"))]
@@ -344,6 +416,12 @@ impl CheckedPhase {
 
   /// Preserve the renderer's existing error path. A diagnostic belongs to
   /// the phase that produced it, never to every draw in the command list.
+  ///
+  /// # Returns
+  /// Success when checks are disabled or no backend error was reported.
+  ///
+  /// # Errors
+  /// Returns the first backend failure detected during this phase.
   pub(crate) fn finish(self) -> Result<(), RenderError> {
     #[cfg(feature = "profiling-render-errors")]
     if let Some(checks) = self.checks {
@@ -356,6 +434,17 @@ impl CheckedPhase {
 
 /// Record category markers before closing the phase. Leave unresolved
 /// checks visible as lost coverage and propagate actual errors to the caller.
+///
+/// # Arguments
+/// - `reports` - Validation, internal and memory reports for the same render
+///   phase.
+///
+/// # Returns
+/// Success if no definite error was reported. Pending checks are recorded as
+/// gaps.
+///
+/// # Errors
+/// Returns the first confirmed backend failure as a render configuration error.
 #[cfg(feature = "profiling-render-errors")]
 fn report(reports: [Report; 3]) -> Result<(), RenderError> {
   let mut first = None;

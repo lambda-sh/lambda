@@ -70,6 +70,12 @@ pub(super) struct Earlier(*mut u8);
 
 impl Earlier {
   /// Allocate before the measurement window opens.
+  ///
+  /// # Returns
+  /// A guard owning the large allocation made before tracking starts.
+  ///
+  /// # Panics
+  /// If the fixture layout is invalid or the system allocation fails.
   pub(super) fn new() -> Self {
     let layout = Layout::from_size_align(20_000_000, 16).unwrap();
     // SAFETY: The nonzero allocation is released by exercise.

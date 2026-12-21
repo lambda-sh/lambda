@@ -72,6 +72,10 @@ fn lambda_stack_check_end() {
 
 /// Observe only the controlled request. Any allocation made recursively
 /// by the walker must be counted, even when it has a different size.
+///
+/// # Arguments
+/// - `layout` - Allocation layout used to recognize the controlled request and
+///   detect recursive calls.
 fn observe(layout: Layout) {
   if INSIDE.try_with(Cell::get).unwrap_or(false) {
     NESTED.fetch_add(1, Ordering::Relaxed);
@@ -112,6 +116,10 @@ unsafe impl GlobalAlloc for Probe {
 
 /// Keep a recognizable caller in optimized builds and use the result
 /// after allocation so that the call cannot become a tail call.
+///
+/// # Returns
+/// True if the known allocation succeeded and was released, false on allocation
+/// failure.
 #[no_mangle]
 #[inline(never)]
 fn lambda_known_allocation_site() -> bool {
@@ -142,6 +150,16 @@ impl Drop for FinalRequest {
 
 /// Fill the slot while the consumer is stopped. Then recycle it for
 /// concurrent native walks and leave it free for the teardown request.
+///
+/// # Arguments
+/// - `start` - Barrier coordinating producers and the consumer during slot
+///   reuse.
+///
+/// # Returns
+/// The trace retained by this producer after concurrent capture.
+///
+/// # Panics
+/// If allocation or stack capture fails or slot ownership is violated.
 fn produce(start: &Barrier) -> StackTrace {
   LAST_REQUEST.with(|_| {});
   start.wait();
@@ -159,6 +177,13 @@ fn produce(start: &Barrier) -> StackTrace {
 }
 
 /// Resolve the retained observations only after every producer has exited.
+///
+/// # Arguments
+/// - `traces` - Completed traces retained after all allocating threads have
+///   exited.
+///
+/// # Panics
+/// If symbol resolution fails or the expected allocation site is missing.
 fn check_sites(traces: Vec<StackTrace>) {
   for trace in traces {
     let symbols = trace.symbols().expect("missing symbol descriptions");

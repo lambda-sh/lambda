@@ -28,6 +28,12 @@ use serde_json::Value;
 static INSTALLED: ProfilingAllocator<System> = ProfilingAllocator::new(System);
 
 /// Retain a recognizable frame in both debug and optimized binaries.
+///
+/// # Arguments
+/// - `bytes` - Size of the recognizable allocation in bytes.
+///
+/// # Panics
+/// If the layout is invalid or the allocation fails.
 #[no_mangle]
 #[inline(never)]
 fn lambda_known_heap_site(bytes: usize) {
@@ -43,6 +49,17 @@ fn lambda_known_heap_site(bytes: usize) {
 
 /// Check selection, retention and totals against a fixed request sequence.
 /// Scope selection must work without timing or allocation attribution.
+///
+/// # Arguments
+/// - `root` - Output root for the isolated stack recording.
+/// - `policy` - Sampling rate, filters, depth and capacity to exercise.
+/// - `expected` - Expected ordinals of selected allocation requests.
+/// - `totals` - Whether to verify independent heap totals.
+/// - `large` - Whether the expected samples belong to the larger requests.
+///
+/// # Panics
+/// If recording, selection, symbol checks, loss reporting or persisted results
+/// differ.
 fn record(
   root: &Path,
   policy: AllocationStackPolicy,

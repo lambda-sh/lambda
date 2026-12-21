@@ -15,6 +15,12 @@ use lambda::{
 };
 
 /// Decode the same fixtures before and during a recording.
+///
+/// # Returns
+/// Decoded sample bit patterns from the enabled audio formats.
+///
+/// # Panics
+/// If a valid fixture fails to decode or a decoder accepts empty data.
 fn samples() -> Vec<u32> {
   let mut samples = Vec::new();
   #[cfg(feature = "audio-sound-buffer-wav")]

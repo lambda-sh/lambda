@@ -135,6 +135,13 @@ impl RenderContextBuilder {
   }
 
   /// Prepare optional pass queries before creating the runtime device.
+  ///
+  /// # Arguments
+  /// - `enabled` - Whether the device should support pass timing when
+  ///   available.
+  ///
+  /// # Returns
+  /// The updated render context builder.
   #[cfg(feature = "profiling-gpu")]
   pub(crate) fn with_pass_timestamps(mut self, enabled: bool) -> Self {
     self.pass_timestamps = enabled;
@@ -142,6 +149,12 @@ impl RenderContextBuilder {
   }
 
   /// Prepare optional in-pass timing before creating the runtime device.
+  ///
+  /// # Arguments
+  /// - `enabled` - Whether to request individual draw timings when supported.
+  ///
+  /// # Returns
+  /// The updated render context builder.
   #[cfg(feature = "profiling-gpu-detail")]
   pub(crate) fn with_draw_timestamps(mut self, enabled: bool) -> Self {
     self.draw_timestamps = enabled;
@@ -477,6 +490,9 @@ impl RenderContext {
   }
 
   /// Report each distinct failure once, including runtime submissions.
+  ///
+  /// # Arguments
+  /// - `error` - Rendering failure to deduplicate and log.
   pub(crate) fn report_error(&mut self, error: RenderError) {
     let key = format!("{:?}", error);
     if self.seen_error_messages.insert(key) {
@@ -638,6 +654,16 @@ impl RenderContext {
   }
 
   /// Acquire any required surface, encode and submit a nonempty list.
+  ///
+  /// # Arguments
+  /// - `commands` - Nonempty command list owned by this submission.
+  ///
+  /// # Returns
+  /// True after presenting a surface frame, false for an offscreen submission.
+  ///
+  /// # Errors
+  /// Propagates surface acquisition, encoding, validation and submission
+  /// errors.
   fn submit_commands(
     &mut self,
     commands: Vec<RenderCommand>,
@@ -698,6 +724,17 @@ impl RenderContext {
 
   /// Build one command buffer. Keep validation failures inside the encoding
   /// boundary so a discarded command list never contributes a submission.
+  ///
+  /// # Arguments
+  /// - `commands` - Ordered commands to consume during encoding.
+  /// - `frame` - Acquired frame for passes targeting the surface, absent for
+  ///   offscreen lists.
+  ///
+  /// # Returns
+  /// The encoded buffer and measurement state ready to submit.
+  ///
+  /// # Errors
+  /// Reports invalid commands or resources and failures preparing a pass.
   fn encode_list(
     &mut self,
     commands: Vec<RenderCommand>,
@@ -1174,6 +1211,16 @@ impl RenderContext {
 
 /// Retry only surface loss or an outdated configuration. One list owns
 /// a single acquired frame even if it contains multiple surface passes.
+///
+/// # Arguments
+/// - `attempt` - Acquisition callback receiving false initially and true on the
+///   single retry.
+///
+/// # Returns
+/// The acquired frame from the first successful attempt.
+///
+/// # Errors
+/// Propagates any nonrecoverable error or the failure of the retry.
 fn acquire_frame<Frame>(
   mut attempt: impl FnMut(bool) -> Result<Frame, RenderError>,
 ) -> Result<Frame, RenderError> {
@@ -1567,6 +1614,16 @@ mod tests {
 
   /// Replay the same offscreen list twice. Only the detail capture should
   /// carry individual operations, all nested in the original named pass.
+  ///
+  /// # Arguments
+  /// - `context` - Offscreen context used for both recordings.
+  /// - `commands` - Identical workload replayed with and without detail.
+  /// - `pipeline` - Pipeline identifier used by the test commands.
+  /// - `viewport` - Viewport for the offscreen pass.
+  ///
+  /// # Panics
+  /// If playback fails or the recorded operation names, ordering or nesting are
+  /// incorrect.
   #[cfg(feature = "profiling-render-detail")]
   fn check_render_detail(
     context: &mut RenderContext,
@@ -1710,6 +1767,14 @@ mod tests {
 
   /// Exercise real pass encoding with an empty list, a successful offscreen
   /// list with an empty draw, and a list discarded after its first draw.
+  ///
+  /// # Arguments
+  /// - `context` - Context owning the test targets and resources.
+  /// - `commands` - Reference commands used to exercise successful and failed
+  ///   encoding.
+  ///
+  /// # Panics
+  /// If recording fails or draw, instance and rejected list totals disagree.
   #[cfg(feature = "profiling-render")]
   fn check_render_profile(
     context: &mut RenderContext,

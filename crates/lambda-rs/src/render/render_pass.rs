@@ -159,6 +159,9 @@ impl RenderPass {
   }
 
   /// Share a label with the recorder or GPU reader without copying its bytes.
+  ///
+  /// # Returns
+  /// A shared pass name, or `None` for an unlabeled pass.
   #[cfg(any(feature = "profiling-gpu", feature = "profiling-render-detail"))]
   pub(crate) fn profiling_label(&self) -> Option<std::sync::Arc<str>> {
     return self.label.clone();

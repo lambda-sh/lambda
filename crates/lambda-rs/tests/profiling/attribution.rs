@@ -32,11 +32,32 @@ use serde_json::Value;
 static INSTALLED: ProfilingAllocator<System> = ProfilingAllocator::new(System);
 
 /// Use a fixed valid layout for the controlled byte sequence.
+///
+/// # Arguments
+/// - `size` - Requested allocation size in bytes.
+///
+/// # Returns
+/// A layout with 16-byte alignment.
+///
+/// # Panics
+/// If the requested size cannot form a valid layout.
 fn layout(size: usize) -> Layout {
   return Layout::from_size_align(size, 16).unwrap();
 }
 
 /// Exercise the scope guard's early-return path after a successful resize.
+///
+/// # Arguments
+/// - `fail` - Whether to exit the nested scope through the error path.
+///
+/// # Returns
+/// Success after completing the normal child workload.
+///
+/// # Errors
+/// Returns the deliberate early return when requested.
+///
+/// # Panics
+/// If the controlled allocation or resize fails.
 fn child(fail: bool) -> Result<(), &'static str> {
   let label = "game.child";
   let _child = profiling::scope!(label);
@@ -56,6 +77,15 @@ fn child(fail: bool) -> Result<(), &'static str> {
 
 /// Record the same requests with and without application time. A prestarted
 /// worker releases one parent allocation and makes its own unscoped request.
+///
+/// # Arguments
+/// - `root` - Temporary parent directory for the recorded fixture.
+/// - `timing` - Whether to collect application scope durations.
+/// - `totals` - Whether to collect heap totals alongside attribution.
+///
+/// # Panics
+/// If recording fails or scope attribution, request totals or stored
+/// observations differ.
 fn record(root: &Path, timing: bool, totals: bool) {
   let mut streams = vec![ProfileStream::AllocationScopes];
   if timing {
@@ -160,6 +190,12 @@ fn record(root: &Path, timing: bool, totals: bool) {
 }
 
 /// Excess labels cause a visible gap and cannot charge the enclosing scope.
+///
+/// # Arguments
+/// - `root` - Temporary output directory for the label exhaustion run.
+///
+/// # Panics
+/// If setup fails or an excess label is silently attributed to a parent.
 fn exhausted_registry(root: &Path) {
   let labels: Vec<&'static str> = (0..257)
     .map(|index| {
@@ -192,6 +228,13 @@ fn exhausted_registry(root: &Path) {
 
 /// Real backend allocations should identify the simulation step even when
 /// the application selected no physics timings or counters.
+///
+/// # Arguments
+/// - `root` - Output directory for the isolated physics session.
+///
+/// # Panics
+/// If simulation or recording fails or the step loses its allocation
+/// attribution.
 #[cfg(all(feature = "profiling-physics", feature = "physics-2d"))]
 fn engine_step(root: &Path) {
   use lambda::physics::{

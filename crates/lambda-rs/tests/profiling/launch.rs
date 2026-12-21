@@ -185,6 +185,13 @@ fn reject_invalid_limits() {
 }
 
 /// Verify publication synchronously, without sleeping or polling after exit.
+///
+/// # Arguments
+/// - `root` - Recording root of the child that stopped and restarted profiling.
+///
+/// # Panics
+/// If either recording is missing, incomplete or contains unexpected
+/// observations.
 fn check_sessions(root: &Path) {
   let mut files: Vec<_> = fs::read_dir(root)
     .unwrap()
@@ -210,6 +217,13 @@ fn check_sessions(root: &Path) {
 }
 
 /// Check that invalid launch settings cannot close another recording.
+///
+/// # Arguments
+/// - `root` - Temporary output directory for the active host session.
+/// - `field` - Expected configuration field in the error diagnostic.
+///
+/// # Panics
+/// If invalid settings are accepted, misreported or disturb the host recording.
 fn invalid_settings(root: &Path, field: &str) {
   let host = ProfilerBuilder::new()
     .with_output_directory(root)
@@ -230,6 +244,13 @@ fn invalid_settings(root: &Path, field: &str) {
 }
 
 /// Each child has a unique output root. Only explicit startup may write it.
+///
+/// # Arguments
+/// - `case` - Named launch scenario selected by the parent test.
+///
+/// # Panics
+/// If the child configuration, saved files or shutdown behavior differ from the
+/// scenario.
 fn exercise(case: &str) {
   let root =
     std::env::temp_dir().join(format!("lambda-launch-{}", std::process::id()));

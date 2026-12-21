@@ -561,6 +561,14 @@ impl Profiler {
 
   /// Start an attached launch session only when the host has not already
   /// started this handle. Explicit host recordings remain host-owned.
+  ///
+  /// # Returns
+  /// A runtime-owned recording, or `None` in off or manual mode or when this
+  /// handle already owns the session.
+  ///
+  /// # Errors
+  /// Propagates startup errors such as an occupied recorder or unavailable
+  /// worker resources.
   #[cfg(feature = "profiling-core")]
   pub(crate) fn launch(&self) -> Result<Option<Recording>, ProfilerError> {
     if matches!(self.mode, CaptureMode::Off | CaptureMode::Manual)
@@ -867,6 +875,16 @@ pub struct CaptureCompletion {
 
 impl CaptureCompletion {
   /// Submit a timestamp without reading or copying the retained detail.
+  ///
+  /// # Arguments
+  /// - `handle` - Current thread's rolling or automatic save endpoint, when
+  ///   available.
+  ///
+  /// # Returns
+  /// A pending completion for the requested capture.
+  ///
+  /// # Errors
+  /// Reports a missing save endpoint or rejection of the save request.
   #[cfg(feature = "profiling-core")]
   fn request(
     handle: Option<&lambda_profiler::recording::SaveHandle>,

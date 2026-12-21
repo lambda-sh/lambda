@@ -80,6 +80,10 @@ mod active {
   use super::*;
 
   /// The inner guard must close on a return from the middle of an update.
+  ///
+  /// # Arguments
+  /// - `abort` - Whether to return from the nested retry scope before the
+  ///   completion marker.
   fn update(abort: bool) {
     let _scope = profiling::scope!("game.update");
     if abort {
@@ -92,6 +96,16 @@ mod active {
 
   /// Each session observes rejected probes process-wide, including those
   /// from other tests that would otherwise run concurrently.
+  ///
+  /// # Arguments
+  /// - `name` - Test name within the active profiling module.
+  ///
+  /// # Returns
+  /// True after the parent verifies the isolated run, false in the child
+  /// executing the test.
+  ///
+  /// # Panics
+  /// If the child cannot run or does not report exactly one passing test.
   fn run_isolated(name: &str) -> bool {
     const CHILD: &str = "LAMBDA_PROBE_TEST";
     if std::env::var_os(CHILD).is_some() {
@@ -193,6 +207,12 @@ mod active {
   }
 
   /// Detect accidental argument evaluation on a rejected probe.
+  ///
+  /// # Returns
+  /// No value is produced because reaching the function is a test failure.
+  ///
+  /// # Panics
+  /// Always, to detect evaluation of an inactive counter argument.
   fn panic_if_evaluated() -> u32 {
     panic!("evaluated a rejected counter");
   }

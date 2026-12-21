@@ -21,6 +21,16 @@ use crate::audio::{
 
 /// Observe the existing enqueue result, including best-effort operations
 /// whose public APIs intentionally ignore a full queue. Never retry.
+///
+/// # Arguments
+/// - `queue` - Playback queue receiving the request.
+/// - `command` - Command transferred to the queue on success.
+///
+/// # Returns
+/// Success once the command has been enqueued.
+///
+/// # Errors
+/// Returns the rejected command when the queue cannot accept it.
 #[inline]
 fn enqueue(
   queue: &PlaybackCommandQueue,

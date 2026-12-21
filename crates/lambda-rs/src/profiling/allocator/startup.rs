@@ -53,6 +53,10 @@ impl Balance {
 
   /// Apply the net change with a single atomic arithmetic operation so
   /// readers cannot observe an intermediate release during a replacement.
+  ///
+  /// # Arguments
+  /// - `change` - Observed allocation, release, replacement or skipped
+  ///   operation.
   #[inline]
   pub(super) fn apply(&self, change: Change) {
     let (old, new) = match change {
@@ -80,6 +84,10 @@ impl Balance {
   }
 
   /// Read an atomic process balance without allocating or waiting.
+  ///
+  /// # Returns
+  /// The live requested byte count or a status indicating disabled or
+  /// incomplete startup tracking.
   pub(in crate::profiling) fn read(&self) -> StartupHeap {
     let observed = self.observed.load(Acquire);
     let bytes = self.bytes.load(Relaxed);
@@ -101,6 +109,10 @@ impl Balance {
 impl StartupHeap {
   /// Freeze the pre-setup balance for one session. Apply only measured
   /// changes to it, excluding recorder setup, background work and shutdown.
+  ///
+  /// # Arguments
+  /// - `totals` - Session totals to augment with the opening balance and
+  ///   derived ending balance when known.
   pub(super) fn include(self, totals: &mut lambda_profiler::HeapTotals) {
     match self {
       Self::Disabled => return,

@@ -31,6 +31,10 @@ use std::{
 };
 
 /// Keep the timer independent of the engine and serialize after measurement.
+///
+/// # Returns
+/// A successful exit status after printing the report, or failure when
+/// measurement fails.
 fn main() -> ExitCode {
   let arguments: Vec<_> = env::args().collect();
   let origin = Instant::now();

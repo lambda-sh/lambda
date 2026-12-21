@@ -47,6 +47,13 @@ impl AudioOutputWriter for Output {
 }
 
 /// Create a looping stereo fixture with distinguishable left and right samples.
+///
+/// # Returns
+/// The audio context, live looping instance and controller used by the callback
+/// tests.
+///
+/// # Panics
+/// If the test sound or playback instance cannot be created.
 fn fixture() -> (
   AudioContext,
   SoundInstance,
@@ -78,6 +85,10 @@ fn fixture() -> (
 }
 
 /// Render exactly one 10 ms buffer through the production callback boundary.
+///
+/// # Arguments
+/// - `controller` - Controller supplying the playback samples.
+/// - `output` - Test destination receiving one stereo buffer.
 fn render(
   controller: &mut PlaybackController<PLAYBACK_COMMAND_CAPACITY>,
   output: &mut Output,

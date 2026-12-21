@@ -8,6 +8,12 @@ use std::time::Duration;
 use serde_json::json;
 
 /// Supplies the same arguments as Cargo, including its trailing bench flag.
+///
+/// # Arguments
+/// - `frames` - Frame count argument, including invalid values under test.
+///
+/// # Returns
+/// Complete simulation command line for the current build.
 fn arguments(frames: &str) -> Vec<String> {
   return [
     "profiler_overhead",

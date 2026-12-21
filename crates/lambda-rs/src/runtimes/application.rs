@@ -228,6 +228,9 @@ struct Presentation {
 
 impl Presentation {
   /// A visibility change supersedes a temporary acquisition failure.
+  ///
+  /// # Arguments
+  /// - `occluded` - Whether the window system reports this surface as hidden.
   fn set_occluded(&mut self, occluded: bool) {
     self.occluded = occluded;
     self.retry_at = None;
@@ -235,6 +238,15 @@ impl Presentation {
 
   /// Allow independent offscreen components and a first render to
   /// discover whether a component actually needs the window.
+  ///
+  /// # Arguments
+  /// - `uses_surface` - Whether this component is known to render to the
+  ///   window.
+  /// - `now` - Current monotonic time for evaluating a temporary acquisition
+  ///   delay.
+  ///
+  /// # Returns
+  /// True for independent offscreen work or when the surface can be used.
   fn should_render(&self, uses_surface: bool, now: Instant) -> bool {
     return !uses_surface || !self.unavailable(now);
   }
@@ -254,11 +266,23 @@ impl Presentation {
 
   /// Back off if the backend detects occlusion before the window system.
   /// Retry even on platforms that never report a visibility change.
+  ///
+  /// # Arguments
+  /// - `now` - Monotonic time of the failed acquisition used to schedule the
+  ///   next retry.
   fn acquisition_blocked(&mut self, now: Instant) {
     self.retry_at = Some(now + Duration::from_millis(100));
   }
 
   /// Replace the missing presentation wait only for continuous polling.
+  ///
+  /// # Arguments
+  /// - `requested` - Application's configured wake policy.
+  /// - `now` - Current monotonic time used to check surface availability.
+  ///
+  /// # Returns
+  /// A paced wait while a polling window is unavailable, otherwise the
+  /// requested policy.
   fn policy(
     &self,
     requested: EventLoopPolicy,
@@ -274,6 +298,13 @@ impl Presentation {
 }
 
 /// Count one completed cycle and signal shutdown exactly at the limit.
+///
+/// # Arguments
+/// - `remaining` - Optional update budget, decremented and cleared at the
+///   limit.
+///
+/// # Returns
+/// True only when the final permitted cycle has just completed.
 fn finish_frame(remaining: &mut Option<NonZeroU64>) -> bool {
   let Some(count) = *remaining else {
     return false;

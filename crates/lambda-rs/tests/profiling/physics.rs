@@ -36,6 +36,14 @@ struct Observations {
 
 /// Leave the contact unread until after separation. A second drain in the
 /// profiler would silently remove one or both events from the application.
+///
+/// # Returns
+/// Body positions, velocities and delivered collision transitions in simulation
+/// order.
+///
+/// # Panics
+/// If world setup or simulation fails, a query misses or the collision stream
+/// differs.
 fn simulate() -> Observations {
   let mut world = PhysicsWorld2DBuilder::new()
     .with_gravity(0.0, 0.0)

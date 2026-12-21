@@ -31,6 +31,18 @@ use super::{
 
 /// Keep balls in separate lanes, relaunching one per step. This prevents
 /// the scene from becoming an idle world after the initial contacts.
+///
+/// # Arguments
+/// - `mode` - Requested profiler mode for this simulation.
+/// - `frames` - Number of fixed steps to measure after warmup.
+/// - `now` - Monotonic clock sampled around each step.
+///
+/// # Returns
+/// A JSON report with step durations, collision counts and capture information.
+///
+/// # Errors
+/// Reports physics setup or update errors, invalid timing, recording failures
+/// or inconsistent capture data.
 pub(super) fn measure(
   mode: &str,
   frames: usize,

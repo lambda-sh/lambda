@@ -44,6 +44,16 @@ const PARTIAL: &str = "memory.logical.partial";
 
 /// Reserve byte gauges before producers begin. The coverage flag applies
 /// even when no resource changes occur during the capture.
+///
+/// # Arguments
+/// - `config` - Recorder configuration receiving resource gauges.
+/// - `names` - Application counter names already reserved.
+///
+/// # Returns
+/// Success after registering the resource gauges.
+///
+/// # Errors
+/// Reports a duplicate name or exhausted metric dictionary.
 pub(super) fn register(
   config: &mut ManualConfig,
   names: &HashSet<String>,
@@ -101,6 +111,15 @@ pub(crate) struct Charge {
 
 impl Charge {
   /// Compute the size only while the resource stream is active.
+  ///
+  /// # Arguments
+  /// - `kind` - Resource class charged for this allocation.
+  /// - `size` - Computes logical bytes, returning `None` for an invalid or
+  ///   overflowing size.
+  ///
+  /// # Returns
+  /// A lifetime charge, or `None` when inactive or the size or new balance
+  /// cannot be represented.
   pub(crate) fn new(
     kind: Kind,
     size: impl FnOnce() -> Option<u64>,
@@ -129,6 +148,15 @@ impl Charge {
 
   /// Emit absolute gauges so a later event can restore the latest value
   /// after buffer exhaustion. Never wrap a size or attribute a stale drop.
+  ///
+  /// # Arguments
+  /// - `state` - Active recording state containing the per-class and total
+  ///   gauges.
+  /// - `created` - True to add this allocation, false to release it.
+  ///
+  /// # Returns
+  /// True if both balances were updated, false after reporting arithmetic
+  /// overflow or underflow.
   fn update(&self, state: &mut State, created: bool) -> bool {
     let index = self.kind as usize;
     let apply = |value: u64| {
@@ -193,6 +221,17 @@ impl<Value> std::ops::Deref for Backing<Value> {
 
 /// Count unpadded texels. Volume depth shrinks with each mip, whereas the
 /// number of independent array layers stays fixed at every level.
+///
+/// # Arguments
+/// - `dimensions` - Base width, height and volume depth in texels.
+/// - `layers` - Number of independent array layers.
+/// - `levels` - Mip level count including the base level.
+/// - `samples` - Samples per texel.
+/// - `bytes_per_texel` - Storage bytes per sample.
+///
+/// # Returns
+/// Unpadded logical bytes, or `None` for invalid dimensions, an invalid mip
+/// chain or overflow.
 pub(crate) fn texture_bytes(
   dimensions: [u32; 3],
   layers: u32,

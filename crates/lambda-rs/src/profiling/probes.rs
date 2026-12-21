@@ -21,6 +21,13 @@ pub struct ScopeGuard {
 
 impl ScopeGuard {
   /// Share the same exit path for engine and application scopes.
+  ///
+  /// # Arguments
+  /// - `token` - Optional identity of a successfully opened scope.
+  ///
+  /// # Returns
+  /// A guard that closes the supplied scope on drop or remains inert without a
+  /// token.
   #[cfg(feature = "profiling-core")]
   pub(super) fn from_token(token: Option<active::Token>) -> Self {
     return Self {

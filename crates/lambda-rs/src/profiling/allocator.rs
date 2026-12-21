@@ -133,6 +133,14 @@ impl<Allocator> ProfilingAllocator<Allocator> {
 
   /// Bypass observation when no probe is active. Count only successful
   /// outer calls and keep all profiling work inside the reentry guard.
+  ///
+  /// # Arguments
+  /// - `operation` - Allocation operation forwarded to the wrapped allocator.
+  /// - `change` - When heap instrumentation is compiled, derives the accounting
+  ///   change from a successful result.
+  ///
+  /// # Returns
+  /// The wrapped allocator's original result, including any failure.
   #[inline]
   fn forward<ResultValue>(
     &self,
@@ -220,6 +228,13 @@ impl<Allocator> ProfilingAllocator<Allocator> {
 
   /// Only the outermost call owns the guard. A nested call or unavailable
   /// thread state bypasses observation without changing the allocation.
+  ///
+  /// # Arguments
+  /// - `operation` - Callback receiving the wrapped allocator and whether this
+  ///   call may record changes.
+  ///
+  /// # Returns
+  /// The callback result with recursion protection scoped to the call.
   #[inline]
   fn guarded<ResultValue>(
     &self,

@@ -45,6 +45,16 @@ use lambda::{
 use serde_json::Value;
 
 /// Build a resolve texture and two four-sample attachments.
+///
+/// # Arguments
+/// - `device` - Test device used to create the offscreen attachments.
+/// - `width` - Target width in physical pixels.
+///
+/// # Returns
+/// A multisampled target with color, depth and resolve storage.
+///
+/// # Panics
+/// If the adapter cannot create the required four-sample target.
 fn target(device: &Gpu, width: u32) -> OffscreenTarget {
   return OffscreenTargetBuilder::new()
     .with_color(TextureFormat::Rgba8Unorm, width, 4)
@@ -55,6 +65,17 @@ fn target(device: &Gpu, width: u32) -> OffscreenTarget {
 }
 
 /// Wait for a new publication, never a particular system memory reading.
+///
+/// # Arguments
+/// - `profiler` - Handle publishing resource counters.
+/// - `bytes` - Expected live logical storage in bytes.
+/// - `after` - Exclusive lower bound on the snapshot sequence.
+///
+/// # Returns
+/// Sequence number of the matching publication.
+///
+/// # Panics
+/// If no match arrives within five seconds or coverage and loss checks fail.
 fn expect_live(profiler: &Profiler, bytes: u64, after: u64) -> u64 {
   let deadline = Instant::now() + Duration::from_secs(5);
   loop {
@@ -78,6 +99,16 @@ fn expect_live(profiler: &Profiler, bytes: u64, after: u64) -> u64 {
 }
 
 /// Reconstruct changes without including process memory in logical totals.
+///
+/// # Arguments
+/// - `trace` - Saved trace containing resource counter events.
+/// - `key` - Metric name whose successive values should be extracted.
+///
+/// # Returns
+/// Recorded byte counts in trace order.
+///
+/// # Panics
+/// If the event array or a matching counter value is malformed.
 fn values(trace: &Value, key: &str) -> Vec<u64> {
   return trace["traceEvents"]
     .as_array()

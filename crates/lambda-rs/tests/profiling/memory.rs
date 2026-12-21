@@ -63,6 +63,10 @@ struct TestAllocator;
 
 impl TestAllocator {
   /// Both paths use System, including for storage that predates activation.
+  ///
+  /// # Returns
+  /// The profiling wrapper when enabled, otherwise the underlying system
+  /// allocator.
   fn selected(&self) -> &'static dyn GlobalAlloc {
     if ENABLED.load(Ordering::Relaxed) {
       return &WRAPPED;
@@ -97,6 +101,18 @@ unsafe impl GlobalAlloc for TestAllocator {
 }
 
 /// Wait outside allocation calls and keep the publication alive through stop.
+///
+/// # Arguments
+/// - `profiler` - Handle publishing live memory statistics.
+/// - `after` - Exclusive lower bound on the publication sequence.
+/// - `resources` - Whether to wait for a positive process reading or explicit
+///   lack of support.
+///
+/// # Returns
+/// The next qualifying publication retained by the caller.
+///
+/// # Panics
+/// If no qualifying snapshot arrives within five seconds.
 fn publication(
   profiler: &Profiler,
   after: u64,
@@ -121,6 +137,12 @@ fn publication(
 }
 
 /// Allocate through the real process router in the innermost named scope.
+///
+/// # Arguments
+/// - `count` - Number of controlled requests to execute in the nested scope.
+///
+/// # Panics
+/// If an allocation fails.
 fn requests(count: usize) {
   let _scope = profiling::scope!("game.matrix");
   let layout = Layout::new::<[u8; 64]>();
@@ -135,6 +157,13 @@ fn requests(count: usize) {
 }
 
 /// Check stream coverage and the presence of both logical and native gauges.
+///
+/// # Arguments
+/// - `view` - Published measurements for this scenario.
+/// - `selected` - Whether the resource stream should be present.
+///
+/// # Panics
+/// If selection, coverage or reported gauges disagree with the scenario.
 fn verify_resources(view: &ProfileSnapshot, selected: bool) {
   let memory = view.process_memory();
   assert_eq!(memory.is_some(), selected);
@@ -151,6 +180,19 @@ fn verify_resources(view: &ProfileSnapshot, selected: bool) {
 }
 
 /// Require exact counts even after rejecting new reads at the version bound.
+///
+/// # Arguments
+/// - `view` - Snapshot containing the recorded heap measurements.
+/// - `mask` - Bit mask selecting the independent memory streams.
+/// - `pinned` - Whether the test holds enough earlier versions to limit further
+///   publication.
+///
+/// # Returns
+/// A JSON description of the observed heap measurements for comparison.
+///
+/// # Panics
+/// If totals, attribution, stack samples or loss counts differ from
+/// expectations.
 fn verify_heap(view: &ProfileSnapshot, mask: u8, pinned: bool) -> Value {
   let totals = view.allocation_totals().unwrap();
   assert_eq!(totals.is_some(), mask & 2 != 0);
@@ -199,6 +241,14 @@ fn verify_heap(view: &ProfileSnapshot, mask: u8, pinned: bool) -> Value {
 }
 
 /// The missing-wrapper case requests all four streams on an unwrapped process.
+///
+/// # Arguments
+/// - `mask` - Bit mask selecting the four memory streams.
+/// - `missing` - Whether to bypass the profiling allocator.
+///
+/// # Panics
+/// If recording fails or live and persisted stream results violate the selected
+/// policy.
 fn run_case(mask: u8, missing: bool) {
   ENABLED.store(!missing, Ordering::Relaxed);
   let root =
@@ -309,6 +359,15 @@ fn run_case(mask: u8, missing: bool) {
 }
 
 /// Give a blocked allocator a finite deadline independent of the child.
+///
+/// # Arguments
+/// - `case` - Scenario name passed to the isolated executable.
+///
+/// # Returns
+/// Standard output from the completed child process.
+///
+/// # Panics
+/// If the process cannot run, stalls, returns an error or emits invalid UTF-8.
 fn run_child(case: &str) -> String {
   let mut child = Command::new(std::env::current_exe().unwrap())
     .args([

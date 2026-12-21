@@ -525,6 +525,18 @@ thread_local! {
 }
 
 /// Allocate the bounded stack during thread registration.
+///
+/// # Arguments
+/// - `session` - Active recording to register on the calling thread.
+/// - `profiler` - Handle owning the selected streams and worker registrations.
+/// - `names` - Optional allocation scope registry for builds with attribution.
+/// - `sender` - Optional endpoint for handing device submissions to the worker.
+///
+/// # Returns
+/// Success after installing the owner and publishing worker registration state.
+///
+/// # Errors
+/// Reports failure to register a producer or initialize its thread state.
 pub(super) fn attach(
   session: &ManualSession,
   profiler: &Profiler,
@@ -556,6 +568,16 @@ pub(super) fn attach(
 }
 
 /// Claim a producer without exposing the owner or its shutdown controls.
+///
+/// # Arguments
+/// - `profiler` - Handle for the active session the worker should join.
+///
+/// # Returns
+/// Identity used to release this worker's registration.
+///
+/// # Errors
+/// Reports an existing registration, an inactive session or a producer
+/// registration failure.
 pub(super) fn register_worker(
   profiler: &Profiler,
 ) -> Result<SessionId, ProfilerError> {
@@ -584,6 +606,10 @@ pub(super) fn register_worker(
 }
 
 /// Retire a worker without disabling the session's allocator or audio hooks.
+///
+/// # Arguments
+/// - `session` - Identity of the recording whose worker registration should be
+///   retired.
 pub(super) fn release_worker(session: SessionId) {
   let _ = CURRENT.try_with(|current| {
     let mut current = current.borrow_mut();
@@ -604,6 +630,17 @@ pub(super) fn release_worker(session: SessionId) {
 
 impl Workers {
   /// Initialize one bounded thread-local stack using the shared clock.
+  ///
+  /// # Arguments
+  /// - `profiler` - Owner of the stream selections used on this thread.
+  /// - `session` - Recording supplied when installing the session owner.
+  /// - `sender` - Optional endpoint for GPU measurements on supported builds.
+  ///
+  /// # Returns
+  /// Success after initializing the producer and its local scope stack.
+  ///
+  /// # Errors
+  /// Reports a producer registration failure.
   fn install(
     &self,
     profiler: &Profiler,
@@ -684,6 +721,13 @@ pub(super) fn detach() {
 }
 
 /// Only the attached owner can submit a save for this recording.
+///
+/// # Arguments
+/// - `profiler` - Handle requesting access to the active recording.
+///
+/// # Returns
+/// True only for the owner thread of a recording started with this handle or
+/// its clone.
 pub(super) fn owns(profiler: &Profiler) -> bool {
   return with_state(|state| {
     !state.worker
@@ -694,6 +738,16 @@ pub(super) fn owns(profiler: &Profiler) -> bool {
 
 /// Clone only the control endpoint. Release the thread-local borrow before
 /// submitting a request that can allocate a completion handle.
+///
+/// # Arguments
+/// - `profiler` - Handle requesting a save on the recording thread.
+///
+/// # Returns
+/// A completion handle for the requested history window.
+///
+/// # Errors
+/// Reports missing ownership or history support, an inactive session or a
+/// pending save.
 pub(super) fn save_recent(
   profiler: &Profiler,
 ) -> Result<super::CaptureCompletion, ProfilerError> {
@@ -708,12 +762,19 @@ pub(super) fn save_recent(
 }
 
 /// An inactive thread must skip even the evaluation of probe arguments.
+///
+/// # Returns
+/// True if the current registration accepts application counters and markers.
 pub(super) fn enabled() -> bool {
   return application_state(|state| state.owner.application).unwrap_or(false);
 }
 
 /// Scope labels can be active independently of application
 /// counters and markers.
+///
+/// # Returns
+/// True if application timing or heap attribution requires scope labels on this
+/// thread.
 pub(super) fn scopes_enabled() -> bool {
   return application_state(|state| {
     state.owner.application || state.attributing()
@@ -723,6 +784,13 @@ pub(super) fn scopes_enabled() -> bool {
 
 /// Count rejected application probes only. Engine callback paths may run
 /// legitimately without an application producer.
+///
+/// # Arguments
+/// - `operation` - Probe callback borrowing the current registration.
+///
+/// # Returns
+/// The callback result, or `None` if recording is unavailable or the local
+/// state is busy.
 fn application_state<Value>(
   operation: impl FnOnce(&mut State) -> Value,
 ) -> Option<Value> {
@@ -745,6 +813,13 @@ fn application_state<Value>(
 }
 
 /// A thread in teardown or already inside a probe cannot record recursively.
+///
+/// # Arguments
+/// - `operation` - Operation borrowing the current thread's probe state.
+///
+/// # Returns
+/// The operation result, or `None` if state is absent, already borrowed or
+/// being destroyed.
 fn with_state<ResultValue>(
   operation: impl FnOnce(&mut State) -> ResultValue,
 ) -> Option<ResultValue> {
@@ -767,6 +842,12 @@ impl State {
   }
 
   /// The recorder accounts for rejected writes in its loss report.
+  ///
+  /// # Arguments
+  /// - `stream` - Measurement stream receiving the event.
+  /// - `label` - Static metric key.
+  /// - `time` - Session timestamp of the observation.
+  /// - `payload` - Measured value, marker or completed scope.
   fn emit(
     &mut self,
     stream: Stream,
@@ -784,6 +865,13 @@ impl State {
   }
 
   /// A manually dropped outer guard invalidates its unfinished children.
+  ///
+  /// # Arguments
+  /// - `index` - Stack index of the prematurely closed scope.
+  /// - `time` - Session time used to report the affected observations.
+  ///
+  /// # Panics
+  /// If the dropped scope index exceeds the current stack length.
   fn abandon(&mut self, index: usize, time: Timestamp) {
     for scope in self.stack.drain(index..) {
       if scope.timed {
@@ -795,6 +883,10 @@ impl State {
 }
 
 /// Publish one instantaneous probe on the current thread.
+///
+/// # Arguments
+/// - `label` - Static application metric name.
+/// - `value` - Counter reading, or `None` to record an instant marker.
 pub(super) fn sample(label: &'static str, value: Option<f64>) {
   with_state(|state| {
     if !state.owner.application {
@@ -806,6 +898,13 @@ pub(super) fn sample(label: &'static str, value: Option<f64>) {
 }
 
 /// Start an application measurement, inheriting its component if present.
+///
+/// # Arguments
+/// - `label` - Static scope name for timing or allocation attribution.
+///
+/// # Returns
+/// A session-bound guard token, or `None` when inactive or unable to reserve a
+/// scope.
 pub(super) fn enter(label: &'static str) -> Option<Token> {
   return application_state(|state| {
     let component = state.stack.last().and_then(|scope| scope.component);
@@ -821,6 +920,10 @@ pub(super) fn enter(label: &'static str) -> Option<Token> {
 
 impl State {
   /// Attribution and a scope filter can both need untimed labels.
+  ///
+  /// # Returns
+  /// True when the active allocation policy needs scope names even without
+  /// timing.
   fn attributing(&self) -> bool {
     #[cfg(feature = "profiling-allocation-stacks")]
     if self
@@ -863,6 +966,18 @@ impl State {
 
   /// Reserve one entry without growing the preallocated stack. Only timed
   /// scopes affect the CPU parent chain, child counts or elapsed time.
+  ///
+  /// # Arguments
+  /// - `label` - Static name for the new scope.
+  /// - `stream` - Subsystem that owns the measurement.
+  /// - `component` - Optional one-based component instance associated with this
+  ///   work.
+  /// - `timed` - Whether to collect a duration and link this scope to a timed
+  ///   parent.
+  ///
+  /// # Returns
+  /// A token for closing the scope, or `None` when unused or the stack or
+  /// identifier space is exhausted.
   fn open_selected(
     &mut self,
     label: &'static str,
@@ -938,6 +1053,9 @@ impl State {
   }
 
   /// Finish the top scope or account for an out-of-order drop.
+  ///
+  /// # Arguments
+  /// - `token` - Identity of the scope whose guard is leaving the stack.
   #[inline]
   fn close(&mut self, token: Token) {
     let time = if self
@@ -953,6 +1071,10 @@ impl State {
   }
 
   /// Reuse the frame completion timestamp for the work-only trigger.
+  ///
+  /// # Arguments
+  /// - `token` - Identity of the scope being closed.
+  /// - `time` - Session timestamp to use as the end of the scope.
   fn close_at(&mut self, token: Token, time: Timestamp) {
     if self.stack.last().map(|scope| scope.identity) != Some(token.scope) {
       if let Some(index) = self
@@ -999,6 +1121,10 @@ impl State {
 }
 
 /// Complete only a scope owned by this registration and session.
+///
+/// # Arguments
+/// - `token` - Guard identity to match against the active session and scope
+///   stack.
 pub(super) fn exit(token: Token) {
   with_state(|state| {
     if state.session == token.session {
@@ -1047,6 +1173,18 @@ impl RuntimeFrame {
 
   /// Set the frame identity before entering any component. A separately
   /// configured runtime must never contribute to another handle's capture.
+  ///
+  /// # Arguments
+  /// - `profiler` - Handle attached to this runtime, if profiling is
+  ///   configured.
+  /// - `policy` - Event loop policy governing the preceding wait.
+  ///
+  /// # Returns
+  /// A guard for the new frame, inert when the runtime has no matching
+  /// recording.
+  ///
+  /// # Panics
+  /// In checked builds if the session runs out of frame identifiers.
   pub(crate) fn begin(
     profiler: Option<&Profiler>,
     policy: EventLoopPolicy,
@@ -1086,6 +1224,11 @@ impl RuntimeFrame {
   }
 
   /// Discard intervals across suspension and restart at a fresh boundary.
+  ///
+  /// # Arguments
+  /// - `profiler` - Profiler attached to the runtime receiving the
+  ///   notification.
+  /// - `suspended` - True on suspension, false on resume.
   #[cfg(feature = "profiling-runtime")]
   pub(crate) fn suspend(profiler: Option<&Profiler>, suspended: bool) {
     if let Some(profiler) = profiler {
@@ -1106,6 +1249,14 @@ impl RuntimeFrame {
   }
 
   /// Measure one callback with a stable one-based component instance.
+  ///
+  /// # Arguments
+  /// - `index` - Zero-based position of the component in the runtime stack.
+  /// - `name` - Static metric identifying the callback phase.
+  ///
+  /// # Returns
+  /// A guard that closes the phase on exit or stays inert if the frame is
+  /// inactive.
   #[cfg(feature = "profiling-runtime")]
   pub(crate) fn phase(
     &self,
@@ -1223,6 +1374,15 @@ mod tests {
 
   /// A short-circuiting callback must close both its own and its caller's
   /// guards, so that later frames cannot inherit their parent or identity.
+  ///
+  /// # Arguments
+  /// - `frame` - Frame that owns the simulated component update.
+  ///
+  /// # Returns
+  /// This fixture has no success path.
+  ///
+  /// # Errors
+  /// Always returns the injected failure after both guards close on return.
   fn failed_update(frame: &RuntimeFrame) -> Result<(), &'static str> {
     let _update = frame.phase(0, "runtime.component.update");
     let _child = profiling::scope!("test.child");
@@ -1231,6 +1391,14 @@ mod tests {
 
   /// Exercise standard and detailed dispatch with the same handler order.
   /// Use the existing process-exclusive test to avoid competing starts.
+  ///
+  /// # Arguments
+  /// - `root` - Recording root for this dispatch fixture.
+  /// - `detail` - Whether to enable per-operation runtime timings.
+  ///
+  /// # Panics
+  /// If the session fails or the saved dispatch events differ from the expected
+  /// order or detail.
   fn check_dispatch(root: &std::path::Path, detail: bool) {
     let mut builder = ProfilerBuilder::new().with_output_directory(root);
     if detail {

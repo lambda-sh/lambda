@@ -44,6 +44,9 @@ struct Body {
 }
 
 /// Generate the same staggered positions and velocities on every platform.
+///
+/// # Returns
+/// Bodies initialized with the repeatable simulation state.
 fn initial_bodies() -> Vec<Body> {
   let mut state = SEED;
   return (0..BODY_COUNT)
@@ -61,6 +64,9 @@ fn initial_bodies() -> Vec<Body> {
 ///
 /// Keep the simulation in its own function so adding a probe to the caller
 /// cannot change register allocation and branching inside the body loop.
+///
+/// # Arguments
+/// - `bodies` - Simulation state to update in place for one fixed step.
 #[inline(never)]
 fn advance(bodies: &mut [Body]) {
   const CEILING: i32 = 65_535;
@@ -78,6 +84,16 @@ fn advance(bodies: &mut [Body]) {
 }
 
 /// Validate the requested configuration before allocating sample storage.
+///
+/// # Arguments
+/// - `arguments` - Benchmark command line including the executable name.
+///
+/// # Returns
+/// Validated frame count, recording mode and scene name in that order.
+///
+/// # Errors
+/// Reports invalid arguments, unsupported workloads or incompatible feature and
+/// mode selections.
 fn configuration(
   arguments: &[String],
 ) -> Result<(usize, String, String), String> {
@@ -147,6 +163,13 @@ fn configuration(
 
 /// Windowless runs have no presentation or event loop. Arm the same
 /// automatic policy as the renderer without inventing runtime updates.
+///
+/// # Arguments
+/// - `mode` - Requested simulation recording mode.
+///
+/// # Returns
+/// A builder selecting rolling or automatic capture for those modes and manual
+/// control otherwise.
 fn simulation_builder(mode: &str) -> ProfilerBuilder {
   let policy = match mode {
     "rolling" => CaptureMode::Rolling,
@@ -304,6 +327,18 @@ pub(super) fn measure(
 }
 
 /// Apply the same nearest-rank and frame numbering rules to both simulations.
+///
+/// # Arguments
+/// - `intervals` - Nonempty sequence of measured step durations in nanoseconds.
+/// - `result` - JSON object containing the workload-specific fields.
+///
+/// # Returns
+/// The report with ordered observations, distribution statistics and the
+/// one-based slowest frame.
+///
+/// # Panics
+/// If the supplied interval list is empty or the destination cannot hold named
+/// fields.
 fn report(intervals: Vec<u64>, mut result: Value) -> Value {
   let frames = intervals.len();
   let mut ordered = intervals.clone();

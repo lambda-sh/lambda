@@ -121,6 +121,10 @@ impl Bank {
   }
 
   /// Record overflow independently so a wrapped count is never published.
+  ///
+  /// # Arguments
+  /// - `counter` - Atomic heap counter to increment.
+  /// - `amount` - Unsigned increment in the counter's own units.
   #[inline]
   fn add(&self, counter: &AtomicU64, amount: u64) {
     if counter.fetch_add(amount, Relaxed) > u64::MAX - amount {
@@ -129,6 +133,10 @@ impl Bank {
   }
 
   /// A successful replacement contributes both layouts as one transaction.
+  ///
+  /// # Arguments
+  /// - `change` - Heap operation contributing its request count and size
+  ///   changes.
   fn apply(&self, change: Change) {
     #[cfg(feature = "profiling-allocation-scopes")]
     self.scopes.apply(change);
@@ -166,6 +174,10 @@ impl Bank {
 
   /// Reject partial transactions by checking both active and intervening
   /// writers. A reader retries on a future poll without delaying a writer.
+  ///
+  /// # Returns
+  /// A measured or overflow report, or `None` if a concurrent update requires a
+  /// retry.
   fn snapshot(&self) -> Option<HeapReport> {
     let revision = self.revision.load(SeqCst);
     if self.writers.load(SeqCst) != 0 {
@@ -207,6 +219,10 @@ impl Bank {
 
 /// Identify wrapper use even when the application never starts a recording.
 /// The first wrapped request publishes availability without allocating.
+///
+/// # Returns
+/// An admission ticket, or zero when recording is inactive or this thread
+/// belongs to the recorder.
 #[inline]
 pub(super) fn begin() -> u64 {
   if !OBSERVED.load(Relaxed) {
@@ -221,6 +237,10 @@ pub(super) fn begin() -> u64 {
 
 /// Check admission after forwarding. Never hold a writer slot while the
 /// application allocator executes or admit a late result into a restart.
+///
+/// # Arguments
+/// - `ticket` - Admission generation observed before calling the allocator.
+/// - `change` - Outcome to apply only if the same generation is still active.
 #[inline]
 pub(super) fn finish(ticket: u64, change: Change) {
   let bank = &BANKS[ticket as usize % BANK_COUNT];
@@ -233,6 +253,10 @@ pub(super) fn finish(ticket: u64, change: Change) {
 }
 
 /// Identify missing wrapper support using the same signal as admission.
+///
+/// # Returns
+/// Installation guidance if the allocator wrapper has not been observed,
+/// otherwise `None`.
 pub(in crate::profiling) fn diagnostic() -> Option<&'static str> {
   return (!OBSERVED.load(Acquire)).then_some(
     "install ProfilingAllocator around the application's \
@@ -241,6 +265,21 @@ pub(in crate::profiling) fn diagnostic() -> Option<&'static str> {
 }
 
 /// Claim a bounded set of counters before starting the recorder.
+///
+/// # Arguments
+/// - `totals` - Whether to count allocation requests and byte changes.
+/// - `opening` - Startup balance read before recorder setup when baseline
+///   accounting is compiled.
+/// - `names` - Optional shared label table for allocation attribution.
+/// - `policy` - Optional selection policy for stack collection.
+///
+/// # Returns
+/// An activation ticket and worker source, with ticket zero for a missing
+/// wrapper.
+///
+/// # Errors
+/// Reports exhausted generation identifiers or banks still draining prior
+/// sessions.
 pub(in crate::profiling) fn prepare(
   totals: bool,
   #[cfg(feature = "profiling-heap-baseline")] opening: StartupHeap,
@@ -301,6 +340,9 @@ pub(in crate::profiling) fn prepare(
 }
 
 /// Open the measurement window after all recording setup allocations.
+///
+/// # Arguments
+/// - `ticket` - Reservation ticket for the fully prepared recording.
 pub(in crate::profiling) fn activate(ticket: u64) {
   ACTIVE.store(ticket, SeqCst);
 }
@@ -332,6 +374,13 @@ struct Source {
 
 impl Source {
   /// Retain the pre-setup balance through asynchronous finalization.
+  ///
+  /// # Arguments
+  /// - `bank` - Counter storage leased to the recording being finalized.
+  ///
+  /// # Returns
+  /// Heap totals or overflow status, or `None` while a concurrent update
+  /// prevents a consistent read.
   fn totals(&self, bank: &Bank) -> Option<HeapReport> {
     let report = bank.snapshot()?;
     #[cfg(feature = "profiling-heap-baseline")]

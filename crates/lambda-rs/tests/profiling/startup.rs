@@ -30,6 +30,12 @@ static INSTALLED: ProfilingAllocator<Controlled> =
   ProfilingAllocator::new(Controlled).with_startup_accounting();
 
 /// Require a real balance even if no session has been created yet.
+///
+/// # Returns
+/// Current live requested bytes accounted for since startup.
+///
+/// # Panics
+/// If the startup balance is unavailable or incomplete.
 fn live() -> u64 {
   let StartupHeap::Live(bytes) = INSTALLED.startup_heap() else {
     panic!("startup accounting lost coverage");

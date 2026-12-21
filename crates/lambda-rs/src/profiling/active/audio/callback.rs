@@ -169,6 +169,9 @@ impl Bank {
   }
 
   /// A full cell or invalid device configuration loses one summary.
+  ///
+  /// # Arguments
+  /// - `sample` - Completed callback measurement to publish without blocking.
   fn publish(&self, sample: Sample) {
     let time = sample.time;
     let index = self.next.fetch_add(1, Ordering::Relaxed) % CAPACITY;
@@ -182,6 +185,14 @@ impl Bank {
 
   /// The summary merges gaps by stream and thread. Keep the full range
   /// across device writers, but add each rejected buffer only once.
+  ///
+  /// # Arguments
+  /// - `reported` - Cumulative losses already delivered, updated when a gap is
+  ///   claimed.
+  ///
+  /// # Returns
+  /// New losses with the accumulated time bounds, or `None` when the count has
+  /// not increased.
   fn gap_after(&self, reported: &mut u64) -> Option<Gap> {
     let total = self.lost.load(Ordering::Acquire);
     let count = total - *reported;
@@ -214,6 +225,10 @@ impl Registration {
   }
 
   /// Anchor the shared clock before admitting device callbacks.
+  ///
+  /// # Arguments
+  /// - `clock` - Session clock used to relate device callbacks to the
+  ///   recording.
   pub(crate) fn activate(self, clock: SessionClock) {
     let base = CLOCK.get_or_init(|| clock);
     let origin = base.elapsed_ns().saturating_sub(clock.elapsed_ns());
@@ -223,6 +238,12 @@ impl Registration {
 }
 
 /// Claim storage outside playback. A draining session retains its own bank.
+///
+/// # Returns
+/// A registration and consumer source sharing an exclusive callback bank.
+///
+/// # Errors
+/// Reports that all banks are still leased by earlier recordings.
 pub(crate) fn prepare(
 ) -> Result<(Registration, Box<dyn SampleSource>), ProfilerError> {
   let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
@@ -290,6 +311,10 @@ impl Callback {
 
   /// Enroll only during the bounded publication, never across user code.
   /// Either the final worker sees this writer or the writer sees closure.
+  ///
+  /// # Arguments
+  /// - `frames` - Number of sample frames in the completed buffer.
+  /// - `rate` - Device sample rate in frames per second.
   pub(crate) fn finish(self, frames: usize, rate: u32) {
     let end = self.clock.elapsed_ns();
     let bank = self.registration.bank();
@@ -353,6 +378,10 @@ impl SampleSource for Source {
 impl Sample {
   /// Compare exact products before rounding a fractional nanosecond.
   /// A missed budget alone provides no evidence of a device underrun.
+  ///
+  /// # Arguments
+  /// - `submit` - Consumer receiving the callback metrics and deadline
+  ///   assessment.
   fn report(&self, submit: &mut dyn FnMut(Observation)) {
     let limit = u128::from(self.frames) * 1_000_000_000;
     let rate = u128::from(self.rate);

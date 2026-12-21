@@ -41,6 +41,9 @@ thread_local! {
 }
 
 /// Set the innermost scope match outside the allocator.
+///
+/// # Arguments
+/// - `matches` - Whether the active scope matches the configured stack filter.
 pub(in crate::profiling) fn select(matches: bool) {
   let _ = MATCHES.try_with(|current| current.set(matches));
 }
@@ -52,11 +55,17 @@ pub(crate) struct AudioGuard(bool);
 #[cfg(any(test, feature = "audio-output-device"))]
 impl AudioGuard {
   /// Exclude this thread until callback exit.
+  ///
+  /// # Returns
+  /// A guard that excludes stack walks during the audio callback.
   pub(crate) fn enter() -> Self {
     return Self(IN_AUDIO.try_with(|flag| flag.replace(true)).unwrap_or(true));
   }
 
   /// Inspect the same exclusion used by the allocator in callback tests.
+  ///
+  /// # Returns
+  /// True when this thread is excluded from stack walking.
   #[cfg(all(test, feature = "audio-output-device"))]
   pub(crate) fn active() -> bool {
     return in_audio();
@@ -71,6 +80,9 @@ impl Drop for AudioGuard {
 }
 
 /// Avoid native walks when thread-local storage is unavailable at teardown.
+///
+/// # Returns
+/// True inside an audio callback or when thread-local state is unavailable.
 fn in_audio() -> bool {
   return IN_AUDIO.try_with(Cell::get).unwrap_or(true);
 }
@@ -134,6 +146,9 @@ pub(super) struct Store {
 
 impl Store {
   /// Leave native buffers unallocated until the first selected session.
+  ///
+  /// # Returns
+  /// An inactive stack store with no allocated native frame buffers.
   pub(super) const fn new() -> Self {
     return Self {
       slots: OnceLock::new(),
@@ -153,6 +168,10 @@ impl Store {
   }
 
   /// Prepare a validated policy before the bank's activation barrier.
+  ///
+  /// # Arguments
+  /// - `policy` - Stack selection settings for this session, or `None` to
+  ///   disable collection.
   pub(super) fn reset(&self, policy: Option<AllocationStackPolicy>) {
     let Some(policy) = policy else {
       self.every.store(0, Relaxed);
@@ -185,6 +204,10 @@ impl Store {
   }
 
   /// Only successful allocations and new resize layouts are candidates.
+  ///
+  /// # Arguments
+  /// - `change` - Successful heap operation or skipped request to evaluate for
+  ///   stack collection.
   #[inline]
   pub(super) fn apply(&self, change: Change) {
     self.observe(change, SUPPORTED, |trace, depth| {
@@ -193,6 +216,12 @@ impl Store {
   }
 
   /// Claim at most one slot. A full buffer never incurs a native walk.
+  ///
+  /// # Arguments
+  /// - `change` - Allocation outcome to test against the active policy.
+  /// - `supported` - Whether the platform provides a bounded stack walker.
+  /// - `walk` - Captures addresses into a reserved trace up to the requested
+  ///   depth and reports success.
   #[inline]
   fn observe(
     &self,
@@ -255,6 +284,9 @@ impl Store {
   }
 
   /// Copy counters without inspecting frames inside the consistency check.
+  ///
+  /// # Returns
+  /// A snapshot of selection, capture, exclusion and loss counts.
   pub(super) fn counts(&self) -> Counts {
     return Counts {
       eligible: self.eligible.load(Relaxed),
@@ -268,6 +300,13 @@ impl Store {
 
 /// Preserve raw addresses if the system cannot describe a frame.
 /// Bound the length of each retained symbol even for long generic names.
+///
+/// # Arguments
+/// - `addresses` - Raw program addresses in capture order.
+/// - `symbols` - Optional platform symbol descriptions in the same order.
+///
+/// # Returns
+/// Stack frames retaining addresses and bounded symbol text where available.
 fn frames(
   addresses: &[usize],
   symbols: Option<Vec<String>>,
@@ -290,6 +329,13 @@ fn frames(
 
 /// Extend a report once per completed slot on the background worker.
 /// Later callers can append new requests while symbol resolution runs.
+///
+/// # Arguments
+/// - `output` - Accumulated report extended with newly completed samples.
+/// - `policy` - Selection, depth and capacity settings for this recording.
+/// - `store` - Leased frame storage when stack collection is available.
+/// - `counts` - Consistent snapshot of allocation selection and loss counts.
+/// - `supported` - Whether native stack walks are available on this target.
 pub(super) fn publish(
   output: &mut Option<StackReport>,
   policy: AllocationStackPolicy,
