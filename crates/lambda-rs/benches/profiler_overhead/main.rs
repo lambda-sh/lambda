@@ -5,6 +5,12 @@
 //! or `--mode recording`. Standard output is one JSON
 //! document per run. Frame numbers start at one after warmup.
 //!
+//! For release comparisons build with `--features profiling` and run
+//! `inactive`, `rolling` and `automatic` against the compiled-out `off`.
+//! Include `physics-2d` on both sides for the physics workload. Windowless
+//! runs have no deliberate waits or presentations. Their intervals measure
+//! active work, and only runtime-driven scenes evaluate hitch triggers.
+//!
 //! Use `--scene physics` with `physics-2d` to measure a fixed 2D world.
 //! Compare `off` against `inactive` and `recording` with `profiling-physics`,
 //! then `detail` with `profiling-physics-detail`.

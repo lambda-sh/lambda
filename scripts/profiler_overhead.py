@@ -1,0 +1,269 @@
+"""Run matched release benchmarks against the compiled-out engine.
+
+From the workspace root on physical hardware, run
+python3 scripts/profiler_overhead.py --scene simulation --output .cache/simulation
+Use --control-only to measure variation between identical compiled-out runs.
+Use --frames 100000 to repeat noisy measurements over a longer window.
+Use a fresh directory for each repeat. Keep the JSON reports and raw sessions
+together. Timing targets are advisory. Invalid runs, including incomplete
+measurements and unexpected event loss, exit nonzero.
+"""
+
+import argparse
+import json
+from pathlib import Path
+import platform
+import signal
+from statistics import median
+import subprocess
+import sys
+
+import run_benchmarks
+
+FRAMES = 10_000
+# Fixed simulation outputs, checked separately in the compiled-out controls.
+CHECKSUMS = {10_000: "d7ab1d54666a0096", 100_000: "9dbbe0f2960c3ef3"}
+WARMUP = 256
+MODES = ("off", "inactive", "rolling", "automatic")
+TARGETS = {"median": 1, "p99": 3}
+
+
+def distribution(intervals, frames=FRAMES):
+    """Recompute nearest-rank percentiles directly from unsmoothed intervals."""
+    if len(intervals) != frames or any(type(n) is not int or n <= 0 for n in intervals):
+        raise ValueError(f"expected {frames} positive nanosecond intervals")
+    ordered = sorted(intervals)
+    return {
+        "median_ns": ordered[frames // 2 - 1],
+        "p99_ns": ordered[99 * frames // 100 - 1],
+        "worst_ns": ordered[-1],
+        "slowest_frame": intervals.index(ordered[-1]) + 1,
+    }
+
+
+def compare(control, candidate, frames=FRAMES):
+    """Use exact integer comparisons at the limits. Round only for display."""
+    before = distribution(control, frames)
+    after = distribution(candidate, frames)
+    result = {"within_targets": True}
+    for name, limit in TARGETS.items():
+        key = name + "_ns"
+        difference = after[key] - before[key]
+        result[name + "_percent"] = 100 * difference / before[key]
+        if 100 * difference > limit * before[key]:
+            result["within_targets"] = False
+    return result
+
+
+def verify_recording(summary, scene, mode, frames=FRAMES):
+    """Reject fast runs with missing probes, partial coverage or lost samples."""
+    if summary["gaps"]:
+        lost = sum(gap["count"] for gap in summary["gaps"])
+        raise ValueError(f"lost {lost} events in {scene} {mode}")
+    settings = summary["metadata"]
+    threshold = 50_000_000 if mode == "automatic" else None
+    if (settings["mode"] != mode or settings["threshold_ns"] != threshold
+            or settings["detail"] != []):
+        raise ValueError("unexpected capture mode, trigger threshold or detail")
+    stream, key = {
+        "simulation": ("application", "benchmark.simulation"),
+        "physics": ("physics", "physics.step"),
+    }[scene]
+    for source, status in [(stream, "complete"), ("resources", "sampled")]:
+        if source not in settings["streams"] or not any(
+            row["stream"] == source and row["status"] == status
+            and row["start_ns"] == 0 and row["end_ns"] == summary["elapsed_ns"]
+            for row in summary["coverage"]
+        ):
+            raise ValueError(f"incomplete {source} coverage")
+    memory = summary["process_memory"]
+    if memory["reading"]["status"] != "sampled" or memory["interval_ns"] != 10**9:
+        raise ValueError("missing standard process memory sample")
+    identifiers = [metric["id"] for metric in summary["metrics"]
+                   if metric["stream"] == stream and metric["key"] == key]
+    counts = [row["count"] for row in summary["scopes"] if row["metric"] in identifiers]
+    if counts != [frames]:
+        raise ValueError(f"expected {frames} {key} scopes, got {counts}")
+
+
+def verify_physics(summary, frames, collisions):
+    """Check measured totals against the events drained by the actual world."""
+    names = {metric["id"]: metric["key"] for metric in summary["metrics"]
+             if metric["stream"] == "physics"}
+    counts = {names[row["metric"]]: (row["samples"], row["value"])
+              for row in summary["counters"] if row["metric"] in names}
+    for key, value in [("physics.steps", frames), ("physics.bodies", 65),
+                       ("physics.collisions", collisions)]:
+        if counts.get(key) != (frames, value):
+            raise ValueError(f"expected {frames} samples and value {value} for {key}")
+
+
+def verify_inputs(run, scene, mode, frames):
+    """Cross-check the recorded workload and the independent frame timer."""
+    if (run["scene"], run["mode"], run["warmup_frames"], run["frames"]) != (
+            scene, mode, WARMUP, frames):
+        raise ValueError("wrong scene, mode, warmup or frame count")
+    timings = distribution(run["intervals_ns"], frames)
+    if any(run[key] != value for key, value in timings.items()):
+        raise ValueError("reported percentiles differ from the measured frames")
+    if scene == "simulation":
+        if (run["seed"], run["bodies"], run["checksum"]) != (
+                0x4C414D42, 4096, CHECKSUMS[frames]):
+            raise ValueError("simulation workload changed")
+    elif (run["bodies"], run["substeps"]) != (65, 4) or run["collisions"] <= 0:
+        raise ValueError("physics workload changed")
+    return timings
+
+
+def build(scene, profiling, root):
+    """Locate the exact release artifact, even with stale binaries in target."""
+    command = ["cargo", "bench", "--locked", "-p", "lambda-rs", "--bench",
+               "profiler_overhead", "--no-run", "--message-format=json"]
+    features = ["physics-2d"] if scene == "physics" else []
+    if profiling:
+        features.append("profiling")
+    if features:
+        command.extend(["--features", ",".join(features)])
+    log = root / ("standard-build.jsonl" if profiling else "control-build.jsonl")
+    with log.open("w") as output:
+        subprocess.run(command, check=True, stdout=output)
+    with log.open() as source:
+        binary, = (item["executable"] for item in map(json.loads, source)
+                   if item.get("target", {}).get("name") == "profiler_overhead"
+                   and item.get("executable"))
+    return str(Path(binary).resolve(strict=True))
+
+
+def measure(root, executable, scene, mode, label, frames):
+    """Keep sessions out of the project's history and supervise the direct child."""
+    path = root / f"{label}.json"
+    command = [executable, "--scene", scene, "--mode", mode, "--frames", str(frames), "--bench"]
+    with path.open("x") as output:
+        peak = run_benchmarks.supervise(command, 120, 768, cwd=root, stdout=output)
+    run = json.loads(path.read_text())
+    result = verify_inputs(run, scene, mode, frames)
+    result["sampled_peak_bytes"] = peak
+    capture = run["capture"]
+    if mode in ("rolling", "automatic"):
+        summary = json.loads((root / capture["directory"] / "summary.json").read_text())
+        verify_recording(summary, scene, mode, frames)
+        if scene == "physics":
+            verify_physics(summary, frames, run["collisions"])
+        result.update(session=summary["session"], lost_events=0,
+                      process_bytes=summary["process_memory"]["reading"]["bytes"])
+        settings = summary["metadata"]
+        limits = {key: settings[key] for key in (
+            "threads", "capacity", "max_events", "history_ns", "history_bytes", "streams")}
+        limits["streams"] = sorted(limits["streams"])
+    else:
+        if capture is not None:
+            raise ValueError("unexpected recording in a control run")
+        limits = None
+    return run, result, limits
+
+
+def run_pairs(scene, root, pairs, binaries, frames=FRAMES, control_only=False):
+    """Rotate launch order and retain every matched comparison and its spread."""
+    modes = ("off", "control1", "control2", "control3") if control_only else MODES
+    rows = []
+    workload = None
+    settings = None
+    for index in range(pairs):
+        offset = index % len(modes)
+        order = modes[offset:] + modes[:offset]
+        timings = {}
+        row = {}
+        for mode in order:
+            policy = "off" if control_only else mode
+            executable = binaries["off" if policy == "off" else "standard"]
+            run, row[mode], limits = measure(
+                root, executable, scene, policy, f"{index + 1}-{mode}", frames,
+            )
+            identity = (run["checksum"], run.get("collisions"))
+            if workload is not None and identity != workload:
+                raise ValueError("workload output changed between runs")
+            workload = identity
+            if limits is not None:
+                if settings is not None and settings != limits:
+                    raise ValueError("stream selection or recording limits changed")
+                settings = limits
+            timings[mode] = run["intervals_ns"]
+        for mode in modes[1:]:
+            row[mode].update(compare(timings["off"], timings[mode], frames))
+        rows.append(row)
+
+    spread = {}
+    for mode in modes[1:]:
+        spread[mode] = {}
+        for name in TARGETS:
+            key = name + "_percent"
+            values = [row[mode][key] for row in rows]
+            spread[mode][key] = {
+                "min": min(values), "median": median(values), "max": max(values),
+                "over_target": sum(value > TARGETS[name] for value in values),
+            }
+    return {
+        "settings": settings, "checksum": workload[0], "pairs": rows, "spread": spread,
+        "control_only": control_only, "timing_policy": "advisory",
+        "within_targets": all(row[mode]["within_targets"] for row in rows for mode in modes[1:]),
+    }
+
+
+def environment():
+    """Collect machine and compiler details once for the full batch."""
+    cpu = platform.processor()
+    if sys.platform == "darwin":
+        cpu = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
+    return {
+        "cpu": cpu, "system": platform.platform(), "presentation": "windowless",
+        "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+        "compiler": subprocess.check_output(["rustc", "-Vv"], text=True).strip(),
+    }
+
+
+def main():
+    """Bind both builds and all raw samples to one machine and compiler."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scene", choices=["simulation", "physics"], required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--pairs", type=int, default=5)
+    parser.add_argument("--frames", type=int, choices=sorted(CHECKSUMS), default=FRAMES)
+    parser.add_argument("--control-only", action="store_true",
+                        help="compare identical binaries to quantify noise")
+    options = parser.parse_args()
+    if options.pairs < 5:
+        parser.error("at least five matched runs are required")
+    root = options.output.resolve()
+    root.mkdir(parents=True, exist_ok=False)
+    report = {
+        **environment(), "scene": options.scene, "frames": options.frames,
+        "warmup": WARMUP, "targets_percent": TARGETS,
+    }
+    with run_benchmarks.exclusive_run():
+        binaries = {"off": build(options.scene, False, root)}
+        if not options.control_only:
+            binaries["standard"] = build(options.scene, True, root)
+            if binaries["off"] == binaries["standard"]:
+                raise ValueError("expected separate compiled-out and standard builds")
+        report.update(run_pairs(options.scene, root, options.pairs, binaries,
+                                options.frames, options.control_only))
+    (root / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report["spread"], indent=2))
+    for mode, changes in report["spread"].items():
+        for name, target in TARGETS.items():
+            over = changes[name + "_percent"]["over_target"]
+            if over:
+                print(f"Warning: {options.scene} {mode} exceeded the advisory "
+                      f"{target}% {name} target in {over} of {options.pairs} pairs. "
+                      f"See {root / 'report.json'}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, run_benchmarks.interrupt)
+    signal.signal(signal.SIGHUP, run_benchmarks.interrupt)
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (KeyError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit(f"Invalid benchmark. {error}")

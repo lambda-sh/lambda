@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-21T01:12:49Z"
-version: "0.1.12"
+last_updated: "2026-12-21T03:42:06Z"
+version: "0.1.13"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "8b8dd3a24b889c8d12aadd45169a4c5c32e60e19"
+repo_commit: "428aaf62c0632f22a11e03377c0dcf04616ffd2f"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -60,6 +60,7 @@ tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"
   - [Cargo Features](#cargo-features)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
+  - [Measurement Variability](#measurement-variability)
 - [Requirements Checklist](#requirements-checklist)
 - [Implementation Milestones](#implementation-milestones)
   - [Deferred Overlay](#deferred-overlay)
@@ -1091,11 +1092,18 @@ The five `profile-` features belong to `lambda-rs-platform`. Its
 
 ## Performance Considerations
 
-Standard recording MUST increase median frame time by at most **1%** and
-99th percentile (p99) frame time by at most **3%** relative to the same
-workload built without profiling. The median limits the typical cost of
-leaving the recorder active. The p99 limit exposes intermittent delays
-that a median can hide. Both are unverified release targets.
+Standard recording targets at most **1% additional median frame time**
+and **3% additional 99th percentile (p99) frame time** relative to the
+same workload built without profiling. The median describes typical cost.
+The p99 measurement helps identify intermittent delays.
+
+For the first release, both timing targets are **advisory**. The benchmark
+MUST report each overrun by workload and mode. A timing overrun or an
+inconclusive timing comparison alone does not block a commit or release.
+A valid comparison still requires matching workloads, complete samples,
+all required probes, and **zero unexpected event loss**. Missing data can
+make a slow recorder appear fast, so validation MUST reject incomplete
+runs. The offline CLI's `--strict` behavior remains unchanged.
 
 1. **Control the workload.** Pin the revision, compiler, scene inputs,
    resolution, presentation mode, enabled streams, sample rates, and
@@ -1117,10 +1125,10 @@ that a median can hide. Both are unverified release targets.
    conceal extra CPU work.
 4. **Evaluate each workload separately.** At each percentile compute
    `100 × (recording / compiled_out − 1)` for matched runs. Report the
-   changes and their spread. Repeat inconclusive runs when variation
-   obscures the target. A faster scene cannot offset a regression in
-   another scene. Require zero unexpected loss because omitting events
-   can make an overloaded recorder appear faster.
+   changes and their spread. If variation obscures the result, compare the
+   compiled-out binary with itself and repeat with more frames. Retain the
+   original measurements. Report unresolved variation as inconclusive.
+   Never subtract control variation or average away a slower workload.
 5. **Look beyond p99.** A stall every thousand frames can escape p99.
    Report worst frames and missed deadlines. Track peak process and
    profiler memory, buffer occupancy, lost samples, and disk throughput
@@ -1133,6 +1141,33 @@ that a median can hide. Both are unverified release targets.
    speed. Separate results help developers choose the least expensive
    measurement that answers their question. Measure the overlay separately
    when available.
+
+### Measurement Variability
+
+On December 21, 2026, the [windowless physics benchmark](../../../crates/lambda-rs/benches/profiler_overhead/physics.rs)
+ran on an Apple M4 Max with macOS 27.0 and Rust 1.100.1. Each release
+run measured 100,000 steps after 256 warmup steps. Five sets compared
+the compiled-out binary with three more runs of that same binary. Five
+more sets compared it with each profiler mode. The table shows the
+largest increase at each percentile across the indicated comparisons.
+
+| Comparison                         | Pairs | Median | p99    |
+| ---------------------------------- | ----- | ------ | ------ |
+| Compiled-out binary against itself | 15    | +1.64% | +3.06% |
+| Compiled in but inactive           | 5     | +2.12% | +1.24% |
+| Rolling                            | 5     | +0.71% | +2.83% |
+| Automatic                          | 5     | +0.94% | +4.07% |
+
+The identical binary exceeded both targets, so the observed increases
+alone cannot establish how much time profiling added. All one million
+recorded steps reached the summaries without gaps. A 135.65 ms interval
+in automatic mode did not recur in a separate diagnostic run. Its cause
+remains unknown. This windowless test has no runtime frame boundaries
+to trigger an automatic save.
+
+Revisit enforcement once repeated identical-binary controls reliably
+distinguish changes at both targets on the hardware used for release
+testing.
 
 ## Requirements Checklist
 
@@ -1173,8 +1208,9 @@ describe the order of work.
 - Performance
   - [ ] Recording stays within configured memory limits and never blocks
     application, rendering, or audio work.
-  - [ ] Standard recording meets both frame-time targets on each workload
-    with zero unexpected loss.
+  - [ ] Benchmarks report median and p99 changes, overruns, and measurement
+    variability for each workload and mode. Validation rejects incomplete
+    runs and unexpected loss.
   - [ ] Benchmarks characterize idle, detailed, heap, and storage costs.
 - Documentation and Examples
   - [ ] The feature guide, public Rustdoc, and migration notes match the
@@ -1330,6 +1366,9 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-21 (v0.1.13) — Make frame-time targets advisory for the first
+  release. Document physics timing variability and retain strict checks
+  for complete measurements and unexpected loss.
 - 2026-12-21 (v0.1.12) — Document CLI export bounds and reproduce the
   80 ms frame with a reference session and a continuous recording.
 - 2026-12-20 (v0.1.11) — Specify portable baselines, comparable windows, and

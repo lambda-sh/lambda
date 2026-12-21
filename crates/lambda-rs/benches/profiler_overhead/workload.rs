@@ -19,6 +19,7 @@ use args::{
 };
 use lambda::profiling::{
   self,
+  CaptureMode,
   ProfilerBuilder,
 };
 use serde_json::{
@@ -107,20 +108,65 @@ fn configuration(
     ("detail", true) if scene == "physics" && cfg!(feature = "profiling-physics-detail") => {}
     ("detail", true) if scene == "physics" =>
       return Err("enable profiling-physics-detail for --mode detail".into()),
-    ("recording" | "inactive", true) if !rendering => {}
+    ("recording" | "inactive" | "rolling" | "automatic", true) if !rendering => {}
     ("inactive" | "rolling" | "automatic" | "errors" | "detail", true)
       if rendering && cfg!(feature = "profiling-render") => {}
     (_, false) => return Err("use --mode off or compile the profiler".into()),
     (_, true) if rendering => return Err(
       "enable profiling-render and choose inactive, rolling, automatic, detail or errors".into(),
     ),
-    _ => return Err("use --mode inactive or --mode recording with profiling-core".into()),
+    _ => return Err("choose inactive, recording, rolling or automatic with profiling-core".into()),
   }
   match parsed.get_i64("--frames") {
     Some(count @ 1..=MAXIMUM_FRAMES) => {
       return Ok((count as usize, mode, scene))
     }
     _ => return Err(format!("expected --frames in 1..={MAXIMUM_FRAMES}")),
+  }
+}
+
+/// Windowless runs have no presentation or event loop. Arm the same
+/// automatic policy as the renderer without inventing runtime updates.
+fn simulation_builder(mode: &str) -> ProfilerBuilder {
+  let policy = match mode {
+    "rolling" => CaptureMode::Rolling,
+    "automatic" => CaptureMode::Automatic,
+    _ => CaptureMode::Manual,
+  };
+  return ProfilerBuilder::new().with_mode(policy);
+}
+
+/// The compiled-in CPU workloads must accept both standard capture policies
+/// before the independent clock starts. No global session is needed here.
+#[cfg(feature = "profiling-runtime")]
+#[test]
+fn standard_capture_modes_are_valid_for_windowless_workloads() {
+  for scene in ["simulation", "physics"] {
+    if scene == "physics"
+      && !cfg!(all(feature = "physics-2d", feature = "profiling-physics"))
+    {
+      continue;
+    }
+    for (mode, expected) in [
+      ("rolling", CaptureMode::Rolling),
+      ("automatic", CaptureMode::Automatic),
+    ] {
+      assert_eq!(simulation_builder(mode).build().unwrap().mode(), expected);
+      let arguments = [
+        "profiler_overhead",
+        "--scene",
+        scene,
+        "--mode",
+        mode,
+        "--frames",
+        "10000",
+      ]
+      .map(String::from);
+      assert_eq!(
+        configuration(&arguments).unwrap(),
+        (10_000, mode.to_owned(), scene.to_owned())
+      );
+    }
   }
 }
 
@@ -158,7 +204,7 @@ pub(super) fn measure(
     None
   } else {
     Some(
-      ProfilerBuilder::new()
+      simulation_builder(&mode)
         .build()
         .map_err(|error| error.to_string())?,
     )
@@ -168,7 +214,7 @@ pub(super) fn measure(
   }
 
   let recording = match profiler.as_ref() {
-    Some(handle) if mode == "recording" => {
+    Some(handle) if mode != "inactive" => {
       Some(handle.start().map_err(|error| error.to_string())?)
     }
     _ => None,

@@ -39,12 +39,16 @@ def resident_bytes(process):
     return int(value) * 1024
 
 
-def supervise(command, timeout, memory_mib):
-    """Wait for one executable and reap it on failure, interruption or timeout."""
+def supervise(command, timeout, memory_mib, *, cwd=None, stdout=None):
+    """Reap one executable and return its sampled peak resident bytes.
+
+    Use a separate working directory for local sessions and a file for the
+    report. Never pipe a large report through the monitoring loop.
+    """
     started = time.monotonic()
     peak = 0
     print(f"Starting {command}", file=sys.stderr, flush=True)
-    process = subprocess.Popen(command, start_new_session=True)
+    process = subprocess.Popen(command, start_new_session=True, cwd=cwd, stdout=stdout)
     try:
         while process.poll() is None:
             sample = resident_bytes(process)
@@ -72,6 +76,7 @@ def supervise(command, timeout, memory_mib):
         elapsed = time.monotonic() - started
         print(f"Reaped {process.pid} in {elapsed:.2f}s, sampled peak {peak / 1024**2:.1f} MiB",
               file=sys.stderr, flush=True)
+    return peak or None
 
 
 def positive(value):
