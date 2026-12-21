@@ -3,13 +3,13 @@ title: "Offscreen Render Targets and Multipass Rendering"
 document_id: "offscreen-render-targets-2025-11-25"
 status: "draft"
 created: "2025-11-25T00:00:00Z"
-last_updated: "2026-12-21T22:57:53Z"
-version: "0.2.7"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.2.8"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "offscreen", "multipass"]
@@ -282,55 +282,40 @@ Per-frame commands:
 - Reject zero-sized offscreen targets at build time.
 - Treat `sample_count == 0` as `1` in builder APIs.
 
-### Feature-gated validation
-
-Crate: `lambda-rs`
-
-- Granular feature:
-  - `render-validation-render-targets`
-    - Validates compatibility between:
-      - `RenderDestination` selection at `BeginRenderPassTo`.
-      - Offscreen target attachments (color + optional depth).
-      - The active `RenderPass` description (sample count, depth/stencil ops).
-      - The active `RenderPipeline` (color target presence, format, and sample
-        count).
-    - Checks MUST occur at pass begin and at `SetPipeline` time, not per draw.
-    - Logs SHOULD include:
-      - Missing depth attachment when depth or stencil ops are requested.
-      - Color format mismatches between destination and pipeline.
-    - Expected runtime cost is low to moderate.
-
-Umbrella composition (crate: `lambda-rs`)
-
-- `render-validation` MUST include `render-validation-render-targets`.
-
-Build-type behavior
-
-- Debug builds (`debug_assertions`) MAY enable offscreen validation.
-- Release builds MUST keep offscreen validation disabled by default and enable
-  it only via `render-validation-render-targets` (or umbrellas that include it).
-
-Gating requirements
-
-- Offscreen validation MUST be gated behind
-  `cfg(any(debug_assertions, feature = "render-validation-render-targets"))`.
-- Offscreen validation MUST NOT be gated behind umbrella feature names.
-
 ## Cargo Features
 
-This specification introduces `lambda-rs/render-validation-render-targets`
-for pass and pipeline compatibility checks. It is included in
-`render-validation`. Defaults, gated behavior, and expected cost are
-defined in [Feature-gated validation](#feature-gated-validation).
-The core offscreen rendering API is available without optional validation.
+All features listed here default to off in debug and release. Debug builds
+enable the corresponding granular checks via `debug_assertions`. Release
+builds enable optional checks through the relevant granular flags. Umbrella
+features compose granular flags and add no independent runtime work.
+
+| Crate       | Feature                            | Status   | Default | Purpose and behavior                                                                                                                                                         | Runtime cost                                                |
+| ----------- | ---------------------------------- | -------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `lambda-rs` | `render-validation`                | Changed  | Off     | Include `render-validation-render-targets` with the existing flags. Composed by `render-validation-strict` and `render-validation-all`.                                      | No independent runtime work                                 |
+| `lambda-rs` | `render-validation-render-targets` | New      | Off     | Validate destination, pass, and pipeline compatibility, including attachment formats, depth/stencil operations, and sample counts, at `BeginRenderPassTo` and `SetPipeline`. | Low to moderate, at pass begin and pipeline bind            |
+| `lambda-rs` | `render-validation-pass-compat`    | Existing | Off     | At `SetPipeline`, reject color attachment presence mismatches and a pipeline that requires a missing depth/stencil attachment. Included in `render-validation`.              | Constant checks per pipeline bind                           |
+| `lambda-rs` | `render-validation-encoder`        | Existing | Off     | Also enables attachment presence compatibility at `SetPipeline`. Included in `render-validation-strict`.                                                                     | Compatibility checks per pipeline bind, plus encoder checks |
+
+The core offscreen target and multipass APIs remain available with optional
+validation disabled. With `render-validation-render-targets` or
+`debug_assertions` enabled, the engine MUST check the following at pass begin
+and at `SetPipeline` as applicable.
+
+- The selected `RenderDestination` provides the color and optional
+  depth/stencil attachments required by the `RenderPass`.
+- The destination, pass, and `RenderPipeline` agree on their applicable
+  attachment formats and sample counts.
+- Diagnostic context SHOULD identify missing depth attachments when depth or
+  stencil operations are requested, and color format mismatches between the
+  destination and pipeline.
+
+The offscreen checks MUST be gated by
+`cfg(any(debug_assertions, feature = "render-validation-render-targets"))`
+and MUST run at pass begin and pipeline-binding time.
 
 ## Environment Variables
 
-This specification introduces no feature-specific runtime environment
-variables. GPU-backed unit tests using the shared GPU test helpers can set
-`LAMBDA_REQUIRE_GPU_ADAPTER=1` to require successful GPU initialization.
-See the [GPU test configuration](../../environment-variables.md#rendering-and-gpu-testing)
-for accepted values, failure behavior, and defaults.
+None.
 
 ## Constraints and Rules
 
@@ -438,6 +423,8 @@ for accepted values, failure behavior, and defaults.
 
 ## Changelog
 
+- 2026-12-21 (v0.2.8) — Clarify feature configuration and remove shared GPU
+  test settings from the environment section.
 - 2026-12-21 (v0.2.7) — Document environment variable applicability
   and Cargo feature requirements.
 - 2026-02-05 (v0.2.6) — Update demo and example references for `demos/`.

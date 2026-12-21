@@ -3,13 +3,13 @@ title: "lambda-rs Logging: Design Review and Improvement Spec"
 document_id: "logging-spec-2025-09-28"
 status: "draft"
 created: "2025-09-28T05:35:01Z"
-last_updated: "2026-12-21T22:57:53Z"
-version: "0.1.1"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "logging", "engine", "infra"]
@@ -122,29 +122,36 @@ tags: ["spec", "logging", "engine", "infra"]
 
 ## Cargo Features
 
-This draft proposes the following features in `lambda-rs-logging`. The
-current crate manifest declares none of these flags.
+The following flags are proposed in this draft. The current
+`lambda-rs-logging` manifest declares none of them.
 
-- `color` (proposed default on) controls terminal color formatting.
-- `env` enables environment-based level configuration.
-- `log-bridge` and `tracing-bridge` enable optional ecosystem adapters.
-- `danger-exit` enables an explicit fatal-and-exit macro.
+| Crate               | Feature          | Status   | Default        | Purpose and behavior                              | Runtime cost                                   |
+| ------------------- | ---------------- | -------- | -------------- | ------------------------------------------------- | ---------------------------------------------- |
+| `lambda-rs-logging` | `color`          | Proposed | On (proposed)  | Control terminal color formatting.                | Terminal formatting when writing records       |
+| `lambda-rs-logging` | `env`            | Proposed | Unspecified    | Enable environment-based log-level configuration. | Environment lookup and parsing when configured |
+| `lambda-rs-logging` | `log-bridge`     | Proposed | Unspecified    | Enable an optional adapter to the `log` facade.   | Forward enabled records                        |
+| `lambda-rs-logging` | `tracing-bridge` | Proposed | Unspecified    | Enable an optional `tracing` adapter.             | Forward enabled records                        |
+| `lambda-rs-logging` | `danger-exit`    | Proposed | Off (proposed) | Enable the explicit fatal-and-exit macro.         | Only on invocation                             |
 
-The original draft does not define the defaults or runtime cost for all of
-these proposed flags. Those details require specification before adoption.
+Where unspecified, the draft requires concrete defaults and runtime-cost
+expectations before implementation.
 
 ## Environment Variables
 
-- `LAMBDA_LOG` is the existing default environment key in
-  `lambda-rs-logging`. It controls the minimum log level when the application
-  opts in to environment configuration. See the
-  [logging catalog entry](environment-variables.md#logging) for implemented
-  values, defaults, and read timing.
-- This draft additionally proposes per-target filters (for example,
-  `info,lambda_rs_render=debug`) via the proposed `env` feature. The
-  implemented parser accepts one level. The proposed extension requires
-  definitions for target matching, precedence, and malformed input before
-  implementation.
+| Crate               | Variable     | Status                        | Accepted values                                               | Default               | Purpose and behavior                                                             |
+| ------------------- | ------------ | ----------------------------- | ------------------------------------------------------------- | --------------------- | -------------------------------------------------------------------------------- |
+| `lambda-rs-logging` | `LAMBDA_LOG` | Existing (extension proposed) | `trace`, `debug`, `info`, `warn`, `warning`, `error`, `fatal` | Existing logger level | Apply a minimum level when the application opts in to environment configuration. |
+
+The implemented parser accepts a single level. A new global logger defaults
+to `debug` with `debug_assertions` or `info` otherwise. Unset, invalid, or
+non-Unicode input preserves the current level. See the
+[logging catalog entry](environment-variables.md#logging) for the supported
+configuration helpers and read timing.
+
+This draft proposes extending `LAMBDA_LOG` to accept per-target filters
+(for example, `info,lambda_rs_render=debug`) under the proposed `env` flag.
+Target matching, precedence, and malformed input handling require definition
+before implementation.
 
 ## Migration Plan
 
@@ -184,6 +191,8 @@ these proposed flags. Those details require specification before adoption.
 
 ## Changelog
 
+- 2026-12-21 (v0.1.2) — Tabulate proposed Cargo features and documented
+  environment behavior.
 - 2026-12-21 (v0.1.1) — Document proposed Cargo features and environment
   variable behavior.
 - 0.1.0 (draft): Initial spec, proposes thread-safe global, unified handler API, macro rewrite, configuration, and ecosystem bridges.

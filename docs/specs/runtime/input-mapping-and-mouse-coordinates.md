@@ -3,13 +3,13 @@ title: "Input Mapping and Mouse Coordinates"
 document_id: "runtime-input-mapping-2026-12-18"
 status: "living"
 created: "2026-12-18T21:30:34Z"
-last_updated: "2026-12-21T22:57:53Z"
-version: "0.3.1"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.3.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "runtime"]
 tags: ["spec", "runtime", "events", "input"]
@@ -329,20 +329,18 @@ Right yields `1.0`. Adding A yields `0.0`. Releasing D and Right leaves
 
 ### Cargo Features
 
-Both `lambda-rs` features default to off in debug and release.
+| Crate       | Feature         | Status | Default | Purpose and behavior                                                                                         | Runtime cost                                                        |
+| ----------- | --------------- | ------ | ------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| `lambda-rs` | `input`         | New    | Off     | Compose only `input-mapping`.                                                                                | No independent runtime work                                         |
+| `lambda-rs` | `input-mapping` | New    | Off     | Gate the input mapping module, component hook, subscription validation, and runtime action and axis mapping. | Setup allocation, event updates, axis lookup, and frame-end cleanup |
 
-- `input = ["input-mapping"]` is a convenience umbrella.
-- `input-mapping = []` gates the module, component hook, subscription
-  validation, and runtime mapping work.
-
-Mouse coordinates require no feature. The example forwards
+Both flags default to off in debug and release. Mouse coordinates remain
+available independently of input mapping. The example forwards
 `lambda-demos-render/input-mapping` to `lambda-rs/input-mapping`.
-See the [Cargo feature guide](../../features.md#lambda-rs) for core costs.
 
 ### Environment Variables
 
-This specification requires no feature-specific environment variables and
-introduces no changes to environment configuration.
+None.
 
 ## Constraints and Rules
 
@@ -469,6 +467,8 @@ as `physics_collision_events_2d` does for launch impulses.
 
 ## Changelog
 
+- 2026-12-21 (v0.3.2) — Tabulate applicable Cargo features and simplify
+  environment variable declarations.
 - 2026-12-21 (v0.3.1) — Document environment variable applicability.
 - 2026-12-19 (v0.3.0) — Link the implementation, tests, and examples and
   document the demo policy options.

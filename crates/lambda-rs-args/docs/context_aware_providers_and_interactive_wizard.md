@@ -3,13 +3,13 @@ title: "Context-Aware Providers and Interactive Wizard"
 document_id: "args-providers-wizard-2025-09-24"
 status: "draft"
 created: "2025-09-24T04:48:39Z"
-last_updated: "2026-12-21T22:57:53Z"
-version: "0.1.1"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["spec", "args", "providers", "cli"]
@@ -368,24 +368,35 @@ M4 (Tooling & Tests)
 
 ## Cargo Features
 
-This draft proposes the `lambda-rs-args/providers` feature, enabled by
-default, to expose the provider API. The draft also proposes feature-gated
-built-in providers and an optional wizard. Their exact feature names,
-dependencies, defaults, and runtime costs require definition before
-implementation. The current crate manifest declares no Cargo features.
+This draft proposes feature-gated providers. The current
+`lambda-rs-args` manifest declares no Cargo features.
+
+| Crate            | Feature     | Status   | Default       | Purpose and behavior                   | Runtime cost                              |
+| ---------------- | ----------- | -------- | ------------- | -------------------------------------- | ----------------------------------------- |
+| `lambda-rs-args` | `providers` | Proposed | On (proposed) | Expose the context-aware provider API. | On-demand provider queries during parsing |
+
+The draft also proposes feature-gated built-in providers and an optional
+wizard. Their exact feature names, dependencies, defaults, and runtime costs
+require definition before implementation.
 
 ## Environment Variables
 
-No fixed environment variable is introduced. The draft relies on
-`ArgumentParser::with_env_prefix` for application-defined environment
-defaults. Existing key normalization, value parsing, defaults, invalid-value
-handling, and precedence are documented in the
-[argument parsing catalog entry](../../../docs/environment-variables.md#argument-parsing).
-The provider and wizard design extends resolution after environment and
-configuration values as described in Section 6.4.
+| Crate            | Variable              | Status   | Accepted values          | Default                                                               | Purpose and behavior                                                 |
+| ---------------- | --------------------- | -------- | ------------------------ | --------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `lambda-rs-args` | `<PREFIX>_<ARGUMENT>` | Existing | Registered argument type | Config file, then proposed provider default or interactive resolution | Supply application-defined argument values before provider defaults. |
+
+The existing `ArgumentParser::with_env_prefix` API controls key naming and
+is disabled by default. Unset, non-Unicode, and invalid values are ignored.
+Command-line values take precedence. See the
+[argument parsing catalog entry](../../../docs/environment-variables.md#argument-parsing)
+for implemented normalization, value parsing, defaults, and read timing.
+The draft extends the existing precedence after environment and configuration
+values as described in Section 6.4.
 
 ## Changelog
 
+- 2026-12-21 (v0.1.2) — Tabulate proposed Cargo features and environment
+  configuration requirements.
 - 2026-12-21 (v0.1.1) — Document proposed Cargo features and environment
   configuration requirements.
 - 2025-09-24 (v0.1.0) — Initial draft.

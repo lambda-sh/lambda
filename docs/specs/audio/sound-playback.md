@@ -3,13 +3,13 @@ title: "Sound Playback and Transport Controls"
 document_id: "audio-sound-playback-2026-02-09"
 status: "draft"
 created: "2026-02-09T00:00:00Z"
-last_updated: "2026-12-21T22:57:53Z"
-version: "0.1.3"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.4"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "audio", "lambda-rs"]
@@ -273,33 +273,20 @@ Compatibility validation
 
 ### Cargo Features
 
-This specification introduces a new granular feature in `lambda-rs` to gate
-playback behavior and dependencies.
+| Crate                | Feature               | Status   | Default | Purpose and behavior                                                                                             | Runtime cost                               |
+| -------------------- | --------------------- | -------- | ------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `lambda-rs`          | `audio`               | Changed  | Off     | Include `audio-playback` in the audio umbrella.                                                                  | No independent runtime work                |
+| `lambda-rs`          | `audio-playback`      | New      | Off     | Enable `AudioContext` and `SoundInstance` playback APIs. Compose `audio-output-device` and `audio-sound-buffer`. | Active playback scheduling and mixing      |
+| `lambda-rs`          | `audio-output-device` | Existing | Off     | Enable the output callback device used by the mixer through `lambda-rs-platform/audio-device`.                   | Active output callbacks                    |
+| `lambda-rs`          | `audio-sound-buffer`  | Existing | Off     | Compose `audio-sound-buffer-wav` and `audio-sound-buffer-vorbis` for decoded playback buffers.                   | Decode and allocation at sound load time   |
+| `lambda-rs-platform` | `audio-device`        | Existing | Off     | Provide the existing audio output callback transport.                                                            | Device initialization and active callbacks |
 
-Crate `lambda-rs` (package: `lambda-rs`)
-
-- New granular feature (disabled by default)
-  - `audio-playback`: enables the `AudioContext` and `SoundInstance` playback
-    API. This feature MUST compose `audio-output-device` and
-    `audio-sound-buffer` internally.
-- Existing umbrella feature (disabled by default)
-  - `audio`: MUST include `audio-playback` for discoverability and to provide
-    a complete audio surface.
-
-Crate `lambda-rs-platform` (package: `lambda-rs-platform`)
-
-- No new features are required. Playback uses the existing `audio-device`
-  output callback transport.
-
-Documentation
-
-- `docs/features.md` MUST be updated in the implementation change that adds
-  `audio-playback`.
+All flags default to off in debug and release. The implementation change
+that adds `audio-playback` MUST update `docs/features.md`.
 
 ### Environment Variables
 
-This specification requires no feature-specific environment variables and
-introduces no changes to environment configuration.
+None.
 
 ## Constraints and Rules
 
@@ -385,6 +372,8 @@ Command
 
 ## Changelog
 
+- 2026-12-21 (v0.1.4) — Tabulate applicable Cargo features and simplify
+  environment variable declarations.
 - 2026-12-21 (v0.1.3) — Document environment variable applicability.
 - 2026-02-09 (v0.1.1) — Specify a concrete transport example and fixture path.
 - 2026-02-09 (v0.1.0) — Initial draft.

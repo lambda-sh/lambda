@@ -3,13 +3,13 @@ title: "Camera Interface and 2D Orthographic Camera"
 document_id: "rendering-camera-2d-2026-12-20"
 status: "living"
 created: "2026-12-20T21:24:46Z"
-last_updated: "2026-12-21T22:57:53Z"
-version: "0.4.2"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.4.3"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "camera", "2d"]
@@ -628,16 +628,12 @@ compatibility rules as the existing render resource APIs apply.
 
 ### Cargo Features
 
-The camera module is part of `lambda-rs` in debug and release, including
-`--no-default-features`. It introduces no Cargo features or dependencies.
+None. The camera module is available in debug and release, including builds
+with `--no-default-features`.
 
 ### Environment Variables
 
-This specification introduces no feature-specific runtime environment
-variables. GPU-backed unit tests using the shared GPU test helpers can set
-`LAMBDA_REQUIRE_GPU_ADAPTER=1` to require successful GPU initialization.
-See the [GPU test configuration](../../environment-variables.md#rendering-and-gpu-testing)
-for accepted values, failure behavior, and defaults.
+None.
 
 ## Constraints and Rules
 
@@ -880,6 +876,8 @@ for its viewport should use those pixel dimensions directly.
 
 ## Changelog
 
+- 2026-12-21 (v0.4.3) — Clarify feature configuration and remove shared GPU
+  test settings from the environment section.
 - 2026-12-21 (v0.4.2) — Document environment variable applicability.
 - 2026-12-21 (v0.4.1) — Document the simplified demo camera ownership and
   the render outcome limitation tracked in #238.

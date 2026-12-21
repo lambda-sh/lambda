@@ -3,13 +3,13 @@ title: "Audio File Loading (SoundBuffer)"
 document_id: "audio-file-loading-2026-01-31"
 status: "draft"
 created: "2026-01-31T22:07:49Z"
-last_updated: "2026-12-21T22:57:53Z"
-version: "0.2.4"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.2.5"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "audio", "lambda-rs", "platform", "assets"]
@@ -222,44 +222,25 @@ Error behavior
 
 ### Cargo Features
 
-Audio behavior in this workspace is opt-in and controlled via Cargo features.
-This specification introduces new granular features that MUST be wired into
-existing umbrella features.
+| Crate                | Feature                     | Status  | Default | Purpose and behavior                                                           | Runtime cost                                  |
+| -------------------- | --------------------------- | ------- | ------- | ------------------------------------------------------------------------------ | --------------------------------------------- |
+| `lambda-rs`          | `audio`                     | Changed | Off     | Compose `audio-output-device` and `audio-sound-buffer`.                        | No independent runtime work                   |
+| `lambda-rs`          | `audio-sound-buffer`        | New     | Off     | Compose `audio-sound-buffer-wav` and `audio-sound-buffer-vorbis`.              | No independent runtime work                   |
+| `lambda-rs`          | `audio-sound-buffer-wav`    | New     | Off     | Enable `SoundBuffer::from_wav_*` and `lambda-rs-platform/audio-decode-wav`.    | WAV decode and allocation at load time        |
+| `lambda-rs`          | `audio-sound-buffer-vorbis` | New     | Off     | Enable `SoundBuffer::from_ogg_*` and `lambda-rs-platform/audio-decode-vorbis`. | Ogg Vorbis decode and allocation at load time |
+| `lambda-rs-platform` | `audio`                     | Changed | Off     | Compose `audio-device`, `audio-decode-wav`, and `audio-decode-vorbis`.         | No independent runtime work                   |
+| `lambda-rs-platform` | `audio-decode-wav`          | New     | Off     | Enable WAV decode via the internal `symphonia` wrapper.                        | WAV decode and allocation at load time        |
+| `lambda-rs-platform` | `audio-decode-vorbis`       | New     | Off     | Enable Ogg Vorbis decode via the internal `symphonia` wrapper.                 | Ogg Vorbis decode and allocation at load time |
 
-Crate `lambda-rs` (package: `lambda-rs`)
-
-- New granular features (disabled by default)
-  - `audio-sound-buffer-wav`: enables `SoundBuffer::from_wav_*`.
-  - `audio-sound-buffer-vorbis`: enables `SoundBuffer::from_ogg_*`.
-- New umbrella feature (disabled by default)
-  - `audio-sound-buffer`: composes `audio-sound-buffer-wav` and
-    `audio-sound-buffer-vorbis`.
-- Existing umbrella feature (disabled by default)
-  - `audio`: MUST compose `audio-output-device` and `audio-sound-buffer`.
-
-Crate `lambda-rs-platform` (package: `lambda-rs-platform`)
-
-- New granular features (disabled by default)
-  - `audio-decode-wav`: enables WAV decode support via the `symphonia` wrapper.
-  - `audio-decode-vorbis`: enables OGG Vorbis decode support via the `symphonia`
-    wrapper.
-- Existing umbrella feature (disabled by default)
-  - `audio`: MUST compose `audio-device`, `audio-decode-wav`, and
-    `audio-decode-vorbis`.
-
-Feature gating rules
-
-- The `lambda::audio::SoundBuffer` type MUST be compiled only when either
-  `audio-sound-buffer` or a granular sound buffer feature is enabled.
-- Format-specific entry points MUST be compiled only when the corresponding
-  granular features are enabled.
-- `docs/features.md` MUST be updated in the implementation change that adds
-  these features.
+All flags default to off in debug and release. The
+`lambda::audio::SoundBuffer` type MUST be compiled when either granular
+sound buffer feature is enabled. Format-specific entry points MUST be
+compiled only when the corresponding granular feature is enabled.
+The implementation change MUST update `docs/features.md`.
 
 ### Environment Variables
 
-This specification requires no feature-specific environment variables and
-introduces no changes to environment configuration.
+None.
 
 ## Constraints and Rules
 
@@ -362,6 +343,8 @@ Commands
 
 ## Changelog
 
+- 2026-12-21 (v0.2.5) — Tabulate applicable Cargo features and simplify
+  environment variable declarations.
 - 2026-12-21 (v0.2.4) — Document environment variable applicability.
 - 2026-02-05 (v0.2.3) — Update example references to demo crates under `demos/`.
 - 2026-02-02 (v0.2.2) — Align spec with feature-gated `SoundBuffer` surface and

@@ -3,13 +3,13 @@ title: "Uniform Buffers and Bind Groups"
 document_id: "ubo-spec-2025-10-11"
 status: "living"
 created: "2025-10-11T00:00:00Z"
-last_updated: "2026-12-21T22:57:53Z"
-version: "0.5.2"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.5.3"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "uniforms", "bind-groups", "wgpu"]
@@ -148,17 +148,11 @@ Per-frame commands: BeginRenderPass -> SetPipeline -> SetBindGroup -> Draw -> En
 
 ### Cargo Features
 
-No new Cargo features are introduced. Uniform buffers and bind groups use
-the existing rendering backend (the default `lambda-rs/with-wgpu` feature).
-No additional optional feature gates the public resource APIs.
+None.
 
 ### Environment Variables
 
-This specification introduces no feature-specific runtime environment
-variables. GPU-backed unit tests using the shared GPU test helpers can set
-`LAMBDA_REQUIRE_GPU_ADAPTER=1` to require successful GPU initialization.
-See the [GPU test configuration](../../environment-variables.md#rendering-and-gpu-testing)
-for accepted values, failure behavior, and defaults.
+None.
 
 ## Constraints and Rules
 
@@ -336,6 +330,8 @@ RC::SetBindGroup { set: 0, group: dyn_group_id, dynamic_offsets: offsets };
 
 ## Changelog
 
+- 2026-12-21 (v0.5.3) — Clarify feature configuration and remove shared GPU
+  test settings from the environment section.
 - 2026-12-21 (v0.5.2) — Document environment variable applicability
   and Cargo feature requirements.
 - 2026-02-05 (v0.5.1) — Update demo and example references for `demos/`.

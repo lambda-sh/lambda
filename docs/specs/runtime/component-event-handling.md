@@ -3,13 +3,13 @@ title: "Component Event Handling"
 document_id: "component-event-handling-2026-01-10"
 status: "draft"
 created: "2026-01-10T00:00:00Z"
-last_updated: "2026-12-21T22:57:53Z"
-version: "0.1.3"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.4"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "events", "components", "runtime"]
@@ -174,13 +174,11 @@ winit event loop
 
 ### Cargo Features
 
-- This change introduces no new Cargo features and requires no optional
-  feature for component event delivery.
+None.
 
 ### Environment Variables
 
-This specification requires no feature-specific environment variables and
-introduces no changes to environment configuration.
+None.
 
 ## Constraints and Rules
 
@@ -275,6 +273,7 @@ path that demonstrates the implementation.
 
 ## Changelog
 
+- 2026-12-21 (v0.1.4) — Simplify configuration sections without applicable settings.
 - 2026-12-21 (v0.1.3) — Document environment variable applicability.
 - 2026-02-05 (v0.1.2) — Update example references to demo crates under `demos/`.
 - 2026-01-16 (v0.1.1) — Update checklist references and align docs.

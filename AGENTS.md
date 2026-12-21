@@ -126,14 +126,6 @@ focused on higher-level abstractions.
   features they introduce or rely on. The same change MUST also update
   `docs/features.md` with the feature name, owning crate, default state
   (debug or release), summary, and expected runtime cost.
-- Specifications MUST include `Cargo Features` and `Environment Variables`
-  sections. State explicitly when no relevant features or variables apply.
-  For each environment variable that configures behavior in Lambda's Rust
-  crates, including test-only settings, document the owning crate, purpose,
-  accepted values, default, read/write timing, precedence, invalid-value
-  behavior, and availability (including relevant Cargo features or platforms).
-  Changes that introduce, modify, or remove those environment settings
-  MUST update `docs/environment-variables.md` in the same change.
 - In `docs/features.md`, list umbrella features before their constituent
   granular features. Keep the catalog focused on engine library features.
   Document demo-only features and forwarding aliases in demo documentation.

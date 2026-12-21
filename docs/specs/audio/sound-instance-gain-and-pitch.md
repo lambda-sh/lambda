@@ -3,13 +3,13 @@ title: "Sound Instance Gain and Pitch Controls"
 document_id: "audio-sound-instance-gain-pitch-2026-02-15"
 status: "draft"
 created: "2026-02-15T00:00:00Z"
-last_updated: "2026-12-21T22:57:53Z"
-version: "0.1.1"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["spec", "audio", "lambda-rs"]
@@ -204,16 +204,16 @@ Rationale
 
 ### Cargo Features
 
-This specification uses the existing `lambda-rs/audio-playback` feature
-(disabled by default in debug and release), which is also included in the
-`audio` umbrella. It gates the playback API and scheduler. Gain and pitch
-adjustments add work to active playback as described in Performance
-Considerations. No additional Cargo features are introduced.
+| Crate       | Feature          | Status   | Default | Purpose and behavior                                                                                                       | Runtime cost                                     |
+| ----------- | ---------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `lambda-rs` | `audio-playback` | Existing | Off     | Enable the playback API and scheduler that implement instance gain, master volume, and pitch control. Included in `audio`. | Gain and pitch adjustment during active playback |
+
+The feature defaults to off in debug and release. No additional Cargo
+features are introduced.
 
 ### Environment Variables
 
-This specification requires no feature-specific environment variables and
-introduces no changes to environment configuration.
+None.
 
 ## Constraints and Rules
 
@@ -282,6 +282,8 @@ None. This is additive to the playback API.
 
 ## Changelog
 
+- 2026-12-21 (v0.1.2) — Tabulate applicable Cargo features and simplify
+  environment variable declarations.
 - 2026-12-21 (v0.1.1) — Document environment variable applicability
   and Cargo feature requirements.
 - 2026-02-15 (v0.1.0) — Initial draft.

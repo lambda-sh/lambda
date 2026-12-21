@@ -3,13 +3,13 @@ title: "2D Collision Queries and Events"
 document_id: "collision-queries-events-2d-2026-03-25"
 status: "draft"
 created: "2026-03-25T16:39:52Z"
-last_updated: "2026-12-21T22:57:53Z"
-version: "0.1.1"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
@@ -355,20 +355,22 @@ Backend translation
 
 ### Cargo Features
 
-- All public APIs in this work item MUST be gated under the existing umbrella
-  feature `physics-2d` (crate: `lambda-rs`).
-- The platform backend support MUST remain enabled through
-  `lambda-rs-platform/physics-2d`.
-- No additional feature flags are introduced by this specification.
-- `docs/features.md` MUST describe that `physics-2d` now covers:
-  - collision events
-  - collision filtering
-  - point/AABB/raycast queries
+| Crate                | Feature      | Status   | Default | Purpose and behavior                                                                                    | Runtime cost                                           |
+| -------------------- | ------------ | -------- | ------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `lambda-rs`          | `physics-2d` | Existing | Off     | Gate collision event, collision filter, and spatial query APIs through `lambda-rs-platform/physics-2d`. | Event buffering and spatial queries                    |
+| `lambda-rs-platform` | `physics-2d` | Existing | Off     | Enable backend collision event delivery, filtering, and spatial queries.                                | Contact processing, event storage, and query traversal |
+
+Both flags default to off in debug and release. No additional
+Cargo features are introduced.
+
+All public APIs MUST be gated under `lambda-rs/physics-2d`, and platform
+backend support MUST remain enabled through `lambda-rs-platform/physics-2d`.
+`docs/features.md` MUST describe collision events, collision filtering, and
+point, AABB, and raycast queries under `physics-2d`.
 
 ### Environment Variables
 
-This specification requires no feature-specific environment variables and
-introduces no changes to environment configuration.
+None.
 
 ## Constraints and Rules
 
@@ -460,6 +462,8 @@ Manual verification
 
 ## Changelog
 
+- 2026-12-21 (v0.1.2) — Tabulate applicable Cargo features and simplify
+  environment variable declarations.
 - 2026-12-21 (v0.1.1) — Document environment variable applicability.
 - 2026-03-25 0.1.0: Initial draft defining collision events, filters, and
   spatial queries for 2D physics.
