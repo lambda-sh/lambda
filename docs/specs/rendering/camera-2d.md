@@ -3,13 +3,13 @@ title: "Camera Interface and 2D Orthographic Camera"
 document_id: "rendering-camera-2d-2026-12-20"
 status: "living"
 created: "2026-12-20T21:24:46Z"
-last_updated: "2026-12-20T23:42:44Z"
-version: "0.3.0"
+last_updated: "2026-12-21T00:57:14Z"
+version: "0.4.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "a5e7029301fd1444f8fc629c0f9c8e4f07b6d0e6"
+repo_commit: "edbfad605aa58cb5d48aa5f866b3de9b13d3a0a1"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "camera", "2d"]
@@ -25,6 +25,7 @@ tags: ["spec", "rendering", "camera", "2d"]
 - [Architecture Overview](#architecture-overview)
 - [Design](#design)
   - [API Surface](#api-surface)
+    - [Camera binding](#camera-binding)
   - [Rendering and Picking](#rendering-and-picking)
   - [Behavior](#behavior)
     - [Pose and bounds](#pose-and-bounds)
@@ -67,6 +68,8 @@ perspective views used in the demos. This covers the first part of
 **Goals**
 
 - Provide view, projection, and combined matrices for any camera.
+- Provide a reusable vertex-stage camera uniform and bind group through
+  `CameraBinding` for any implementation of `Camera`.
 - Support an orthographic view with a configurable center, rotation, and
   world extent. Preserve square world units across viewport sizes.
 - Convert between world points and physical cursor coordinates, including
@@ -91,8 +94,11 @@ perspective views used in the demos. This covers the first part of
 - **3D behavior.** A public 3D camera, look-at construction, orbit and fly
   movement, and the two-camera example in #83 belong to a later revision.
 
-Camera registration, automatic following, and changes to render commands
-also fall outside this revision.
+Camera registration, automatic following, automatic revision-based
+uniform synchronization ([#227](https://github.com/lambda-sh/lambda/issues/227)),
+and changes to render commands also fall outside this revision. Scene
+framing remains application policy until configurable scaling policies
+are available ([#221](https://github.com/lambda-sh/lambda/issues/221)).
 
 ## Terminology
 
@@ -133,15 +139,22 @@ another target. The application chooses which camera handles a click.
 component pose + zoom + viewport
               |
            Camera2D
-              +-- Camera methods --> view-projection --> uniform --> shader
+              +-- Camera methods --> view-projection --> CameraBinding
+                                                             |
+                                                      uniform --> shader
               +-- screen_to_world(mouse position) --> world point --> hit test
 ```
 
 `lambda-rs` owns the camera math in `lambda::render::camera`. It uses
 ordinary arrays and borrows no window, device, or render context. The
+[`CameraBinding`](../../../crates/lambda-rs/src/render/camera/binding.rs)
+owns the reusable vertex uniform and its layout. The render context owns
+the registered bind group. Applications select a camera, upload the
+matrix when the view changes, then bind the result in the scene pass.
+This puts the common GPU setup in the engine while leaving framing,
+viewport selection, and update scheduling to the component. The
 existing encoder and `lambda-rs-platform` apply the viewport and submit
-the application's draws. These operations require no camera-specific
-platform API.
+draws through existing buffer and bind group APIs.
 
 The shared interface describes what a renderer reads. A future `Camera3D`
 can supply an inverse 3D pose and a perspective projection with the same
@@ -234,24 +247,69 @@ impl Camera2D {
 }
 ```
 
+#### Camera binding
+
+`CameraBinding` is available in `lambda::render::camera`.
+
+```rust
+impl CameraBinding {
+  pub fn new(context: &mut RenderContext) -> Result<Self, &'static str>;
+  pub fn layout(&self) -> &BindGroupLayout;
+  pub fn upload<C: Camera + ?Sized>(
+    &self, context: &RenderContext, camera: &C,
+  ) -> Result<(), &'static str>;
+  pub fn bind(&self, set: u32) -> RenderCommand;
+}
+```
+
+- `new` MUST create one CPU-visible 64-byte uniform initialized to zero,
+  a vertex-stage layout with a single non-dynamic uniform at binding
+  zero, and a bind group registered with the supplied render context.
+  The application MUST upload a valid view before drawing.
+- `layout` borrows that layout for pipeline construction. `bind(set)`
+  returns a `SetBindGroup` command with an empty dynamic offset list.
+  The caller MUST record it inside a pass after setting a compatible
+  pipeline whose group at that set index uses the layout.
+- `upload` MUST read the combined camera matrix once, transpose it
+  to column-major shader layout, and write it at byte offset zero.
+  Each upload uses the existing buffer. `CameraBinding` works with any
+  concrete or borrowed trait-object camera.
+- Use the same render context for creation, upload, pipeline creation,
+  and command submission. The registered group remains owned by the
+  render context for its lifetime. Dropping the binding releases its
+  own buffer and layout references.
+- Upload before submitting the draws that use the view. The queue
+  write updates the referenced uniform rather than a copy in each
+  command. If two views require different matrices in one submission,
+  use separate bindings so the last upload cannot overwrite the first
+  view's data. The application determines when a new upload is needed.
+
 ### Rendering and Picking
 
-This example uses a uniform buffer created with `Properties::CPU_VISIBLE`
-and space for one 64-byte matrix at offset zero. The vertex shader
-multiplies that matrix by `vec4(world_position, 0.0, 1.0)` for a 2D input.
-The component passes `camera.viewport().clone()` to the render pass.
-The [generic upload helper](#performance-considerations) accepts either
-a concrete camera or a borrowed trait object.
+The vertex shader declares the uniform using the set selected for the
+pipeline and binding zero.
+
+```glsl
+layout(set = 0, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
+
+// In the vertex shader's main function:
+gl_Position = camera.view_projection * vec4(world_position, 0.0, 1.0);
+```
+
+The component uses the same camera's viewport for the render pass and
+the world-to-screen and screen-to-world calculations.
 
 ```rust
 use lambda::{
   events::Mouse,
-  math::matrix::Matrix,
   render::{
-    buffer::Buffer,
-    camera::{Camera, Camera2D, Camera2DBuilder, Camera2DError},
+    camera::{Camera, Camera2D, Camera2DBuilder, Camera2DError, CameraBinding},
+    command::RenderCommand,
+    pipeline::RenderPipelineBuilder,
     viewport::ViewportBuilder,
-    RenderContext,
+    RenderContext, ResourceId,
   },
 };
 
@@ -265,13 +323,31 @@ fn scene_camera(context: &RenderContext) -> Result<Camera2D, Camera2DError> {
     .build(&viewport);
 }
 
-fn write_camera<C: Camera + ?Sized>(
+fn scene_binding(context: &mut RenderContext) -> Result<CameraBinding, &'static str> {
+  let binding = CameraBinding::new(context)?;
+  // Add scene shaders and other pipeline resources as needed.
+  let _pipeline = RenderPipelineBuilder::new().with_layouts(&[binding.layout()]);
+  return Ok(binding);
+}
+
+fn draw<C: Camera + ?Sized>(
   camera: &C,
   context: &RenderContext,
-  uniform: &Buffer,
-) -> Result<(), &'static str> {
-  let columns = camera.view_projection_matrix().transpose();
-  return uniform.try_write_value(context.gpu(), 0, &columns);
+  binding: &CameraBinding,
+  render_pass: ResourceId,
+  pipeline: ResourceId,
+) -> Result<Vec<RenderCommand>, &'static str> {
+  binding.upload(context, camera)?;
+  return Ok(vec![
+    RenderCommand::BeginRenderPass {
+      render_pass,
+      viewport: camera.viewport().clone(),
+    },
+    RenderCommand::SetPipeline { pipeline },
+    binding.bind(0),
+    RenderCommand::Draw { vertices: 0..3, instances: 0..1 },
+    RenderCommand::EndRenderPass,
+  ]);
 }
 
 fn press_position(
@@ -298,7 +374,7 @@ The component coordinates input and rendering in three steps.
    the next pan cannot change which world point the player clicked.
    Store the world point for a marker, or store the selected object's
    handle if the marker should follow a moving object.
-3. In `on_render`, call `write_camera` for the updated view and use its
+3. In `on_render`, call `binding.upload` for the updated view and use its
    viewport for the draw. If the application prepares the next view
    before processing clicks on the displayed image, keep the camera
    that produced that image available for picking.
@@ -528,6 +604,11 @@ intermediate or a result outside the finite `f32` range. The caller can
 skip that sample or adjust the view. Failed conversions leave the camera
 usable. No camera operation may panic on invalid numeric input.
 
+Binding construction propagates buffer creation errors. Upload propagates
+buffer write errors through `Result<(), &'static str>`. The caller can
+skip a draw and retry the upload. The same device and resource
+compatibility rules as the existing render resource APIs apply.
+
 ### Cargo Features
 
 The camera module is part of `lambda-rs` in debug and release, including
@@ -548,7 +629,7 @@ The camera module is part of `lambda-rs` in debug and release, including
 
 ## Performance Considerations
 
-**Camera requirements**
+**Camera math requirements**
 
 - Construction, updates, matrix reads, and single-point conversions MUST
   each take constant time and space.
@@ -559,6 +640,10 @@ The camera module is part of `lambda-rs` in debug and release, including
 - **Matrix reuse.** Renderers SHOULD read the combined matrix once per
   view change and share it across draws. For 10,000 sprites sharing one
   view, the example needs one matrix query and one 64-byte upload.
+  `CameraBinding` allocates GPU resources once at construction and
+  reuses them across uploads. Each explicit upload reads, transposes,
+  and queues exactly one matrix. The camera math's allocation guarantee
+  excludes resource creation, queue writes, and render command storage.
 - **Caching.** `Camera2D` stores 192 bytes of matrices and 16 bytes for
   the sine and cosine. A successful edit recomputes these together.
   Repeated reads and picks then require no trigonometry.
@@ -569,7 +654,7 @@ The camera module is part of `lambda-rs` in debug and release, including
 
 **Dispatch trade-offs**
 
-The `write_camera<C: Camera + ?Sized>` helper supports both call forms.
+The `CameraBinding::upload<C: Camera + ?Sized>` method supports both call forms.
 
 - **Static dispatch.** With `&Camera2D`, Rust selects the implementation
   at compile time. The compiler can inline calls and may generate a
@@ -608,8 +693,13 @@ forms in a release benchmark before assigning a timing cost.
   rendering and picking. The demo also shows partial clipping. Its
   [callback tests](../../../demos/render/src/bin/camera_2d/tests.rs)
   cover startup, resizing, and selection across view changes.
+- [x] [Camera binding GPU tests](../../../crates/lambda-rs/src/render/camera/binding.rs)
+  exercise reusable matrix uniforms, supplied layouts and commands,
+  independent groups, concrete and trait-object uploads, and successful
+  draws using bind group index one. The rendering and physics demo
+  helpers use this public API.
 - [x] All [scene demos](../../../demos/README.md) use the camera interface
-  through the [shared bindings](../../../demos/shared/camera.rs)
+  through the [shared framing helper](../../../demos/shared/camera.rs)
   or [perspective adapter](../../../demos/render/src/perspective.rs).
   The [existing scene helpers](../../../crates/lambda-rs/src/render/scene_math.rs)
   remain available to applications.
@@ -659,6 +749,13 @@ a device.
   scales. Failed updates preserve the prior matrices and picks.
 - **Allocations.** Expect zero camera allocations during construction,
   updates, matrix reads, and 10,000 point conversions.
+- **Camera binding.** On a supported GPU, construct two bindings and
+  upload different views using concrete and trait-object calls. Verify
+  their group handles are distinct, the layout uses no dynamic offsets,
+  repeated uploads reuse the registered group, and each binding encodes
+  and submits a draw through its compatible pipeline. Set
+  `LAMBDA_REQUIRE_GPU_ADAPTER=1` to require a real GPU during this test.
+  The camera demo verifies visible matrix orientation and picking.
 - **Compatibility.** Existing `scene_math` tests and Rustdoc examples
   pass. All migrated demos build with their supported features.
 
@@ -674,6 +771,7 @@ cargo +nightly fmt --all
 cargo test -p lambda-rs
 cargo test -p lambda-rs --no-default-features
 cargo test -p lambda-rs --release camera
+LAMBDA_REQUIRE_GPU_ADAPTER=1 cargo test -p lambda-rs --lib camera_binding
 cargo test --workspace
 cargo build -p lambda-rs --examples
 cargo build -p lambda-demos-render --bins --features input-mapping
@@ -732,7 +830,10 @@ for its viewport should use those pixel dimensions directly.
 - Use `Camera2D` for the 2D rendering, input, and physics scenes. Convert
   scene geometry to world coordinates and choose a zoom that frames the
   scene. Replace hand-written projection and picking math. Preserve
-  simulation units and apply the camera once per scene pass. A full-screen
+  simulation units and apply the camera once per scene pass. Use the
+  public `CameraBinding` to upload and bind the common view-projection
+  uniform. The shared demo `SceneCamera` retains its two-unit fitting
+  policy. A full-screen
   post-processing pass samples the rendered image directly to avoid
   transforming it twice.
 - Route `immediates`, `uniform_buffer_triangle`, `textured_cube`, and
@@ -745,6 +846,9 @@ for its viewport should use those pixel dimensions directly.
   and audio-only examples have no scene to project.
 
 ## Changelog
+
+- 2026-12-21 (v0.4.0) — Promote the reusable camera uniform and bind group
+  to the public `CameraBinding` API and describe submission ordering.
 
 - 2026-12-20 (v0.3.0) — Document the implemented cameras, migrated
   scenes, implementation evidence, and physical surface sizing at startup.

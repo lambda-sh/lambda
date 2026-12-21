@@ -1,120 +1,20 @@
-//! Camera uniforms shared by the rendering and physics demos.
+//! Scene framing shared by the rendering and physics demos.
 
 #![allow(clippy::needless_return)]
 
-use lambda::{
-  math::matrix::Matrix,
-  render::{
-    bind::{
-      BindGroupBuilder,
-      BindGroupLayout,
-      BindGroupLayoutBuilder,
-      BindingVisibility,
-    },
-    buffer::{
-      Buffer,
-      BufferBuilder,
-      Properties,
-      Usage,
-    },
-    camera::{
-      Camera,
-      Camera2D,
-      Camera2DBuilder,
-      Camera2DError,
-    },
-    command::RenderCommand,
-    viewport::Viewport,
-    RenderContext,
-    ResourceId,
+use lambda::render::{
+  bind::BindGroupLayout,
+  camera::{
+    Camera,
+    Camera2D,
+    Camera2DBuilder,
+    Camera2DError,
+    CameraBinding,
   },
+  command::RenderCommand,
+  viewport::Viewport,
+  RenderContext,
 };
-
-/// One vertex-stage view-projection matrix shared by every draw in a view.
-pub struct CameraBinding {
-  /// Layout at binding zero, shared with the scene pipeline.
-  layout: BindGroupLayout,
-  /// The view's 64-byte column-major uniform.
-  uniform: Buffer,
-  /// Bind group registered with the owning render context.
-  group: ResourceId,
-}
-
-impl CameraBinding {
-  /// Allocates a camera binding. Upload a view before its first draw.
-  ///
-  /// # Arguments
-  /// - `context`: Owner of the bind group and rendering device.
-  ///
-  /// # Returns
-  /// A reusable uniform and its binding resources.
-  ///
-  /// # Errors
-  /// Returns the buffer creation error if the uniform cannot be built.
-  pub fn new(context: &mut RenderContext) -> Result<Self, &'static str> {
-    let layout = BindGroupLayoutBuilder::new()
-      .with_uniform(0, BindingVisibility::Vertex)
-      .build(context.gpu());
-    let uniform = BufferBuilder::new()
-      .with_usage(Usage::UNIFORM)
-      .with_properties(Properties::CPU_VISIBLE)
-      .with_label("view-projection")
-      .build(context.gpu(), vec![[[0.0_f32; 4]; 4]])?;
-    let group = BindGroupBuilder::new()
-      .with_layout(&layout)
-      .with_uniform(0, &uniform, 0, None)
-      .build(context.gpu());
-
-    return Ok(Self {
-      layout,
-      uniform,
-      group: context.attach_bind_group(group),
-    });
-  }
-
-  /// Borrows the vertex uniform layout for pipeline construction.
-  ///
-  /// # Returns
-  /// The layout used to create this bind group.
-  pub fn layout(&self) -> &BindGroupLayout {
-    return &self.layout;
-  }
-
-  /// Writes one matrix for all draws using the supplied view.
-  ///
-  /// # Arguments
-  /// - `context`: Render context that owns this binding.
-  /// - `camera`: Camera whose viewport will be used by the scene pass.
-  ///
-  /// # Returns
-  /// Success when the uniform is ready for the draw.
-  ///
-  /// # Errors
-  /// Returns the buffer write error so callers can skip this view.
-  pub fn upload<C: Camera + ?Sized>(
-    &self,
-    context: &RenderContext,
-    camera: &C,
-  ) -> Result<(), &'static str> {
-    let columns = camera.view_projection_matrix().transpose();
-    return self.uniform.try_write_value(context.gpu(), 0, &columns);
-  }
-
-  /// Binds this view for subsequent scene draws.
-  ///
-  /// # Arguments
-  /// - `set`: Group index declared by the scene shader.
-  ///
-  /// # Returns
-  /// The bind command for the active render pass.
-  pub fn bind(&self, set: u32) -> RenderCommand {
-    return RenderCommand::SetBindGroup {
-      set,
-      group: self.group,
-      dynamic_offsets: Vec::new(),
-    };
-  }
-}
 
 /// Frames the two-unit square centered at the world origin.
 ///

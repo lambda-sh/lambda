@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-20T23:40:56Z"
-version: "0.2.2"
+last_updated: "2026-12-21T00:43:59Z"
+version: "0.3.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "a5e7029301fd1444f8fc629c0f9c8e4f07b6d0e6"
+repo_commit: "edbfad605aa58cb5d48aa5f866b3de9b13d3a0a1"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -36,7 +36,7 @@ demos/
   minimal/  # Smallest window + render context demo
   physics/  # Physics demos (2D rigid bodies, colliders)
   render/   # Rendering demos (validation flags, advanced passes)
-  shared/   # Camera bindings used by rendering and physics demos
+  shared/   # Camera framing shared by rendering and physics demos
 ```
 
 ## Running Demos
@@ -86,6 +86,18 @@ cargo run -p lambda-demos-render --bin triangle --features validation
 cargo run -p lambda-demos-render --bin triangle --features validation-strict
 cargo run -p lambda-demos-render --bin triangle --features validation-all
 ```
+
+### Camera resources
+
+The 2D rendering and physics scenes use
+[`lambda::render::camera::CameraBinding`](../crates/lambda-rs/src/render/camera/binding.rs)
+for the view uniform. Add its layout when building a pipeline, upload
+the current camera when the view changes, and record its bind command
+before scene draws. The demos share a [framing helper](shared/camera.rs)
+that adjusts zoom to fit a two-unit square during resize.
+
+The perspective examples continue to demonstrate their explicit
+model-view-projection data paths through the shared camera interface.
 
 ### Physics scenes
 
@@ -194,6 +206,9 @@ selection on each wakeup. Continuous motion requires regular updates.
 - `cargo build -p <demo-package>` MUST build the selected demo crate.
 
 ## Changelog
+
+- 0.3.0 (2026-12-21) — Use the public camera binding in the 2D rendering,
+  input, and physics scenes.
 
 - 0.2.2 (2026-12-20) — Check startup and reset on scaled displays.
 

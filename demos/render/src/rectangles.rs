@@ -3,7 +3,10 @@
 #![allow(clippy::needless_return)]
 
 use lambda::render::{
-  camera::Camera,
+  camera::{
+    Camera,
+    CameraBinding,
+  },
   command::RenderCommand,
   pipeline::{
     CullingMode,
@@ -19,8 +22,6 @@ use lambda::render::{
   RenderContext,
   ResourceId,
 };
-
-use crate::camera::CameraBinding;
 
 /// Each draw supplies color, world center, and half-extents in eight floats.
 const VERTEX: &str = r#"

@@ -30,24 +30,47 @@
 //! # Ok::<(), lambda::render::camera::Camera2DError>(())
 //! ```
 //!
-//! For each changed view, upload one transposed matrix to a CPU-visible
-//! 64-byte uniform. Pass the same camera's viewport to the render pass.
+//! Use [`CameraBinding`] to allocate a vertex-stage uniform, include its
+//! layout in the pipeline at the chosen set index, and upload the camera's
+//! matrix when the view changes.
 //!
 //! ```no_run
-//! use lambda::{
-//!   math::matrix::Matrix,
-//!   render::{buffer::Buffer, camera::Camera, RenderContext},
+//! use lambda::render::{
+//!   camera::{Camera, CameraBinding},
+//!   command::RenderCommand,
+//!   pipeline::RenderPipelineBuilder,
+//!   RenderContext, ResourceId,
 //! };
 //!
-//! fn write_camera<C: Camera + ?Sized>(
-//!   camera: &C,
+//! fn setup(context: &mut RenderContext) -> Result<CameraBinding, &'static str> {
+//!   let binding = CameraBinding::new(context)?;
+//!   // Configure the remaining pipeline resources and shaders as needed.
+//!   let _pipeline = RenderPipelineBuilder::new().with_layouts(&[binding.layout()]);
+//!   return Ok(binding);
+//! }
+//!
+//! fn draw<C: Camera + ?Sized>(
 //!   context: &RenderContext,
-//!   uniform: &Buffer,
-//! ) -> Result<(), &'static str> {
-//!   let columns = camera.view_projection_matrix().transpose();
-//!   return uniform.try_write_value(context.gpu(), 0, &columns);
+//!   camera: &C,
+//!   binding: &CameraBinding,
+//!   render_pass: ResourceId,
+//!   pipeline: ResourceId,
+//! ) -> Result<Vec<RenderCommand>, &'static str> {
+//!   binding.upload(context, camera)?;
+//!   return Ok(vec![
+//!     RenderCommand::BeginRenderPass {
+//!       render_pass,
+//!       viewport: camera.viewport().clone(),
+//!     },
+//!     RenderCommand::SetPipeline { pipeline },
+//!     binding.bind(0),
+//!     RenderCommand::Draw { vertices: 0..3, instances: 0..1 },
+//!     RenderCommand::EndRenderPass,
+//!   ]);
 //! }
 //! ```
+//! The vertex shader declares a `mat4` uniform at `layout(set = 0, binding = 0)`
+//! and multiplies it by the homogeneous world position.
 
 use crate::{
   math::matrix::Matrix,
@@ -57,7 +80,9 @@ use crate::{
   },
 };
 
+mod binding;
 mod error;
+pub use binding::CameraBinding;
 pub use error::Camera2DError;
 
 /// Supplies a consistent viewport and transforms for a scene.
