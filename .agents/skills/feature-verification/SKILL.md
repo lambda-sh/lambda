@@ -70,6 +70,23 @@ and the targeted feature regression checks. Check
 configurations. Identify affected tests or branches that CI would omit.
 Adjust CI within the requested scope when needed, or report the gap.
 
+## Verify Rustdoc and readability
+
+Review new and changed functions and methods at every visibility, including
+private helpers, `pub(super)`, `pub(crate)`, and `pub(in ...)`. Include test
+helpers, examples, and demos. Apply the same spacing and readability checks
+throughout the change.
+
+- Compare the summary and `# Arguments` with the signature. Check every
+  parameter name, unit, and constraint, excluding the `self` receiver.
+- Check `# Returns` against each non-unit result and `# Errors` against
+  each `Result` failure path. Review `# Panics` and `# Safety` against the
+  implementation and the requirements in `AGENTS.md`.
+- Build the affected crates with `cargo doc --no-deps --document-private-items`
+  and the relevant features. Also inspect source for items excluded from
+  that build. A successful build or a summary alone cannot establish
+  section completeness. Report any remaining gaps and their locations.
+
 ## Assess coverage and performance
 
 When measuring coverage, use `cargo-llvm-cov` with the relevant feature

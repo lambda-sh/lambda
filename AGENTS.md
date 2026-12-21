@@ -82,18 +82,24 @@ focused on higher-level abstractions.
 
 ### Rustdoc Requirements
 
-- All public functions, methods, and types MUST have Rustdoc comments.
-- Non-trivial private helper functions SHOULD have Rustdoc comments.
+- All functions, methods, and types MUST have Rustdoc comments. The same
+  documentation, formatting, and readability rules apply to private items,
+  restricted visibility (`pub(super)`, `pub(crate)`, and `pub(in ...)`),
+  and public items.
 - Document new and changed public and private types, including struct
   fields and enum variants. Explain each field's or variant's purpose,
   ownership or lifetime constraints, units, and invariants where relevant.
 - Document test intent, including what behavior or regression each test
   verifies.
-- Rustdoc for new or changed APIs MUST follow this structure:
+- Every new or changed function and method, including helpers in tests,
+  examples, and demos, MUST include the following applicable sections in
+  order. Omit empty sections.
   - One-line summary sentence describing behavior.
   - Optional paragraph describing nuances, constraints, or invariants.
-  - `# Arguments` section documenting each parameter.
-  - `# Returns` section describing the return value.
+  - `# Arguments` documenting each parameter by name, excluding the
+    `self` receiver. Explain any units, bounds, and ownership requirements.
+  - `# Returns` describing the result for non-unit return types. Explain
+    what `None`, each Boolean outcome, or a successful `Result` means.
   - `# Errors` section for `Result`-returning APIs describing failure cases.
   - `# Panics` section only if the implementation can panic. Prefer avoiding
     panics in library code.
