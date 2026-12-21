@@ -10,6 +10,111 @@ use serde_json::{
   Value,
 };
 
+/// Preserve cumulative totals while exposing every unavailable detail span.
+/// A change in an unsaved window invalidates the older counter sample.
+#[test]
+fn rolling_detail_requires_contiguous_counter_history() {
+  let root = std::env::temp_dir()
+    .join(format!("lambda-disjoint-{}", std::process::id()));
+  fs::create_dir_all(&root).unwrap();
+  let mut summary: Value =
+    serde_json::from_slice(include_bytes!("fixtures/summary.json")).unwrap();
+  summary["capture_count"] = json!(2);
+  summary["metrics"].as_array_mut().unwrap().push(json!({
+    "id": 4, "key": "state", "stream": "application",
+    "kind": "counter", "unit": "count", "aggregation": "last"
+  }));
+  summary["metrics"].as_array_mut().unwrap().push(json!({
+    "id": 5, "key": "ready", "stream": "application",
+    "kind": "marker", "unit": "events", "aggregation": "count"
+  }));
+  fs::write(root.join("summary.json"), summary.to_string()).unwrap();
+  for (second, expected) in
+    [(8_000_000, false), (4_000_000, true), (3_000_000, true)]
+  {
+    let mut entries = Vec::new();
+    for (number, start, end, event) in [
+      (
+        1,
+        1_000_000,
+        4_000_000,
+        json!({
+          "ph": "C", "tid": 1, "ts": 2000, "name": "state",
+          "args": {"value": 1}, "lambda": {"metric": 4}
+        }),
+      ),
+      (
+        2,
+        second,
+        10_000_000,
+        json!({
+          "ph": "I", "tid": 1, "ts": 9000, "name": "ready",
+          "lambda": {"metric": 5}
+        }),
+      ),
+    ] {
+      let file = format!("captures/{number}/trace.json");
+      fs::create_dir_all(root.join(&file).parent().unwrap()).unwrap();
+      let trace = json!({
+        "lambda": {"version": 1, "session": 73, "time_unit": "ns"},
+        "traceEvents": [event]
+      });
+      fs::write(root.join(&file), trace.to_string()).unwrap();
+      entries.push(json!({
+        "path": file, "start_ns": start, "end_ns": end,
+        "complete": true, "gpu_pending": false
+      }));
+    }
+    fs::write(
+      root.join("index.json"),
+      json!({"version": 1, "session": 73, "captures": entries}).to_string(),
+    )
+    .unwrap();
+    let reader = SessionReader::open(&root).unwrap();
+    let mut output = Vec::new();
+    reader
+      .export_trace(8_000_000..10_000_000, &mut output)
+      .unwrap();
+    let result: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+      result["traceEvents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|event| event["ph"] == "C"),
+      expected
+    );
+    output.clear();
+    reader.export_trace(0..12_000_000, &mut output).unwrap();
+    let result: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(result["lambda"]["gaps"], json!([]));
+    let spans: Vec<_> = result["lambda"]["coverage"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .filter(|span| {
+        span["stream"] == "application" && span["status"] == "expired"
+      })
+      .map(|span| {
+        (
+          span["start_ns"].as_u64().unwrap(),
+          span["end_ns"].as_u64().unwrap(),
+        )
+      })
+      .collect();
+    let mut expired = vec![(0, 1_000_000), (10_000_000, 12_000_000)];
+    if !expected {
+      expired.insert(1, (4_000_000, 8_000_000));
+      assert!(reader
+        .export_trace(5_000_000..7_000_000, &mut Vec::new())
+        .is_err());
+    }
+    assert_eq!(spans, expired);
+    assert!(reader.summary().gaps.is_empty());
+  }
+  fs::remove_dir_all(root).unwrap();
+}
+
 /// Reader-only input from the original microsecond-only format. Simulate
 /// overlapping rolling saves and verify the number of identical markers.
 #[test]

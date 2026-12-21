@@ -1,6 +1,8 @@
 //! Half-open Chrome Trace export on the reader side. Keep integer session
 //! clocks through selection and convert only the viewer's fields to µs.
 
+mod retention;
+
 use std::{
   collections::{
     BTreeMap,
@@ -20,7 +22,6 @@ use crate::{
   MetricKind,
   ReadError,
   SessionReader,
-  Timestamp,
 };
 
 type CounterKey = (u64, u64);
@@ -245,6 +246,8 @@ impl SessionReader {
       .iter()
       .any(|metric| metric.kind == MetricKind::Counter);
     let mut retained = false;
+    let mut windows = Vec::new();
+    let mut segmented = false;
     for entry in &self.index().captures {
       if entry.start_ns >= range.end
         || (entry.end_ns <= range.start && !counters)
@@ -261,9 +264,15 @@ impl SessionReader {
         continue;
       };
       retained |= overlap;
+      segmented |= entry.path.ends_with(".lps");
+      windows.push(entry.start_ns..entry.end_ns);
       window.pending |= overlap && entry.gpu_pending;
       window.collect(trace, &range, &self.root.join(&entry.path))?;
     }
+    let unavailable =
+      retention::unavailable(range.end, &windows, &window.missing, segmented);
+    retention::filter_counters(&mut window, summary, range.start, &unavailable);
+    window.missing.retain(|gap| gap.end > range.start);
     window.finish(&range, range.start == 0 && range.end == summary.elapsed_ns);
     if !retained || (window.events.is_empty() && window.passes.is_empty()) {
       return Err(ReadError::new(
@@ -272,12 +281,7 @@ impl SessionReader {
          or capture it again",
       ));
     }
-    let mut coverage = summary.coverage.clone();
-    coverage.retain_mut(|span| {
-      span.start_ns = Timestamp(span.start_ns.0.max(range.start));
-      span.end_ns = Timestamp(span.end_ns.0.min(range.end));
-      return span.start_ns < span.end_ns;
-    });
+    let coverage = retention::coverage(summary, &range, &unavailable);
     // A loss count describes its whole original interval. Do not
     // manufacture a count for just the overlapping fraction.
     let gaps: Vec<_> = summary
