@@ -108,9 +108,33 @@ pub enum DrawSupport {
   Mixed,
 }
 
+/// Maximum number of individually timed draws per submission.
+pub const DRAW_LIMIT: u32 = 64;
+
+/// Measurements for one draw position under a pass label.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DrawTotals {
+  /// Number of valid timestamp pairs.
+  pub measured: u64,
+  /// Sum of valid device durations in nanoseconds.
+  pub total_ns: u64,
+  /// Missing or invalid results at this position.
+  pub missing: u64,
+}
+
+fn is_zero(count: &u64) -> bool {
+  return *count == 0;
+}
+
 /// Final pass totals grouped by render pass label.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GpuTotals {
+  /// Optional detail grouped by one-based draw number.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub draws: BTreeMap<u32, DrawTotals>,
+  /// Number of encoded draws beyond the device query budget.
+  #[serde(default, skip_serializing_if = "is_zero")]
+  pub exhausted_draws: u64,
   /// Negotiated capability when requested. Older sessions omit this field.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub draw_support: Option<DrawSupport>,
@@ -367,6 +391,16 @@ impl Summary {
         || label.len() > 256
         || (totals.measured == 0) != (totals.total_ns == 0)
         || totals.total_ns < totals.measured
+        || ((!totals.draws.is_empty() || totals.exhausted_draws != 0)
+          && !matches!(
+            totals.draw_support,
+            Some(DrawSupport::Available | DrawSupport::Mixed)
+          ))
+        || totals.draws.iter().any(|(draw, value)| {
+          !(1..=DRAW_LIMIT).contains(draw)
+            || (value.measured == 0) != (value.total_ns == 0)
+            || value.total_ns < value.measured
+        })
       {
         return Err(SummaryError::Invalid(format!(
           "invalid pass totals for {label}"

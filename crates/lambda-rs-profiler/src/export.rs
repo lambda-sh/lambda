@@ -39,7 +39,7 @@ struct Window {
   carried: BTreeMap<CounterKey, (u64, Value)>,
   at_start: BTreeSet<CounterKey>,
   events: Vec<Selected>,
-  passes: BTreeMap<(u64, u64), Value>,
+  passes: BTreeMap<(u64, u64, Option<u64>), Value>,
   seen: BTreeSet<(String, usize)>,
   pending: bool,
   missing: Vec<Range<u64>>,
@@ -157,10 +157,9 @@ impl Window {
         event,
       });
     }
-    for pass in trace["lambda"]["gpu_passes"]
-      .as_array()
+    for pass in ["gpu_passes", "gpu_draws"]
       .into_iter()
-      .flatten()
+      .flat_map(|key| trace["lambda"][key].as_array().into_iter().flatten())
     {
       let key = pass["submission"]
         .as_u64()
@@ -170,7 +169,9 @@ impl Window {
         .as_u64()
         .is_none_or(|time| range.contains(&time))
       {
-        self.passes.insert(key, pass.clone());
+        self
+          .passes
+          .insert((key.0, key.1, pass["draw"].as_u64()), pass.clone());
       }
     }
     return Ok(());
@@ -284,7 +285,11 @@ impl SessionReader {
       .iter()
       .filter(|gap| gap.first.0 < range.end && gap.last.0 >= range.start)
       .collect();
-    let metadata = json!({
+    let (draws, passes): (Vec<_>, Vec<_>) = window
+      .passes
+      .into_values()
+      .partition(|value| value.get("draw").is_some());
+    let mut metadata = json!({
       "version": 1,
       "time_unit": "ns",
       "session": summary.session,
@@ -297,8 +302,11 @@ impl SessionReader {
       "metrics": summary.metrics,
       "coverage": coverage,
       "gaps": gaps,
-      "gpu_passes": window.passes.into_values().collect::<Vec<_>>()
+      "gpu_passes": passes
     });
+    if !draws.is_empty() {
+      metadata["gpu_draws"] = Value::Array(draws);
+    }
     let mut write = || -> std::io::Result<()> {
       output.write_all(b"{\"traceEvents\":[")?;
       for (index, entry) in window

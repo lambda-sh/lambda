@@ -789,6 +789,15 @@ impl Capture {
       last: pass.submitted,
       count: 1,
     };
+    if !pass.valid_identity() {
+      return self.loss(gap);
+    }
+    if pass.exhausted_draws != 0 {
+      self.loss(Gap {
+        count: u64::from(pass.exhausted_draws),
+        ..gap
+      });
+    }
     if self.summary.gpu.len() == 1024
       && !self.summary.gpu.contains_key(&pass.label)
     {

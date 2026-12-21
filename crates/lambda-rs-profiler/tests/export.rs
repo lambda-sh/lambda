@@ -29,8 +29,17 @@ fn reader_only_clips_legacy_timestamps_and_deduplicates_windows() {
     "ph": "X", "name": "game.update", "tid": 1, "ts": 0, "dur": 12000,
     "pid": 1, "lambda": {"scope": 1, "metric": 1, "frame": 1}
   });
+  // Overlap must deduplicate each draw independently of its neighbors.
+  let draws = [1, 2].map(|draw| {
+    json!({
+      "session":73,"frame":1,"submission":2,"pass":1,"draw":draw,
+      "submitted_ns":1000500,"label":"world","draw_support":"available",
+      "status":"measured","duration_ns":30*draw
+    })
+  });
   let trace = json!({
-    "lambda": {"version": 1, "session": 73, "time_unit": "ns"},
+    "lambda": {"version": 1, "session": 73, "time_unit": "ns",
+               "gpu_draws":draws},
     "traceEvents": [scope, marker, marker]
   });
   let mut entries = Vec::new();
@@ -52,6 +61,7 @@ fn reader_only_clips_legacy_timestamps_and_deduplicates_windows() {
     .unwrap();
   let output: Value = serde_json::from_slice(&bytes).unwrap();
   let events = output["traceEvents"].as_array().unwrap();
+  assert_eq!(output["lambda"]["gpu_draws"], json!(draws));
   assert_eq!(events.len(), 3);
   assert_eq!(events[0]["dur"], 0.5);
   assert_eq!(events[0]["ts"], 1000.25);
@@ -117,7 +127,7 @@ mod segments {
       if !self.1 {
         if let Some(&session) = self.0.get() {
           self.1 = true;
-          receive(GpuPass {
+          let pass = GpuPass {
             session,
             frame: FrameId(700),
             thread: ThreadId(1),
@@ -125,9 +135,22 @@ mod segments {
             submission: 1,
             pass: 1,
             label: "world".into(),
+            draw: None,
+            exhausted_draws: 0,
             draw_support: None,
             result: PassResult::Measured { duration_ns: 77 },
-          });
+          };
+          receive(pass.clone());
+          for draw in 1..=2 {
+            receive(GpuPass {
+              draw: Some(draw),
+              draw_support: Some(lambda_profiler::DrawSupport::Available),
+              result: PassResult::Measured {
+                duration_ns: u64::from(draw) * 10,
+              },
+              ..pass.clone()
+            });
+          }
         }
       }
       return !self.1;
@@ -249,6 +272,14 @@ mod segments {
     assert_eq!(events[6]["name"], "tick");
     assert_eq!(actual["lambda"]["gaps"], expected["lambda"]["gaps"]);
     let passes = actual["lambda"]["gpu_passes"].as_array().unwrap();
+    let draws = actual["lambda"]["gpu_draws"].as_array().unwrap();
+    assert_eq!(draws.len(), 2);
+    assert_eq!(draws[0]["duration_ns"], 10);
+    assert_eq!(draws[1]["draw"], 2);
+    assert_eq!(draws[1]["duration_ns"], 20);
+    let frame = reader.frame(reader.index().session, FrameId(700)).unwrap();
+    assert_eq!(frame.draws, *draws);
+    assert_eq!(frame.passes.len(), 1);
     assert_eq!(passes.len(), 1);
     assert_eq!(passes[0]["duration_ns"], 77);
     assert_eq!(passes[0]["submitted_ns"], 47 * SECOND);

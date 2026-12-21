@@ -21,6 +21,11 @@ use super::gpu::PassTimestampSupport;
 pub const SUBMISSIONS: usize = 64;
 /// Maximum number of pass pairs resolved together.
 pub const PASSES: usize = 32;
+#[cfg(feature = "profile-gpu-draw-timestamps")]
+mod draw;
+#[cfg(feature = "profile-gpu-draw-timestamps")]
+pub use draw::DRAWS;
+
 const QUERIES: u32 = 2 * PASSES as u32;
 const POOL_QUERIES: u32 = SUBMISSIONS as u32 * QUERIES;
 const _: () = assert!(POOL_QUERIES <= wgpu::QUERY_SET_MAX_QUERIES);
@@ -32,6 +37,8 @@ const FAILED: u8 = 2;
 struct Slot {
   busy: AtomicBool,
   queries: wgpu::QuerySet,
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
+  draws: Option<wgpu::QuerySet>,
   first_query: u32,
   resolve: wgpu::Buffer,
   readback: wgpu::Buffer,
@@ -59,10 +66,21 @@ impl Pool {
     else {
       return None;
     };
+    let size = u64::from(QUERIES) * 8;
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    let detail = device
+      .features()
+      .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    let size = if detail {
+      size + DRAWS as u64 * 16
+    } else {
+      size
+    };
     let buffer = |label, usage| {
       return device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
-        size: u64::from(QUERIES) * 8,
+        size,
         usage,
         mapped_at_creation: false,
       });
@@ -79,6 +97,15 @@ impl Pool {
       return Arc::new(Slot {
         busy: AtomicBool::new(false),
         queries: queries.clone(),
+        // The pass set already uses the maximum portable query count.
+        #[cfg(feature = "profile-gpu-draw-timestamps")]
+        draws: detail.then(|| {
+          device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("Lambda draw timestamps"),
+            ty: wgpu::QueryType::Timestamp,
+            count: DRAWS as u32 * 2,
+          })
+        }),
         first_query: index as u32 * QUERIES,
         resolve: buffer(
           "Lambda query resolve",
@@ -112,6 +139,8 @@ impl Pool {
       slot: slot.clone(),
       period: self.period,
       used: 0,
+      #[cfg(feature = "profile-gpu-draw-timestamps")]
+      draws: None,
       mapping: None,
       deferred_queue: self.deferred_queue.clone(),
       completed: None,
@@ -128,6 +157,8 @@ pub struct Readback {
   slot: Arc<Slot>,
   period: f32,
   used: u32,
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
+  draws: Option<draw::Batch>,
   mapping: Option<Arc<AtomicU8>>,
 }
 
@@ -184,6 +215,8 @@ impl Readback {
       0,
       u64::from(self.used) * 8,
     );
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    self.resolve_draws(encoder);
   }
 
   /// Metal can run the counter resolve before the render pass finishes
@@ -234,7 +267,11 @@ impl Readback {
         progress => return progress,
       }
     }
-    let bytes = u64::from(self.used) * 8;
+    let pass_bytes = u64::from(self.used) * 8;
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    let bytes = self.draw_end().unwrap_or(pass_bytes);
+    #[cfg(not(feature = "profile-gpu-draw-timestamps"))]
+    let bytes = pass_bytes;
     let buffer = &self.slot.readback;
     let flag = self.mapping.get_or_insert_with(|| {
       // Each mapping has a distinct flag. A cancelled callback cannot
@@ -255,7 +292,7 @@ impl Readback {
     match flag.load(Ordering::Acquire) {
       PENDING => return Progress::Pending,
       MAPPED => {
-        let view = buffer.get_mapped_range(0..bytes);
+        let view = buffer.get_mapped_range(0..pass_bytes);
         let (pairs, _) = view.as_chunks::<16>();
         for (duration, pair) in durations.iter_mut().zip(pairs) {
           let mut start = [0; 8];

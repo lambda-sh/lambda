@@ -282,9 +282,9 @@ impl ProfilerBuilder {
   /// Detail is off by default. Runtime detail measures each dispatched
   /// event and its listener callbacks with `profiling-runtime-detail`.
   /// Render detail times individual commands and resource uploads with
-  /// `profiling-render-detail`. GPU detail negotiates in-pass timestamps
-  /// with `profiling-gpu-detail` and reports device support separately
-  /// from measured passes. Physics detail times substeps and spatial
+  /// `profiling-render-detail`. GPU detail times nonempty draws
+  /// with `profiling-gpu-detail` on capable devices and preserves
+  /// pass measurements when draw queries are unavailable. Physics detail times substeps and spatial
   /// queries with `physics-2d` and `profiling-physics-detail`. Each
   /// selection requires its standard stream. Audio detail measures
   /// playback controls with `audio-playback` and `profiling-audio-detail`.

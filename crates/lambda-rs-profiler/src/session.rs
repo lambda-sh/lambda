@@ -163,6 +163,8 @@ pub struct FrameDetail {
   pub events: Vec<Value>,
   /// Device results linked by session, frame, submission and pass.
   pub passes: Vec<Value>,
+  /// Individual draws retain their parent identifiers even across gaps.
+  pub draws: Vec<Value>,
 }
 
 impl FrameDetail {
@@ -171,7 +173,9 @@ impl FrameDetail {
   /// # Returns
   /// False when only aggregate history remains or this frame is unknown.
   pub fn available(&self) -> bool {
-    return !self.events.is_empty() || !self.passes.is_empty();
+    return !self.events.is_empty()
+      || !self.passes.is_empty()
+      || !self.draws.is_empty();
   }
 }
 
@@ -327,9 +331,11 @@ impl SessionReader {
     if metadata["session"] != session.0
       || metadata["time_unit"] != "ns"
       || !trace["traceEvents"].is_array()
-      || metadata.get("gpu_passes").is_some_and(|passes| {
-        passes.as_array().is_none_or(|values| {
-          values.iter().any(|pass| pass["session"] != session.0)
+      || ["gpu_passes", "gpu_draws"].iter().any(|key| {
+        metadata.get(*key).is_some_and(|passes| {
+          passes.as_array().is_none_or(|values| {
+            values.iter().any(|pass| pass["session"] != session.0)
+          })
         })
       })
     {
@@ -364,15 +370,35 @@ impl SessionReader {
         return Err(ReadError::new(&path, "invalid host event or frame link"));
       }
     }
-    for pass in metadata["gpu_passes"].as_array().into_iter().flatten() {
-      if !pass["frame"].is_u64()
-        || !pass["pass"].is_u64()
-        || !pass["submission"].is_u64()
-        || !pass["label"].is_string()
-        || !pass["status"].is_string()
-        || (pass["status"] == "measured" && !pass["duration_ns"].is_u64())
-      {
-        return Err(ReadError::new(&path, "invalid device result"));
+    for key in ["gpu_passes", "gpu_draws"] {
+      for pass in metadata[key].as_array().into_iter().flatten() {
+        if key == "gpu_draws" {
+          let mut value = pass.clone();
+          if value["draw"].is_null() || !value["submitted_ns"].is_u64() {
+            return Err(ReadError::new(
+              &path,
+              "missing draw identity or submission time",
+            ));
+          }
+          value["thread"] = serde_json::json!(0);
+          value["submitted"] = pass["submitted_ns"].clone();
+          let draw: crate::event::GpuPass = serde_json::from_value(value)
+            .map_err(|error| ReadError::new(&path, error))?;
+          if !draw.valid_identity() {
+            return Err(ReadError::new(&path, "invalid draw result"));
+          }
+        } else if pass.get("draw").is_some() {
+          return Err(ReadError::new(&path, "unexpected draw in pass results"));
+        }
+        if !pass["frame"].is_u64()
+          || !pass["pass"].is_u64()
+          || !pass["submission"].is_u64()
+          || !pass["label"].is_string()
+          || !pass["status"].is_string()
+          || (pass["status"] == "measured" && !pass["duration_ns"].is_u64())
+        {
+          return Err(ReadError::new(&path, "invalid device result"));
+        }
       }
     }
     return Ok(Some(trace));
@@ -424,6 +450,7 @@ impl SessionReader {
       peak,
       events: Vec::new(),
       passes: Vec::new(),
+      draws: Vec::new(),
     };
     let mut seen = BTreeSet::new();
     let mut device = BTreeSet::new();
@@ -445,15 +472,20 @@ impl SessionReader {
           detail.events.push(event.clone());
         }
       }
-      for pass in trace["lambda"]["gpu_passes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-      {
-        if pass["frame"] == frame.0
-          && device.insert((pass["submission"].as_u64(), pass["pass"].as_u64()))
-        {
-          detail.passes.push(pass.clone());
+      for (key, results) in [
+        ("gpu_passes", &mut detail.passes),
+        ("gpu_draws", &mut detail.draws),
+      ] {
+        for pass in trace["lambda"][key].as_array().into_iter().flatten() {
+          if pass["frame"] == frame.0
+            && device.insert((
+              pass["submission"].as_u64(),
+              pass["pass"].as_u64(),
+              pass["draw"].as_u64(),
+            ))
+          {
+            results.push(pass.clone());
+          }
         }
       }
     }

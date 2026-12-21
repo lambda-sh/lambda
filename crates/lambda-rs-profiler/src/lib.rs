@@ -75,11 +75,13 @@ pub use stacks::{
 pub use summary::{
   CounterValue,
   DrawSupport,
+  DrawTotals,
   GpuTotals,
   Recent,
   SessionMetadata,
   Summary,
   SummaryError,
+  DRAW_LIMIT,
   SUMMARY_VERSION,
 };
 pub use trends::{

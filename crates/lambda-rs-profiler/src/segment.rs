@@ -237,7 +237,8 @@ fn decode_record(
     object.insert("thread".into(), json!(thread));
     object.insert("submitted".into(), json!(time));
     let pass: GpuPass = serde_json::from_value(value)?;
-    if pass.session != header.session
+    if !pass.valid_identity()
+      || pass.session != header.session
       || pass.label.is_empty()
       || pass.label.len() > 256
     {
@@ -418,6 +419,7 @@ impl Segment {
       }));
     }
     let mut passes = Vec::new();
+    let mut draws = Vec::new();
     for (position, record) in self.records.iter().enumerate() {
       match record {
         SegmentRecord::Host(thread, event) => {
@@ -426,10 +428,13 @@ impl Segment {
             json!(self.header.first_record + position as u64);
           events.push(entry);
         }
+        SegmentRecord::Device(pass) if pass.draw.is_some() => {
+          draws.push(pass.trace_value())
+        }
         SegmentRecord::Device(pass) => passes.push(pass.trace_value()),
       }
     }
-    return json!({"traceEvents":events,"lambda":{"gpu_passes":passes}});
+    return json!({"traceEvents":events,"lambda":{"gpu_passes":passes,"gpu_draws":draws}});
   }
 }
 

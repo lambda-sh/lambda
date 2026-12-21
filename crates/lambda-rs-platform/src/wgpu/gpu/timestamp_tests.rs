@@ -370,7 +370,7 @@ fn verify_delayed_readback_burst(graphics: &Gpu) {
 }
 
 /// Drive asynchronous callbacks in a test with a finite failure deadline.
-fn completed(readback: &mut Readback) -> [Option<u64>; PASSES] {
+pub(super) fn completed(readback: &mut Readback) -> [Option<u64>; PASSES] {
   let mut durations = [None; PASSES];
   let start = std::time::Instant::now();
   while start.elapsed() < std::time::Duration::from_secs(5) {

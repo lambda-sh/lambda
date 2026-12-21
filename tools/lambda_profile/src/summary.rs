@@ -181,6 +181,28 @@ impl<'a> Report<'a> {
         format!("{} ns across {} measurements", pass.total_ns, pass.measured)
       };
       writeln!(output, "GPU {name}  {duration}")?;
+      for (draw, totals) in &pass.draws {
+        if totals.measured == 0 {
+          writeln!(
+            output,
+            "  draw {draw}  unavailable ({} missing)",
+            totals.missing
+          )?;
+        } else {
+          writeln!(
+            output,
+            "  draw {draw}  {} ns across {} measurements ({} missing)",
+            totals.total_ns, totals.measured, totals.missing
+          )?;
+        }
+      }
+      if pass.exhausted_draws > 0 {
+        writeln!(
+          output,
+          "  draws beyond query capacity {}",
+          pass.exhausted_draws
+        )?;
+      }
       for (reason, count) in [
         ("disabled", pass.disabled),
         ("unsupported", pass.unsupported),

@@ -56,6 +56,17 @@ impl CommandEncoder {
     return self.timestamps.is_some();
   }
 
+  /// Enable draw queries on this lease before the first pass.
+  ///
+  /// # Returns
+  /// No value. Devices without draw support keep the pass-only path.
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
+  pub fn enable_draw_timestamps(&mut self) {
+    if let Some(batch) = &mut self.timestamps {
+      batch.enable_draws();
+    }
+  }
+
   /// Seal one batch before finishing this command buffer.
   ///
   /// Most backends encode the resolve here. Metal defers it until the
@@ -78,13 +89,24 @@ impl CommandEncoder {
   pub(crate) fn begin_render_pass_raw(
     &mut self,
     desc: wgpu::RenderPassDescriptor<'_>,
-  ) -> wgpu::RenderPass<'_> {
+  ) -> super::render_pass::RenderPass<'_> {
     #[cfg(feature = "profile-gpu-timestamps")]
     let desc = wgpu::RenderPassDescriptor {
       timestamp_writes: self.timestamps.as_mut().and_then(|batch| batch.pair()),
       ..desc
     };
-    return self.raw.begin_render_pass(&desc);
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    let retained = desc.timestamp_writes.is_some();
+    let raw = self.raw.begin_render_pass(&desc);
+    return super::render_pass::RenderPass {
+      raw,
+      #[cfg(feature = "profile-gpu-draw-timestamps")]
+      timestamps: if retained {
+        self.timestamps.as_mut()
+      } else {
+        None
+      },
+    };
   }
 
   /// Finish recording and return the command buffer.

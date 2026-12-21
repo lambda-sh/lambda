@@ -74,6 +74,8 @@ impl GpuSource for Delayed {
       submission: 24,
       pass: 2,
       label: "post-pass".into(),
+      draw: None,
+      exhausted_draws: 0,
       draw_support: Some(DrawSupport::Unsupported),
       result,
       thread: ThreadId(1),
