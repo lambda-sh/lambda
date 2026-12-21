@@ -19,6 +19,24 @@ on:
     - cron: "41 10 * * 5"
 
 jobs:
+  dependency-audit:
+    name: Audit Rust dependencies
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Cargo Audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+
+      - name: Audit workspace dependencies
+        run: cargo audit
+
   rust-clippy-analyze:
     name: Run rust-clippy analyzing
     runs-on: ubuntu-latest
