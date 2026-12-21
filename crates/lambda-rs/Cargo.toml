@@ -21,6 +21,17 @@ harness = false
 name = "profiling_allocator"
 path = "tests/profiling/allocator.rs"
 
+# The memory matrix and camera allocation tests each install an allocator.
+[[test]]
+name = "profiling_memory"
+path = "tests/profiling/memory.rs"
+required-features = [
+  "profiling-resources",
+  "profiling-allocations",
+  "profiling-allocation-scopes",
+  "profiling-allocation-stacks",
+]
+
 # Keep the stack walker and its allocator in a fresh, single-test process.
 [[test]]
 name = "profiling_stack_capture"
@@ -62,9 +73,7 @@ lambda-rs-logging = { path = "../lambda-rs-logging", version = "2023.1.30" }
 lambda-rs-profiler = { path = "../lambda-rs-profiler", version = "2023.1.30", optional = true, default-features = false }
 
 [dev-dependencies]
-cargo-audit = "0.16.0"
 lambda-rs-args = { path = "../lambda-rs-args", version = "2023.1.28" }
-mockall = "0.14.0"
 serde_json = "1"
 
 [features]
@@ -103,6 +112,10 @@ profiling-resources = ["profiling-core", "lambda-rs-platform/profile-process-mem
 profiling-continuous = ["profiling-core", "lambda-rs-profiler/segments"]
 profiling = ["profiling-continuous", "profiling-resources", "profiling-core", "profiling-runtime", "profiling-render", "profiling-gpu", "profiling-physics", "profiling-audio"]
 profiling-all = ["profiling", "profiling-runtime-detail", "profiling-render-detail", "profiling-gpu-detail", "profiling-physics-detail", "profiling-audio-detail", "profiling-render-errors", "profiling-allocator", "profiling-allocations", "profiling-heap-baseline", "profiling-allocation-scopes", "profiling-allocation-stacks"]
+
+# Input mapping is independent of raw event delivery.
+input = ["input-mapping"]
+input-mapping = []
 
 # ---------------------------------- AUDIO ------------------------------------
 
@@ -166,10 +179,3 @@ render-validation-render-targets = []
 
 # Umbrella features (disabled by default)
 physics-2d = ["lambda-rs-platform/physics-2d"]
-
-
-# ---------------------------- PLATFORM DEPENDENCIES ---------------------------
-
-# Linux dev-dependencies.
-[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
-cargo-tarpaulin = "=0.19.1"

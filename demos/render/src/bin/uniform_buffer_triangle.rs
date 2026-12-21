@@ -1,11 +1,8 @@
 #![allow(clippy::needless_return)]
 
-//! Demo: Spinning triangle in 3D using a uniform buffer and a bind group.
-//!
-//! This demo mirrors the push constants demo but uses a uniform buffer bound
-//! at group(0) binding(0) and a bind group layout declared in Rust. The model,
-//! view, and projection matrices are computed via the shared `scene_math`
-//! helpers so the demo does not hand-roll the math.
+//! Render the same pivot animation as the immediates demo through
+//! a uniform buffer. Both use a demo implementation of `Camera` and
+//! upload a single column-major model-view-projection matrix.
 
 use lambda::{
   component::Component,
@@ -14,7 +11,6 @@ use lambda::{
     WindowEvent,
   },
   logging,
-  math::matrix::Matrix,
   render::{
     bind::{
       BindGroupBuilder,
@@ -33,10 +29,6 @@ use lambda::{
     },
     pipeline::RenderPipelineBuilder,
     render_pass::RenderPassBuilder,
-    scene_math::{
-      compute_model_view_projection_matrix_about_pivot,
-      SimpleCamera,
-    },
     shader::{
       Shader,
       ShaderBuilder,
@@ -49,7 +41,6 @@ use lambda::{
       VertexBuilder,
       VertexElement,
     },
-    viewport,
     ResourceId,
   },
   runtimes::{
@@ -57,6 +48,7 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_render::perspective::triangle_frame;
 
 // ------------------------------ SHADER SOURCE --------------------------------
 
@@ -94,9 +86,11 @@ void main() {
 
 // ---------------------------- UNIFORM STRUCTURE ------------------------------
 
+/// Combined transform consumed by the vertex shader.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GlobalsUniform {
+  /// Column-major model-to-clip matrix.
   pub render_matrix: [[f32; 4]; 4],
 }
 
@@ -188,27 +182,13 @@ impl Component<ComponentResult, String> for UniformBufferExample {
       .with_uniform(0, BindingVisibility::Vertex)
       .build(render_context.gpu());
 
-    // Create the uniform buffer with an initial matrix.
-    let camera = SimpleCamera {
-      position: [0.0, 0.0, 3.0],
-      field_of_view_in_turns: 0.25,
-      near_clipping_plane: 0.1,
-      far_clipping_plane: 100.0,
-    };
-    let initial_matrix = compute_model_view_projection_matrix_about_pivot(
-      &camera,
-      self.width.max(1),
-      self.height.max(1),
-      [0.0, -1.0 / 3.0, 0.0],
-      [0.0, 1.0, 0.0],
-      0.0,
-      0.5,
-      [0.0, 1.0 / 3.0, 0.0],
-    );
-
+    (self.width, self.height) = render_context.surface_size();
+    // An empty surface has no draw. The first usable frame replaces
+    // the placeholder before the shader reads the uniform.
     let initial_uniform = GlobalsUniform {
-      // Transpose to match GPU column‑major layout.
-      render_matrix: initial_matrix.transpose(),
+      render_matrix: triangle_frame(self.width, self.height, 0.0)
+        .map(|(_, columns)| columns)
+        .unwrap_or_default(),
     };
 
     let uniform_buffer = BufferBuilder::new()
@@ -216,8 +196,7 @@ impl Component<ComponentResult, String> for UniformBufferExample {
       .with_usage(Usage::UNIFORM)
       .with_properties(Properties::CPU_VISIBLE)
       .with_label("globals-uniform")
-      .build(render_context.gpu(), vec![initial_uniform])
-      .expect("Failed to build uniform buffer");
+      .build(render_context.gpu(), vec![initial_uniform])?;
 
     let bind_group = BindGroupBuilder::new()
       .with_layout(&layout)
@@ -288,8 +267,12 @@ impl Component<ComponentResult, String> for UniformBufferExample {
     &mut self,
     render_context: &mut lambda::render::RenderContext,
   ) -> Vec<RenderCommand> {
-    let viewport =
-      viewport::ViewportBuilder::new().build(self.width, self.height);
+    let turns = (self.elapsed_seconds * 0.12) % 1.0;
+    let Some((viewport, render_matrix)) =
+      triangle_frame(self.width, self.height, turns)
+    else {
+      return Vec::new();
+    };
 
     let render_pass = self
       .render_pass
@@ -300,49 +283,24 @@ impl Component<ComponentResult, String> for UniformBufferExample {
 
     let bind_group = self.bind_group.expect("Bind group missing");
 
-    let camera = SimpleCamera {
-      position: [0.0, 0.0, 3.0],
-      field_of_view_in_turns: 0.25,
-      near_clipping_plane: 0.1,
-      far_clipping_plane: 100.0,
+    let Some(uniform) = &self.uniform_buffer else {
+      return Vec::new();
     };
-
-    let turns = (self.elapsed_seconds * 0.12) % 1.0_f32;
-    let matrix = compute_model_view_projection_matrix_about_pivot(
-      &camera,
-      self.width.max(1),
-      self.height.max(1),
-      [0.0, -1.0 / 3.0, 0.0],
-      [0.0, 1.0, 0.0],
-      turns,
-      0.5,
-      [0.0, 1.0 / 3.0, 0.0],
-    );
-
-    // Update the uniform buffer each frame.
-    if let Some(ref uniform_buffer) = self.uniform_buffer {
-      let value = GlobalsUniform {
-        render_matrix: matrix.transpose(),
-      };
-      uniform_buffer.write_value(render_context.gpu(), 0, &value);
+    let value = GlobalsUniform { render_matrix };
+    if let Err(error) = uniform.try_write_value(render_context.gpu(), 0, &value)
+    {
+      logging::error!("Skipping triangle after upload failure: {}", error);
+      return Vec::new();
     }
 
     // All state setting must be inside the render pass.
     let mut commands = vec![RenderCommand::BeginRenderPass {
       render_pass,
-      viewport: viewport.clone(),
+      viewport,
     }];
 
     commands.push(RenderCommand::SetPipeline {
       pipeline: render_pipeline,
-    });
-    commands.push(RenderCommand::SetViewports {
-      start_at: 0,
-      viewports: vec![viewport.clone()],
-    });
-    commands.push(RenderCommand::SetScissors {
-      start_at: 0,
-      viewports: vec![viewport.clone()],
     });
 
     commands.push(RenderCommand::SetBindGroup {
@@ -396,8 +354,8 @@ impl Default for UniformBufferExample {
       render_pass: None,
       uniform_buffer: None,
       bind_group: None,
-      width: 800,
-      height: 600,
+      width: 0,
+      height: 0,
     };
   }
 }

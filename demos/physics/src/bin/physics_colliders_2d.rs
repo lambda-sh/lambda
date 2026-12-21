@@ -12,6 +12,8 @@
 //!
 //! Controls:
 //! - Space: apply the same impulse to the density demo bodies
+//!
+//! The camera projects collider geometry after its body and local transforms.
 
 use std::ops::Range;
 
@@ -75,11 +77,15 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_physics::camera::SceneCamera;
 
 // ------------------------------ SHADER SOURCE --------------------------------
 
 const VERTEX_SHADER_SOURCE: &str = r#"
 #version 450
+layout(set = 1, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
 
 layout (location = 0) in vec3 vertex_position;
 layout (location = 1) in vec3 vertex_normal;
@@ -98,14 +104,14 @@ void main() {
   float sine = sin(radians);
 
   mat2 rotation = mat2(
-    cosine, -sine,
-    sine, cosine
+    cosine, sine,
+    -sine, cosine
   );
 
   vec2 rotated = rotation * vertex_position.xy;
   vec2 translated = rotated + globals.offset_rotation.xy;
 
-  gl_Position = vec4(translated, vertex_position.z, 1.0);
+  gl_Position = camera.view_projection * vec4(translated, vertex_position.z, 1.0);
   frag_color = vertex_color * globals.tint.xyz;
 }
 
@@ -169,7 +175,11 @@ pub struct Colliders2DDemo {
   colliders: Vec<RenderCollider>,
   collider_inits: Vec<ColliderRenderInit>,
 
+  /// Orthographic scene view shared by the entire pass.
+  camera: Option<SceneCamera>,
+  /// Current physical surface width, including zero during suspension.
   width: u32,
+  /// Current physical surface height, including zero during suspension.
   height: u32,
 }
 
@@ -337,6 +347,14 @@ impl Colliders2DDemo {
     }
   }
 
+  /// Rotates a local collider offset into the body's world axes.
+  ///
+  /// # Arguments
+  /// - `radians`: Counterclockwise body rotation.
+  /// - `vector`: Local displacement from the body origin in world units.
+  ///
+  /// # Returns
+  /// World displacement before adding the body's position.
   fn rotate_vector(radians: f32, vector: [f32; 2]) -> [f32; 2] {
     let cosine = radians.cos();
     let sine = radians.sin();
@@ -352,6 +370,8 @@ impl Component<ComponentResult, String> for Colliders2DDemo {
     &mut self,
     render_context: &mut lambda::render::RenderContext,
   ) -> Result<ComponentResult, String> {
+    (self.width, self.height) = render_context.surface_size();
+    let camera = SceneCamera::new(render_context)?;
     let render_pass = RenderPassBuilder::new()
       .with_label("physics-colliders-2d-pass")
       .build(
@@ -433,7 +453,7 @@ impl Component<ComponentResult, String> for Colliders2DDemo {
     let pipeline = RenderPipelineBuilder::new()
       .with_label("physics-colliders-2d-pipeline")
       .with_culling(CullingMode::None)
-      .with_layouts(&[&layout])
+      .with_layouts(&[&layout, camera.layout()])
       .with_buffer(
         BufferBuilder::build_from_mesh(&mesh, render_context.gpu())
           .map_err(|error| error.to_string())?,
@@ -448,6 +468,7 @@ impl Component<ComponentResult, String> for Colliders2DDemo {
         Some(&self.fragment_shader),
       );
 
+    self.camera = Some(camera);
     self.render_pass_id = Some(render_context.attach_render_pass(render_pass));
     self.render_pipeline_id = Some(render_context.attach_pipeline(pipeline));
     self.mesh = Some(mesh);
@@ -573,7 +594,14 @@ impl Component<ComponentResult, String> for Colliders2DDemo {
     &mut self,
     render_context: &mut lambda::render::RenderContext,
   ) -> Vec<RenderCommand> {
-    let viewport = ViewportBuilder::new().build(self.width, self.height);
+    let target = ViewportBuilder::new().build(self.width, self.height);
+    let Some((viewport, bind_camera)) =
+      self.camera.as_mut().and_then(|camera| {
+        return camera.prepare(render_context, target, 1);
+      })
+    else {
+      return Vec::new();
+    };
 
     for collider in self.colliders.iter() {
       let body_position = collider
@@ -587,21 +615,17 @@ impl Component<ComponentResult, String> for Colliders2DDemo {
         .rotation(&self.physics_world)
         .expect("RigidBody2D rotation failed");
 
-      // The clip-space coordinate system used by this demo mirrors Rapier's
-      // angular sign convention on screen. Negating the sampled physics angle
-      // keeps rendered collider orientation aligned with the collision shape
-      // that Rapier is simulating.
-      let visual_body_rotation = -body_rotation;
-
+      // Rotate the local center with its parent. The local angle only
+      // affects vertices relative to that center.
       let rotated_offset =
-        Self::rotate_vector(visual_body_rotation, collider.init.local_offset);
+        Self::rotate_vector(body_rotation, collider.init.local_offset);
 
       let offset = [
         body_position[0] + rotated_offset[0],
         body_position[1] + rotated_offset[1],
       ];
 
-      let rotation = -(body_rotation + collider.init.local_rotation);
+      let rotation = body_rotation + collider.init.local_rotation;
 
       let uniform = ColliderGlobalsUniform {
         offset_rotation: [offset[0], offset[1], rotation, 0.0],
@@ -620,19 +644,12 @@ impl Component<ComponentResult, String> for Colliders2DDemo {
     let mut commands = vec![
       RenderCommand::BeginRenderPass {
         render_pass,
-        viewport: viewport.clone(),
+        viewport,
       },
       RenderCommand::SetPipeline {
         pipeline: render_pipeline,
       },
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
+      bind_camera,
       RenderCommand::BindVertexBuffer {
         pipeline: render_pipeline,
         buffer: 0,
@@ -1058,8 +1075,9 @@ impl Default for Colliders2DDemo {
       colliders: Vec::new(),
       collider_inits,
 
-      width: 1200,
-      height: 600,
+      camera: None,
+      width: 0,
+      height: 0,
     };
   }
 }
@@ -1076,4 +1094,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
   return lambda_demos_physics::run_demo(builder);
+}
+
+/// A quarter-turn body carries both end caps along its rotated axis.
+/// Their projected separation stays proportional to the same world span.
+#[test]
+fn compound_offsets_rotate_before_projection() {
+  let viewport = ViewportBuilder::new().build(800, 600);
+  let camera = lambda_demos_physics::camera::fitted_camera(&viewport).unwrap();
+  for direction in [-1.0, 1.0] {
+    let offset = Colliders2DDemo::rotate_vector(
+      std::f32::consts::FRAC_PI_2,
+      [0.07 * direction, 0.0],
+    );
+    let [x, y] = camera.world_to_screen(offset).unwrap();
+    assert!((x - 400.0).abs() < 1e-3);
+    assert!((y - (300.0 - 21.0 * f64::from(direction))).abs() < 1e-3);
+  }
 }

@@ -5,10 +5,10 @@ status: "draft"              # draft | living | frozen | deprecated
 created: "<UTC ISO-8601>"   # e.g., 2025-10-17T00:00:00Z
 last_updated: "<UTC ISO-8601>"
 version: "0.1.0"
-engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
-shader_backend_default: "naga"
-winit_version: "0.29.10"
+engine_workspace_version: "<workspace package version>"
+wgpu_version: "<current wgpu version>"
+shader_backend_default: "<current default shader backend>"
+winit_version: "<current winit version>"
 repo_commit: "<git sha at update>"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
@@ -20,7 +20,26 @@ tags: ["spec", "<area>"]
 Note: Place specifications under the appropriate area folder (for example,
 `docs/specs/rendering/`) and add them to `docs/specs/README.md`.
 
-Summary
+## Table of Contents
+
+- [Summary](#summary)
+- [Scope](#scope)
+- [Terminology](#terminology)
+- [Architecture Overview](#architecture-overview)
+- [Design](#design)
+  - [API Surface](#api-surface)
+  - [Behavior](#behavior)
+  - [Validation and Errors](#validation-and-errors)
+  - [Cargo Features](#cargo-features)
+- [Constraints and Rules](#constraints-and-rules)
+- [Performance Considerations](#performance-considerations)
+- [Requirements Checklist](#requirements-checklist)
+- [Verification and Testing](#verification-and-testing)
+- [Compatibility and Migration](#compatibility-and-migration)
+- [Changelog](#changelog)
+
+## Summary
+
 - State the problem and the desired outcome in one paragraph.
 - Include a concise rationale for introducing or changing behavior.
 
@@ -33,25 +52,47 @@ Summary
 
 ## Terminology
 
-- Define domain terms and acronyms on first use (for example, uniform buffer
-  object (UBO)). Use the acronym thereafter.
+- Define domain-specific terms and unfamiliar acronyms on first use (for
+  example, uniform buffer object (UBO)). Use the acronym thereafter.
 
 ## Architecture Overview
 
-- Describe components, data flow, and boundaries with existing modules.
+- Describe the current behavior and relevant existing modules and
+  specifications.
+- Describe the proposed components, data flow, ownership, and crate boundaries.
+- Explain why responsibilities belong to those components and how the
+  architecture supports the public API and existing callers.
 - Include a small ASCII diagram if it materially aids understanding.
 
 ## Design
 
-- API Surface
-  - Enumerate public types, builders, functions, and commands.
-  - Use code identifiers with backticks (for example, `RenderCommand`).
-- Behavior
-  - Specify observable behavior, constraints, and edge cases.
-  - Use normative language (MUST/SHOULD/MAY) where appropriate.
-- Validation and Errors
-  - Document validation rules and the layer that enforces them.
-  - Describe error conditions and error types.
+### API Surface
+
+- Enumerate public types, builders, functions, and commands with signatures
+  where relevant.
+- Include realistic usage examples following existing Lambda API patterns.
+- Describe required changes for existing callers and how the API keeps
+  optional behavior opt-in.
+
+### Behavior
+
+- Specify observable behavior, constraints, defaults, and edge cases.
+- Define ordering, state transitions, units, and lifetime rules as applicable.
+- Use normative language (MUST/SHOULD/MAY) where appropriate.
+
+### Validation and Errors
+
+- Document validation rules and the layer and time of enforcement.
+- Describe what happens when each condition fails, including error types,
+  diagnostic context, retained state, and recovery where applicable.
+
+### Cargo Features
+
+- List the exact features introduced or relied on, owning crates, umbrella
+  composition, debug/release defaults, gated behavior, and runtime cost.
+- Identify behavior available without optional features.
+- Update `docs/features.md` for affected engine library features.
+  Document demo-only feature forwarding with the relevant demo.
 
 ## Constraints and Rules
 
@@ -60,9 +101,11 @@ Summary
 
 ## Performance Considerations
 
-- Recommendations
-  - State performance guidance succinctly.
-  - Rationale: Provide a short reason for each recommendation.
+- Identify critical paths and characterize their algorithmic complexity,
+  memory requirements, allocations, and runtime cost where applicable.
+- Explain the rationale for performance decisions and trade-offs.
+- Distinguish measured results from estimates. Identify representative
+  workloads needed to verify performance-sensitive claims.
 
 ## Requirements Checklist
 
@@ -87,19 +130,28 @@ Summary
   - [ ] Minimal example(s) added/updated
   - [ ] Migration notes (if applicable)
 
+Adapt the checklist to concrete requirements and assign stable identifiers
+where needed to map individual requirements to verification scenarios.
 For each checked item, include a reference to a commit, pull request, or file
 path that demonstrates the implementation.
 
 ## Verification and Testing
 
-- Unit Tests
-  - Describe coverage targets and representative cases.
-  - Commands: `cargo test -p <crate> -- --nocapture`
-- Integration Tests
-  - Describe scenarios and expected outputs.
-  - Commands: `cargo test --workspace`
-- Manual Checks (if necessary)
-  - Short, deterministic steps to validate behavior.
+- Map each functional requirement to one or more verification scenarios and
+  expected outcomes. Explain what each scenario establishes and identify
+  any limitations.
+
+| Requirement | Verification scenario     | Test layer | Expected result                |
+| ----------- | ------------------------- | ---------- | ------------------------------ |
+| REQ-1       | Register a duplicate name | Unit       | Error, original entry retained |
+
+- Specify focused unit, public API integration, runtime, and reference-model
+  tests where appropriate. Include commands with the relevant Cargo features.
+- Describe manual demo or platform checks with prerequisites, reproducible
+  steps, and observable pass criteria.
+- Include the relevant feature-disabled, granular-feature, umbrella-feature,
+  and workspace regression commands. Inspect CI feature selections for
+  compilation and coverage.
 
 ## Compatibility and Migration
 

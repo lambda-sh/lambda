@@ -1,0 +1,4 @@
+interface:
+  display_name: "Specification Authoring"
+  short_description: "Design Lambda APIs and technical specifications"
+  default_prompt: "Use $specification-authoring to draft a specification for this Lambda feature."

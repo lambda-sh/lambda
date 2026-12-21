@@ -267,6 +267,274 @@ fn finish_frame(remaining: &mut Option<NonZeroU64>) -> bool {
   return remaining.is_none();
 }
 
+/// Checks input subscriptions before the runtime builds its listener index.
+///
+/// A missing category would prevent the component's state from receiving
+/// matching events. Components without a mapped state are skipped.
+///
+/// # Arguments
+/// - `components`: Component stack to validate in registration order.
+///
+/// # Returns
+/// `Ok(())` when every participating component declares all categories
+/// required by its input state.
+///
+/// # Errors
+/// Identifies the first component with an incomplete event mask and lists
+/// the missing categories.
+#[cfg(feature = "input-mapping")]
+fn validate_input_masks(
+  components: &mut [Box<dyn Component<ComponentResult, String>>],
+) -> Result<(), String> {
+  for (index, component) in components.iter_mut().enumerate() {
+    let declared = component.event_mask();
+
+    let Some(state) = component.input_state() else {
+      continue;
+    };
+
+    let required = state.required_event_mask();
+
+    if declared.contains(required) {
+      continue;
+    }
+
+    let mut missing = Vec::new();
+
+    for (category, name) in [
+      (EventMask::KEYBOARD, "EventMask::KEYBOARD"),
+      (EventMask::MOUSE, "EventMask::MOUSE"),
+    ] {
+      if required.contains(category) && !declared.contains(category) {
+        missing.push(name);
+      }
+    }
+
+    return Err(format!(
+      "Component {index} is missing {}. Include the required categories in \
+       event_mask() or return self.input.required_event_mask().",
+      missing.join(" | ")
+    ));
+  }
+
+  return Ok(());
+}
+
+/// Stores the last physical cursor position reported for the window.
+///
+/// Defaults to the origin and retains its coordinates until another
+/// movement event supplies a new sample. Button events copy the last
+/// sample because their platform representation carries no coordinates.
+#[derive(Default)]
+struct CursorPosition {
+  /// Horizontal coordinate in physical pixels from the window's left edge.
+  x: f64,
+  /// Vertical coordinate in physical pixels from the window's top edge.
+  y: f64,
+}
+
+impl CursorPosition {
+  /// Records movement before listener filtering and snapshots the coordinates.
+  ///
+  /// # Arguments
+  /// - `x`: New horizontal cursor coordinate in physical pixels.
+  /// - `y`: New vertical cursor coordinate in physical pixels.
+  ///
+  /// # Returns
+  /// A raw [`Mouse::Moved`] event containing the supplied coordinates.
+  fn moved(&mut self, x: f64, y: f64) -> Mouse {
+    self.x = x;
+    self.y = y;
+
+    return Mouse::Moved {
+      x,
+      y,
+      dx: 0.0,
+      dy: 0.0,
+      device_id: 0,
+    };
+  }
+
+  /// Translates a mouse button change using the last reported cursor position.
+  ///
+  /// # Arguments
+  /// - `state`: Whether the platform button was pressed or released.
+  /// - `button`: Platform button identifier to translate.
+  ///
+  /// # Returns
+  /// A [`Mouse::Pressed`] or [`Mouse::Released`] event with the corresponding
+  /// Lambda button identifier and a copy of the cached physical coordinates.
+  fn button(&self, state: ElementState, button: MouseButton) -> Mouse {
+    let button = match button {
+      MouseButton::Left => Button::Left,
+      MouseButton::Right => Button::Right,
+      MouseButton::Middle => Button::Middle,
+      MouseButton::Other(other) => Button::Other(other),
+      MouseButton::Back => Button::Other(8),
+      MouseButton::Forward => Button::Other(9),
+    };
+
+    return match state {
+      ElementState::Pressed => Mouse::Pressed {
+        button,
+        x: self.x,
+        y: self.y,
+        device_id: 0,
+      },
+      ElementState::Released => Mouse::Released {
+        button,
+        x: self.x,
+        y: self.y,
+        device_id: 0,
+      },
+    };
+  }
+}
+
+/// Tracks whether mapped input is suspended by window focus.
+///
+/// Mapping starts active. Losing focus can hide the physical release of a
+/// held key or button, so all participating components reset together.
+#[cfg(feature = "input-mapping")]
+#[derive(Default)]
+struct InputFocus {
+  /// Whether new events must bypass mapped state until focus returns.
+  suspended: bool,
+}
+
+#[cfg(feature = "input-mapping")]
+impl InputFocus {
+  /// Applies a focus change to every component with mapped input.
+  ///
+  /// On loss of focus, resets all participating states even if they did not
+  /// subscribe to raw window events. Regaining focus resumes mapping.
+  ///
+  /// # Arguments
+  /// - `focused`: Whether the runtime's window has gained or lost focus.
+  /// - `components`: Full component stack whose states may need resetting.
+  ///
+  /// # Returns
+  /// Returns unit after updating the focus flag and any affected states.
+  fn set_focused(
+    &mut self,
+    focused: bool,
+    components: &mut [Box<dyn Component<ComponentResult, String>>],
+  ) {
+    self.suspended = !focused;
+
+    if self.suspended {
+      for component in components {
+        if let Some(state) = component.input_state() {
+          state.reset();
+        }
+      }
+    }
+  }
+
+  /// Applies the focus filter while preserving any existing repeat filter.
+  ///
+  /// # Arguments
+  /// - `event`: Translated event to mark for raw-only delivery if suspended.
+  ///
+  /// # Returns
+  /// The event with its raw payload intact and updated delivery metadata.
+  fn filter(&self, mut event: TranslatedEvent) -> TranslatedEvent {
+    event.raw_only |= self.suspended;
+
+    return event;
+  }
+}
+
+/// Encapsulates a Lambda event and private input delivery metadata.
+///
+/// Platform focus and repeat rules can suppress mapping without changing
+/// the event delivered to the component's raw callbacks.
+struct TranslatedEvent {
+  /// Public Lambda event delivered to subscribers.
+  event: Events,
+
+  /// Whether the event must bypass mapped state due to focus loss or
+  /// a platform key repeat.
+  #[cfg(feature = "input-mapping")]
+  raw_only: bool,
+}
+
+impl From<Events> for TranslatedEvent {
+  /// Wraps an event with normal mapped and raw delivery.
+  ///
+  /// # Arguments
+  /// - `event`: Public Lambda event to retain.
+  ///
+  /// # Returns
+  /// The event with no raw-only delivery restriction.
+  fn from(event: Events) -> Self {
+    return Self {
+      event,
+
+      #[cfg(feature = "input-mapping")]
+      raw_only: false,
+    };
+  }
+}
+
+/// Translates a platform keyboard event with its delivery rules.
+///
+/// Synthetic events are discarded. Platform repeats remain visible to raw
+/// listeners and skip input mapping, including immediately after a reset.
+///
+/// # Arguments
+/// - `physical_key`: Physical platform key identity, which may be unknown.
+/// - `state`: Press or release reported by the platform.
+/// - `is_synthetic`: Whether the platform generated a synthetic event.
+/// - `repeat`: Whether a real key event is a repeat, available when
+///   `input-mapping` is enabled.
+///
+/// # Returns
+/// A translated keyboard event, or `None` for synthetic input. Unknown
+/// physical keys are retained as raw events with no virtual key.
+fn translate_key(
+  physical_key: WinitPhysicalKey,
+  state: ElementState,
+  is_synthetic: bool,
+  #[cfg(feature = "input-mapping")] repeat: bool,
+) -> Option<TranslatedEvent> {
+  if is_synthetic {
+    return None;
+  }
+
+  let virtual_key = match physical_key {
+    WinitPhysicalKey::Code(code) => Some(code),
+    _ => None,
+  };
+
+  let event = match state {
+    ElementState::Pressed => Key::Pressed {
+      scan_code: 0,
+      virtual_key,
+    },
+    ElementState::Released => Key::Released {
+      scan_code: 0,
+      virtual_key,
+    },
+  };
+
+  return Some(TranslatedEvent {
+    event: Events::Keyboard {
+      event,
+      issued_at: Instant::now(),
+    },
+    #[cfg(feature = "input-mapping")]
+    raw_only: repeat,
+  });
+}
+
+/// Produces the diagnostic reported when a component event handler fails.
+///
+/// # Arguments
+/// - `error`: Message returned by the raw component callback.
+///
+/// # Returns
+/// A diagnostic string containing the original handler error.
 fn format_component_handler_failure(error: &String) -> String {
   return format!(
     "A component has panicked while handling an event. {:?}",
@@ -274,8 +542,82 @@ fn format_component_handler_failure(error: &String) -> String {
   );
 }
 
+/// Delivers a translated event to indexed component listeners in stack order.
+///
+/// Handler failures are reported independently so later subscribers still
+/// receive the event. An invalid event category or listener index stops
+/// dispatch after reporting the error.
+///
+/// # Arguments
+/// - `profiler`: Optional owner of detailed listener measurements.
+/// - `event`: Translated event and its mapping delivery metadata.
+/// - `listener_index`: Startup-built array of component indices by category.
+/// - `components`: Component stack addressed by those listener indices.
+/// - `report_error`: Callback for reporting handler or index failures.
+///
+/// # Returns
+/// Returns unit after dispatch completes or encounters an invalid index.
+fn dispatch_event(
+  #[cfg(any(
+    feature = "profiling-runtime-detail",
+    feature = "profiling-render-detail"
+  ))]
+  profiler: Option<&crate::profiling::Profiler>,
+  event: &TranslatedEvent,
+  listener_index: &[Vec<usize>; EVENT_CATEGORY_COUNT],
+  components: &mut [Box<dyn Component<ComponentResult, String>>],
+  mut report_error: impl FnMut(String),
+) {
+  let mask = event.event.mask();
+  let bucket = match event_listener_bucket(mask) {
+    Ok(bucket) => bucket,
+    Err(error) => return report_error(error),
+  };
+
+  for &index in &listener_index[bucket] {
+    let Some(component) = components.get_mut(index) else {
+      return report_error(format!(
+        "Listener index {index} is out of bounds for component stack."
+      ));
+    };
+
+    let result = {
+      #[cfg(feature = "profiling-render-detail")]
+      let _render_component =
+        crate::profiling::render::component(profiler, index);
+      #[cfg(feature = "profiling-runtime-detail")]
+      let _listener = crate::profiling::RuntimeFrame::operation(
+        profiler,
+        "runtime.component.event",
+        Some(index),
+      );
+      dispatch_event_to_component(event, mask, component.as_mut())
+    };
+    if let Err(error) = result {
+      report_error(error);
+    }
+  }
+}
+
+/// Delivers an event to one subscribed component.
+///
+/// Bound presses and releases update the component's input state before
+/// its raw handler runs, unless delivery metadata suppresses mapping.
+/// The subscription mask is checked before either operation.
+///
+/// # Arguments
+/// - `translated`: Raw event and its mapping delivery metadata.
+/// - `event_mask`: Category of the event being dispatched.
+/// - `component`: Component to update and notify.
+///
+/// # Returns
+/// `Ok(())` when the handler succeeds or the component is unsubscribed.
+///
+/// # Errors
+/// Returns a formatted diagnostic if the component's raw handler fails.
+/// Mapped state reflects the event even when its handler returns an error.
 fn dispatch_event_to_component(
-  event: &Events,
+  translated: &TranslatedEvent,
   event_mask: EventMask,
   component: &mut dyn Component<ComponentResult, String>,
 ) -> Result<(), String> {
@@ -283,6 +625,24 @@ fn dispatch_event_to_component(
 
   if !component_mask.contains(event_mask) {
     return Ok(());
+  }
+
+  let event = &translated.event;
+
+  #[cfg(feature = "input-mapping")]
+  if !translated.raw_only
+    && matches!(
+      event,
+      Events::Keyboard { .. }
+        | Events::Mouse {
+          event: Mouse::Pressed { .. } | Mouse::Released { .. },
+          ..
+        }
+    )
+  {
+    if let Some(state) = component.input_state() {
+      state.process_event(event);
+    }
   }
 
   let result = match event {
@@ -379,8 +739,141 @@ fn div_ceil_u64(numerator: u64, denominator: u64) -> u64 {
   return div + 1;
 }
 
+/// Drives one update and render cycle per event loop wakeup.
+///
+/// The loop policy determines frame time warnings. Input transitions last
+/// until all components have completed their frame callbacks.
+struct FrameLoop {
+  /// The configured policy determines the normal warning threshold.
+  policy: EventLoopPolicy,
+  /// A hidden surface may temporarily throttle a polling application.
+  previous_policy: EventLoopPolicy,
+  /// Elapsed frame duration above which a slow-frame warning is emitted,
+  /// or `None` when the loop policy disables the warning.
+  warning_threshold: Option<Duration>,
+}
+
+impl FrameLoop {
+  /// Computes the policy's frame time warning threshold once at startup.
+  ///
+  /// Polling warns after 32 milliseconds. Timed waiting allows 25 percent
+  /// beyond the expected interval, with the target rate capped at
+  /// `MAX_TARGET_FPS`. Indefinite waiting and a zero target rate disable
+  /// warnings.
+  ///
+  /// # Arguments
+  /// - `event_loop_policy`: Configured strategy for event loop wakeups.
+  ///
+  /// # Returns
+  /// A frame loop configured with the appropriate warning threshold.
+  fn new(event_loop_policy: EventLoopPolicy) -> Self {
+    let frame_warn_threshold: Option<Duration> = match event_loop_policy {
+      EventLoopPolicy::Poll => Some(Duration::from_millis(32)),
+      EventLoopPolicy::Wait => None,
+      EventLoopPolicy::WaitUntil { target_fps } if target_fps > 0 => {
+        // Compute an expected frame interval (1 / FPS) and warn only if the
+        // observed frame time exceeds it by a slack factor (25%) to avoid
+        // spamming on small scheduling jitter.
+        let clamped_fps = target_fps.min(MAX_TARGET_FPS) as u64;
+        let nanos_per_frame = div_ceil_u64(1_000_000_000, clamped_fps);
+        let expected_interval = Duration::from_nanos(nanos_per_frame);
+
+        Some(expected_interval.mul_f64(1.25))
+      }
+      EventLoopPolicy::WaitUntil { .. } => None,
+    };
+
+    return Self {
+      policy: event_loop_policy,
+      previous_policy: event_loop_policy,
+      warning_threshold: frame_warn_threshold,
+    };
+  }
+
+  /// Updates and renders components in stack order for a single frame.
+  ///
+  /// A failed update is reported and that component's render is skipped.
+  /// Input transitions are cleared only after every component has had a
+  /// chance to read them, including when an update fails.
+  ///
+  /// # Arguments
+  /// - `components`: Component stack to update and render.
+  /// - `duration`: Time elapsed since the preceding frame.
+  /// - `frame`: Runtime timing guard when phase timing is compiled in.
+  /// - `profiler`: Source of per-component render detail when enabled.
+  /// - `render`: Callback with the index and successfully updated component.
+  /// - `report_error`: Callback for reporting failed component updates.
+  ///
+  /// # Returns
+  /// Returns unit after processing the frame and clearing input transitions.
+  fn run_frame(
+    &self,
+    components: &mut [Box<dyn Component<ComponentResult, String>>],
+    duration: &Duration,
+    #[cfg(feature = "profiling-runtime")]
+    frame: &crate::profiling::RuntimeFrame,
+    #[cfg(feature = "profiling-render-detail")] profiler: Option<
+      &crate::profiling::Profiler,
+    >,
+    mut render: impl FnMut(usize, &mut dyn Component<ComponentResult, String>),
+    mut report_error: impl FnMut(String),
+  ) {
+    for (index, component) in components.iter_mut().enumerate() {
+      #[cfg(feature = "profiling-render-detail")]
+      let _render_component =
+        crate::profiling::render::component(profiler, index);
+      let update_result = {
+        #[cfg(feature = "profiling-runtime")]
+        let _update = frame.phase(index, "runtime.component.update");
+        component.on_update(duration)
+      };
+      if let Err(error) = update_result {
+        report_error(error);
+        continue;
+      }
+
+      render(index, component.as_mut());
+    }
+
+    #[cfg(feature = "input-mapping")]
+    for component in components {
+      if let Some(state) = component.input_state() {
+        state.end_frame();
+      }
+    }
+
+    // Suppress warnings for deliberate waits while the window was hidden.
+    if let Some(threshold) = self
+      .warning_threshold
+      .filter(|_| self.policy == self.previous_policy)
+    {
+      if *duration > threshold {
+        logging::warn!(
+          "Frame took too long to render: {:?} ms",
+          duration.as_millis()
+        );
+      }
+    }
+  }
+}
+
 impl ApplicationRuntime {
-  /// Keep device setup and all early exits inside the recording lifetime.
+  /// Runs the application event loop and owns the component stack and renderer.
+  ///
+  /// Validates input subscriptions before creating a native window when
+  /// `input-mapping` is enabled. Translates events, advances mapped input
+  /// and drives each frame until the event loop exits.
+  ///
+  /// # Returns
+  /// `Ok(())` after the event loop returns normally.
+  ///
+  /// # Errors
+  /// Returns a diagnostic if input subscription validation or render context
+  /// initialization fails.
+  ///
+  /// # Panics
+  /// Native window or event loop creation may panic when the platform
+  /// cannot initialize them.
   fn run_loop(self) -> Result<(), String> {
     let mut remaining_frames = self.frame_limit;
     #[cfg(any(
@@ -394,27 +887,19 @@ impl ApplicationRuntime {
     let startup = crate::profiling::RuntimeFrame::startup(profiler.as_ref());
     let name = self.name;
     let event_loop_policy = self.event_loop_policy;
-    let frame_warn_threshold: Option<Duration> = match event_loop_policy {
-      EventLoopPolicy::Poll => Some(Duration::from_millis(32)),
-      EventLoopPolicy::Wait => None,
-      EventLoopPolicy::WaitUntil { target_fps } if target_fps > 0 => {
-        // Compute an expected frame interval (1 / FPS) and warn only if the
-        // observed frame time exceeds it by a slack factor (25%) to avoid
-        // spamming on small scheduling jitter.
-        let clamped_fps = target_fps.min(MAX_TARGET_FPS) as u64;
-        let nanos_per_frame = div_ceil_u64(1_000_000_000, clamped_fps);
-        let expected_interval = Duration::from_nanos(nanos_per_frame);
-        Some(expected_interval.mul_f64(1.25))
-      }
-      EventLoopPolicy::WaitUntil { .. } => None,
-    };
+    let mut frames = FrameLoop::new(event_loop_policy);
+
+    let mut component_stack = self.component_stack;
+
+    #[cfg(feature = "input-mapping")]
+    validate_input_masks(&mut component_stack)?;
+
     let mut event_loop = LoopBuilder::new().build();
     let window = self.window_builder.build(&mut event_loop);
-    let mut component_stack = self.component_stack;
+
     let listener_index = build_event_listener_index(&component_stack);
     let mut surface_components = vec![false; component_stack.len()];
     let mut presentation = Presentation::default();
-    let mut previous_policy = event_loop_policy;
     let renderer = self.render_context_builder;
     #[cfg(feature = "profiling-gpu")]
     let renderer = renderer.with_pass_timestamps(
@@ -446,7 +931,12 @@ impl ApplicationRuntime {
       issued_at: Instant::now(),
     });
 
+    #[cfg(feature = "input-mapping")]
+    let mut input_focus = InputFocus::default();
+
     let mut current_frame = Instant::now();
+    let mut cursor = CursorPosition::default();
+
     let mut runtime_result: Box<Result<(), String>> = Box::new(Ok(()));
 
     #[cfg(feature = "profiling-runtime")]
@@ -459,18 +949,22 @@ impl ApplicationRuntime {
             return None;
           }
           target.exit();
-          return Some(Events::Runtime {
-            event: RuntimeEvent::Shutdown,
-            issued_at: Instant::now(),
-          });
+          return Some(
+            Events::Runtime {
+              event: RuntimeEvent::Shutdown,
+              issued_at: Instant::now(),
+            }
+            .into(),
+          );
         };
-        let mapped_event: Option<Events> = match event {
+        let mapped_event: Option<TranslatedEvent> = match event {
           WinitEvent::WindowEvent { event, .. } => match event {
             WinitWindowEvent::CloseRequested => shutdown(),
             WinitWindowEvent::Occluded(hidden) => {
               presentation.set_occluded(hidden);
               None
             }
+
             WinitWindowEvent::Resized(dims) => {
               presentation.zero_sized = dims.width == 0 || dims.height == 0;
               active_render_context
@@ -478,124 +972,99 @@ impl ApplicationRuntime {
                 .unwrap()
                 .resize(dims.width, dims.height);
 
-              Some(Events::Window {
-                event: WindowEvent::Resize {
-                  width: dims.width,
-                  height: dims.height,
-                },
-                issued_at: Instant::now(),
-              })
+              Some(
+                Events::Window {
+                  event: WindowEvent::Resize {
+                    width: dims.width,
+                    height: dims.height,
+                  },
+                  issued_at: Instant::now(),
+                }
+                .into(),
+              )
             }
+
             WinitWindowEvent::ScaleFactorChanged { .. } => None,
             WinitWindowEvent::Moved(_) => None,
             WinitWindowEvent::Destroyed => None,
             WinitWindowEvent::DroppedFile(_) => None,
             WinitWindowEvent::HoveredFile(_) => None,
             WinitWindowEvent::HoveredFileCancelled => None,
-            // Character input is delivered via IME; ignore here for now
+
+            #[cfg(feature = "input-mapping")]
+            WinitWindowEvent::Focused(focused) => {
+              input_focus.set_focused(focused, &mut component_stack);
+
+              None
+            }
+
+            #[cfg(not(feature = "input-mapping"))]
             WinitWindowEvent::Focused(_) => None,
+
             WinitWindowEvent::KeyboardInput {
               event: key_event,
               is_synthetic,
               ..
-            } => match (key_event.state, is_synthetic) {
-              (ElementState::Pressed, false) => {
-                let (scan_code, virtual_key) = match key_event.physical_key {
-                  WinitPhysicalKey::Code(code) => (0, Some(code)),
-                  _ => (0, None),
-                };
-                Some(Events::Keyboard {
-                  event: Key::Pressed {
-                    scan_code,
-                    virtual_key,
-                  },
-                  issued_at: Instant::now(),
-                })
-              }
-              (ElementState::Released, false) => {
-                let (scan_code, virtual_key) = match key_event.physical_key {
-                  WinitPhysicalKey::Code(code) => (0, Some(code)),
-                  _ => (0, None),
-                };
-                Some(Events::Keyboard {
-                  event: Key::Released {
-                    scan_code,
-                    virtual_key,
-                  },
-                  issued_at: Instant::now(),
-                })
-              }
-              _ => None,
-            },
+            } => translate_key(
+              key_event.physical_key,
+              key_event.state,
+              is_synthetic,
+              #[cfg(feature = "input-mapping")]
+              key_event.repeat,
+            ),
             WinitWindowEvent::ModifiersChanged(_) => None,
+
             WinitWindowEvent::CursorMoved {
               device_id: _,
               position,
-            } => Some(Events::Mouse {
-              event: Mouse::Moved {
-                x: position.x,
-                y: position.y,
-                dx: 0.0,
-                dy: 0.0,
-                device_id: 0,
-              },
-              issued_at: Instant::now(),
-            }),
-            WinitWindowEvent::CursorEntered { device_id: _ } => {
-              Some(Events::Mouse {
+            } => Some(
+              Events::Mouse {
+                event: cursor.moved(position.x, position.y),
+                issued_at: Instant::now(),
+              }
+              .into(),
+            ),
+
+            WinitWindowEvent::CursorEntered { device_id: _ } => Some(
+              Events::Mouse {
                 event: Mouse::EnteredWindow { device_id: 0 },
                 issued_at: Instant::now(),
-              })
-            }
-            WinitWindowEvent::CursorLeft { device_id: _ } => {
-              Some(Events::Mouse {
+              }
+              .into(),
+            ),
+
+            WinitWindowEvent::CursorLeft { device_id: _ } => Some(
+              Events::Mouse {
                 event: Mouse::LeftWindow { device_id: 0 },
                 issued_at: Instant::now(),
-              })
-            }
+              }
+              .into(),
+            ),
+
             WinitWindowEvent::MouseWheel {
               device_id: _,
               delta: _,
               phase: _,
-            } => Some(Events::Mouse {
-              event: Mouse::Scrolled { device_id: 0 },
-              issued_at: Instant::now(),
-            }),
+            } => Some(
+              Events::Mouse {
+                event: Mouse::Scrolled { device_id: 0 },
+                issued_at: Instant::now(),
+              }
+              .into(),
+            ),
+
             WinitWindowEvent::MouseInput {
               device_id: _,
               state,
               button,
-            } => {
-              // Map winit button to our button type
-              let button = match button {
-                MouseButton::Left => Button::Left,
-                MouseButton::Right => Button::Right,
-                MouseButton::Middle => Button::Middle,
-                MouseButton::Other(other) => Button::Other(other),
-                MouseButton::Back => Button::Other(8),
-                MouseButton::Forward => Button::Other(9),
-              };
-
-              let event = match state {
-                ElementState::Pressed => Mouse::Pressed {
-                  button,
-                  x: 0.0,
-                  y: 0.0,
-                  device_id: 0,
-                },
-                ElementState::Released => Mouse::Released {
-                  button,
-                  x: 0.0,
-                  y: 0.0,
-                  device_id: 0,
-                },
-              };
-
-              Some(Events::Mouse {
-                event,
+            } => Some(
+              Events::Mouse {
+                event: cursor.button(state, button),
                 issued_at: Instant::now(),
-              })
-            }
+              }
+              .into(),
+            ),
+
             WinitWindowEvent::TouchpadPressure { .. } => None,
             WinitWindowEvent::AxisMotion { .. } => None,
             WinitWindowEvent::Touch(_) => None,
@@ -615,7 +1084,7 @@ impl ApplicationRuntime {
             ))]
             let frame = crate::profiling::RuntimeFrame::begin(
               profiler.as_ref(),
-              previous_policy,
+              frames.previous_policy,
             );
             #[cfg(all(
               any(
@@ -630,53 +1099,41 @@ impl ApplicationRuntime {
             let active_render_context = active_render_context
               .as_mut()
               .expect("Couldn't get the active render context. ");
-            let components =
-              component_stack.iter_mut().zip(&mut surface_components);
-            #[cfg(any(
-              feature = "profiling-runtime",
-              feature = "profiling-render-detail"
-            ))]
-            let components = components.enumerate();
-            for component in components {
-              #[cfg(any(
-                feature = "profiling-runtime",
-                feature = "profiling-render-detail"
-              ))]
-              let (index, component) = component;
-              let (component, uses_surface) = component;
+
+            frames.run_frame(
+              &mut component_stack,
+              duration,
+              #[cfg(feature = "profiling-runtime")]
+              &frame,
               #[cfg(feature = "profiling-render-detail")]
-              let _render_component =
-                crate::profiling::render::component(profiler.as_ref(), index);
-              let update_result = {
-                #[cfg(feature = "profiling-runtime")]
-                let _update = frame.phase(index, "runtime.component.update");
-                component.on_update(duration)
-              };
-              if let Err(error) = update_result {
+              profiler.as_ref(),
+              |index, component| {
+                let uses_surface = &mut surface_components[index];
+                if !presentation.should_render(*uses_surface, current_frame) {
+                  return;
+                }
+                let commands = {
+                  #[cfg(feature = "profiling-runtime")]
+                  let _render = frame.phase(index, "runtime.component.render");
+                  component.on_render(active_render_context)
+                };
+                match active_render_context.try_render(commands) {
+                  Ok(presented) => *uses_surface = presented,
+                  Err(RenderError::Surface(SurfaceError::Occluded)) => {
+                    *uses_surface = true;
+                    presentation.acquisition_blocked(current_frame);
+                  }
+                  Err(error) => active_render_context.report_error(error),
+                }
+              },
+              |error| {
                 logging::error!("{}", error);
                 publisher.publish_event(Events::Runtime {
                   event: RuntimeEvent::ComponentPanic { message: error },
                   issued_at: Instant::now(),
                 });
-                continue;
-              }
-              if !presentation.should_render(*uses_surface, current_frame) {
-                continue;
-              }
-              let commands = {
-                #[cfg(feature = "profiling-runtime")]
-                let _render = frame.phase(index, "runtime.component.render");
-                component.on_render(active_render_context)
-              };
-              match active_render_context.try_render(commands) {
-                Ok(presented) => *uses_surface = presented,
-                Err(RenderError::Surface(SurfaceError::Occluded)) => {
-                  *uses_surface = true;
-                  presentation.acquisition_blocked(current_frame);
-                }
-                Err(error) => active_render_context.report_error(error),
-              }
-            }
+              },
+            );
 
             // An update or attachment may itself have queued transfers.
             // Without a render callback these would otherwise accumulate.
@@ -687,28 +1144,11 @@ impl ApplicationRuntime {
                 .flush_pending_uploads();
             }
 
-            // Warn if the time between frames significantly exceeds the expected
-            // interval for the selected event loop policy.
-            //
-            // - Poll: uses a fixed 32 ms threshold (~30 fps).
-            // - WaitUntil: uses a threshold derived from the target FPS.
-            // - Wait: disabled (duration includes idle sleep time).
-            if let Some(threshold) = frame_warn_threshold
-              .filter(|_| previous_policy == event_loop_policy)
-            {
-              if *duration > threshold {
-                logging::warn!(
-                  "Frame took too long to render: {:?} ms",
-                  duration.as_millis()
-                );
-              }
-            }
-
             // The next interval belongs to the policy that put the
             // loop to sleep, even if the wake event restores visibility.
-            previous_policy =
+            frames.previous_policy =
               presentation.policy(event_loop_policy, current_frame);
-            if previous_policy != event_loop_policy {
+            if frames.previous_policy != event_loop_policy {
               target.set_control_flow(ControlFlow::WaitUntil(
                 current_frame + Duration::from_secs(1) / HIDDEN_UPDATE_RATE,
               ));
@@ -821,73 +1261,41 @@ impl ApplicationRuntime {
         };
 
         if let Some(event) = mapped_event {
+          #[cfg(feature = "input-mapping")]
+          let event = input_focus.filter(event);
           #[cfg(feature = "profiling-runtime")]
-          let _dispatch =
-            crate::profiling::RuntimeFrame::dispatch(profiler.as_ref(), &event);
-          logging::trace!("Sending event: {:?} to all components", event);
+          let _dispatch = crate::profiling::RuntimeFrame::dispatch(
+            profiler.as_ref(),
+            &event.event,
+          );
 
-          let event_mask = event.mask();
-          let bucket = match event_listener_bucket(event_mask) {
-            Ok(bucket) => bucket,
-            Err(error) => {
+          logging::trace!("Sending event: {:?} to all components", event.event);
+
+          dispatch_event(
+            #[cfg(any(
+              feature = "profiling-runtime-detail",
+              feature = "profiling-render-detail"
+            ))]
+            profiler.as_ref(),
+            &event,
+            &listener_index,
+            &mut component_stack,
+            |error| {
               logging::error!("{}", error);
               publisher.publish_event(Events::Runtime {
                 event: RuntimeEvent::ComponentPanic { message: error },
                 issued_at: Instant::now(),
               });
-              return;
-            }
-          };
-          let listeners = &listener_index[bucket];
-          for component_index in listeners {
-            let component = match component_stack.get_mut(*component_index) {
-              Some(component) => component,
-              None => {
-                let error = format!(
-                  "Listener index {} is out of bounds for component stack.",
-                  component_index
-                );
-                logging::error!("{}", error);
-                publisher.publish_event(Events::Runtime {
-                  event: RuntimeEvent::ComponentPanic { message: error },
-                  issued_at: Instant::now(),
-                });
-                return;
-              }
-            };
-            let event_result = {
-              #[cfg(feature = "profiling-render-detail")]
-              let _render_component = crate::profiling::render::component(
-                profiler.as_ref(),
-                *component_index,
-              );
-              #[cfg(feature = "profiling-runtime-detail")]
-              let _listener = crate::profiling::RuntimeFrame::operation(
-                profiler.as_ref(),
-                "runtime.component.event",
-                Some(*component_index),
-              );
-              dispatch_event_to_component(
-                &event,
-                event_mask,
-                component.as_mut(),
-              )
-            };
-
-            if let Err(error) = event_result {
-              logging::error!("{}", error);
-              publisher.publish_event(Events::Runtime {
-                event: RuntimeEvent::ComponentPanic { message: error },
-                issued_at: Instant::now(),
-              });
-            }
-          }
+            },
+          );
         }
       },
     );
+
     return Ok(());
   }
 }
+
 impl Runtime<(), String> for ApplicationRuntime {
   type Component = Box<dyn Component<ComponentResult, String>>;
 
@@ -931,6 +1339,9 @@ impl Runtime<(), String> for ApplicationRuntime {
     logging::info!("Stopping the runtime: {}", self.name);
   }
 }
+
+#[cfg(all(test, feature = "input-mapping"))]
+mod input_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1006,14 +1417,107 @@ mod tests {
     assert!(!finish_frame(&mut remaining));
   }
 
+  /// Translation retains fractional positions even without any listeners.
+  #[test]
+  fn cursor_sample_keeps_each_move_and_tracks_the_latest_position() {
+    let mut cursor = CursorPosition::default();
+    assert_eq!((cursor.x, cursor.y), (0.0, 0.0));
+
+    let first = cursor.moved(12.5, -3.25);
+    assert_eq!((cursor.x, cursor.y), (12.5, -3.25));
+
+    let second = cursor.moved(40.0, 50.0);
+    assert_eq!((cursor.x, cursor.y), (40.0, 50.0));
+
+    assert!(matches!(
+      first,
+      Mouse::Moved {
+        x: 12.5,
+        y: -3.25,
+        ..
+      }
+    ));
+    assert!(matches!(
+      second,
+      Mouse::Moved {
+        x: 40.0,
+        y: 50.0,
+        ..
+      }
+    ));
+  }
+
+  /// A drag snapshots both endpoints. Only movement changes the sample,
+  /// so a resize, scale change or cursor exit between events preserves it.
+  #[test]
+  fn cursor_button_snapshots_each_endpoint_and_maps_extra_buttons() {
+    let mut cursor = CursorPosition::default();
+
+    let initial = cursor.button(ElementState::Pressed, MouseButton::Left);
+    assert!(matches!(
+      initial,
+      Mouse::Pressed {
+        button: Button::Left,
+        x: 0.0,
+        y: 0.0,
+        device_id: 0
+      }
+    ));
+
+    cursor.moved(12.5, -3.25);
+    let pressed = cursor.button(ElementState::Pressed, MouseButton::Back);
+
+    cursor.moved(40.0, 50.0);
+    let released = cursor.button(ElementState::Released, MouseButton::Back);
+
+    cursor.moved(0.0, 0.0);
+    let origin = cursor.button(ElementState::Pressed, MouseButton::Forward);
+
+    assert!(matches!(
+      pressed,
+      Mouse::Pressed {
+        button: Button::Other(8),
+        x: 12.5,
+        y: -3.25,
+        device_id: 0
+      }
+    ));
+    assert!(matches!(
+      released,
+      Mouse::Released {
+        button: Button::Other(8),
+        x: 40.0,
+        y: 50.0,
+        device_id: 0
+      }
+    ));
+    assert!(matches!(
+      origin,
+      Mouse::Pressed {
+        button: Button::Other(9),
+        x: 0.0,
+        y: 0.0,
+        device_id: 0
+      }
+    ));
+  }
+
+  /// Legacy component that counts raw events for dispatch assertions.
   #[derive(Default)]
-  struct RecordingComponent {
+  pub(super) struct RecordingComponent {
+    /// Event categories the fixture subscribes to.
     mask: EventMask,
+    /// Number of raw window callbacks invoked.
     window_event_count: u32,
+    /// Number of raw keyboard callbacks invoked.
     keyboard_event_count: u32,
+    /// Number of raw mouse callbacks invoked.
     mouse_event_count: u32,
+    /// Number of raw runtime callbacks invoked.
     runtime_event_count: u32,
+    /// Number of raw component callbacks invoked.
     component_event_count: u32,
+    /// Whether the window callback should return a test error.
     fail_window: bool,
   }
 
@@ -1101,7 +1605,8 @@ mod tests {
     };
     let event_mask = event.mask();
 
-    dispatch_event_to_component(&event, event_mask, &mut component).unwrap();
+    dispatch_event_to_component(&event.into(), event_mask, &mut component)
+      .unwrap();
 
     assert_eq!(component.window_event_count, 0);
   }
@@ -1119,7 +1624,8 @@ mod tests {
     };
     let event_mask = event.mask();
 
-    dispatch_event_to_component(&event, event_mask, &mut component).unwrap();
+    dispatch_event_to_component(&event.into(), event_mask, &mut component)
+      .unwrap();
 
     assert_eq!(component.window_event_count, 0);
     assert_eq!(component.keyboard_event_count, 0);
@@ -1142,7 +1648,7 @@ mod tests {
     let window_event_mask = window_event.mask();
 
     dispatch_event_to_component(
-      &window_event,
+      &window_event.into(),
       window_event_mask,
       &mut component,
     )
@@ -1161,7 +1667,7 @@ mod tests {
     let keyboard_event_mask = keyboard_event.mask();
 
     dispatch_event_to_component(
-      &keyboard_event,
+      &keyboard_event.into(),
       keyboard_event_mask,
       &mut component,
     )
@@ -1185,8 +1691,9 @@ mod tests {
     };
     let event_mask = event.mask();
 
-    let error = dispatch_event_to_component(&event, event_mask, &mut component)
-      .unwrap_err();
+    let error =
+      dispatch_event_to_component(&event.into(), event_mask, &mut component)
+        .unwrap_err();
 
     assert!(error.contains("A component has panicked while handling an event."));
     assert!(error.contains("window failure"));

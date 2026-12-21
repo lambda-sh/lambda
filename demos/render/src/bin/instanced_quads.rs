@@ -6,6 +6,7 @@
 //! per-instance offsets and colors supplied from a second vertex buffer. It
 //! exercises `RenderPipelineBuilder::with_instance_buffer` and
 //! `RenderCommand::DrawIndexed` with a non-trivial instance range.
+//! One camera projects the grid after applying each instance offset.
 
 use std::{
   error::Error,
@@ -62,11 +63,15 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_render::camera::SceneCamera;
 
 // ------------------------------ SHADER SOURCE --------------------------------
 
 const VERTEX_SHADER_SOURCE: &str = r#"
 #version 450
+layout(set = 0, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
 
 layout (location = 0) in vec3 vertex_position;
 layout (location = 1) in vec3 instance_offset;
@@ -76,7 +81,7 @@ layout (location = 0) out vec3 frag_color;
 
 void main() {
   vec3 position = vertex_position + instance_offset;
-  gl_Position = vec4(position, 1.0);
+  gl_Position = camera.view_projection * vec4(position, 1.0);
   frag_color = instance_color;
 }
 
@@ -124,7 +129,11 @@ pub struct InstancedQuadsExample {
   index_buffer_id: Option<ResourceId>,
   index_count: u32,
   instance_count: u32,
+  /// Fitted view and its shared uniform, initialized on attachment.
+  camera: Option<SceneCamera>,
+  /// Current physical target width. Zero suspends the pass.
   width: u32,
+  /// Current physical target height. Zero suspends the pass.
   height: u32,
   hitch_countdown: Option<u32>,
 }
@@ -134,6 +143,9 @@ impl Component<ComponentResult, String> for InstancedQuadsExample {
     &mut self,
     render_context: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
+    (self.width, self.height) = render_context.surface_size();
+    let camera = SceneCamera::new(render_context)?;
+
     let render_pass =
       RenderPassBuilder::new().with_label("instanced-grid").build(
         render_context.gpu(),
@@ -241,6 +253,7 @@ impl Component<ComponentResult, String> for InstancedQuadsExample {
     ];
 
     let pipeline = RenderPipelineBuilder::new()
+      .with_layouts(&[camera.layout()])
       .with_culling(CullingMode::Back)
       .with_buffer(vertex_buffer, vertex_attributes)
       .with_instance_buffer(instance_buffer, instance_attributes)
@@ -263,6 +276,7 @@ impl Component<ComponentResult, String> for InstancedQuadsExample {
       "Instanced quads example attached with {} instances",
       self.instance_count
     );
+    self.camera = Some(camera);
     return Ok(ComponentResult::Success);
   }
 
@@ -304,10 +318,17 @@ impl Component<ComponentResult, String> for InstancedQuadsExample {
 
   fn on_render(
     &mut self,
-    _render_context: &mut RenderContext,
+    render_context: &mut RenderContext,
   ) -> Vec<RenderCommand> {
-    let viewport =
+    let target =
       viewport::ViewportBuilder::new().build(self.width, self.height);
+    let Some((viewport, bind_camera)) =
+      self.camera.as_mut().and_then(|camera| {
+        return camera.prepare(render_context, target, 0);
+      })
+    else {
+      return Vec::new();
+    };
 
     let render_pass_id = self
       .render_pass_id
@@ -322,19 +343,12 @@ impl Component<ComponentResult, String> for InstancedQuadsExample {
     return vec![
       RenderCommand::BeginRenderPass {
         render_pass: render_pass_id,
-        viewport: viewport.clone(),
+        viewport,
       },
       RenderCommand::SetPipeline {
         pipeline: pipeline_id,
       },
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
+      bind_camera,
       RenderCommand::BindVertexBuffer {
         pipeline: pipeline_id,
         buffer: 0,
@@ -385,8 +399,9 @@ impl Default for InstancedQuadsExample {
       index_buffer_id: None,
       index_count: 0,
       instance_count: 0,
-      width: 800,
-      height: 600,
+      camera: None,
+      width: 0,
+      height: 0,
       hitch_countdown: None,
     };
   }

@@ -258,10 +258,20 @@ pub struct WindowSurface {
 }
 
 impl WindowSurface {
-  /// Create a new window surface bound to the given window.
+  /// Creates a window surface sized to the physical client area.
   ///
   /// The surface MUST be configured before use by calling
   /// `configure_with_defaults` or `resize`.
+  ///
+  /// # Arguments
+  /// - `instance`: Rendering instance that creates the surface.
+  /// - `window`: Native window that supplies the initial pixel size.
+  ///
+  /// # Returns
+  /// An unconfigured surface with the window's current physical dimensions.
+  ///
+  /// # Errors
+  /// Returns [`WindowSurfaceError::CreationFailed`] if surface creation fails.
   pub fn new(
     instance: &Instance,
     window: &Window,
@@ -278,7 +288,7 @@ impl WindowSurface {
     return Ok(WindowSurface {
       inner: surface,
       config: None,
-      size: window.dimensions(),
+      size: window.physical_dimensions(),
     });
   }
 

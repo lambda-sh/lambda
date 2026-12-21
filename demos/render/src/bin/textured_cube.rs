@@ -1,9 +1,8 @@
 #![allow(clippy::needless_return)]
 
-//! Example: Spinning 3D cube sampled with a 3D texture.
-//! - Uses MVP immediates (vertex stage) for classic camera + rotation.
-//! - Colors come from a 2D checkerboard texture sampled in the fragment
-//!   shader. Each face projects model-space coordinates to UVs.
+//! Spin a checkerboard cube using the demo perspective camera.
+//! The vertex shader receives model and clip transforms as immediates.
+//! Each face uses its model-space coordinates to sample the texture.
 
 use lambda::{
   component::Component,
@@ -19,6 +18,7 @@ use lambda::{
       BindGroupLayoutBuilder,
     },
     buffer::BufferBuilder,
+    camera::Camera,
     command::RenderCommand,
     mesh::{
       Mesh,
@@ -26,11 +26,7 @@ use lambda::{
     },
     pipeline::RenderPipelineBuilder,
     render_pass::RenderPassBuilder,
-    scene_math::{
-      compute_perspective_projection,
-      compute_view_matrix,
-      SimpleCamera,
-    },
+    scene_math::SimpleCamera,
     shader::{
       Shader,
       ShaderBuilder,
@@ -49,7 +45,6 @@ use lambda::{
       VertexBuilder,
       VertexElement,
     },
-    viewport::ViewportBuilder,
     ResourceId,
   },
   runtimes::{
@@ -57,6 +52,7 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_render::perspective::PerspectiveView;
 
 // ------------------------------ SHADER SOURCE --------------------------------
 
@@ -166,6 +162,7 @@ impl Component<ComponentResult, String> for TexturedCubeExample {
     &mut self,
     render_context: &mut lambda::render::RenderContext,
   ) -> Result<ComponentResult, String> {
+    (self.width, self.height) = render_context.surface_size();
     logging::info!("Attaching TexturedCubeExample");
     // Render pass and shaders
     let render_pass = RenderPassBuilder::new()
@@ -391,11 +388,16 @@ impl Component<ComponentResult, String> for TexturedCubeExample {
     _render_context: &mut lambda::render::RenderContext,
   ) -> Vec<RenderCommand> {
     // Camera and rotation
-    let camera = SimpleCamera {
+    let parameters = SimpleCamera {
       position: [0.0, 0.0, 2.2],
       field_of_view_in_turns: 0.24,
       near_clipping_plane: 0.1,
       far_clipping_plane: 100.0,
+    };
+    let Some(camera) =
+      PerspectiveView::new(parameters, self.width, self.height)
+    else {
+      return Vec::new();
     };
     // Rotate around both X and Y over time so top/bottom/side faces become visible.
     let angle_y_turns = 0.15 * self.elapsed; // yaw
@@ -418,17 +420,7 @@ impl Component<ComponentResult, String> for TexturedCubeExample {
     )
     .expect("rotation axis must be a unit axis vector");
 
-    let view = compute_view_matrix(camera.position);
-    let projection = compute_perspective_projection(
-      camera.field_of_view_in_turns,
-      self.width.max(1),
-      self.height.max(1),
-      camera.near_clipping_plane,
-      camera.far_clipping_plane,
-    );
-    let mvp = projection.multiply(&view).multiply(&model);
-
-    let viewport = ViewportBuilder::new().build(self.width, self.height);
+    let model_to_clip = camera.view_projection_matrix().multiply(&model);
     let pipeline = self.render_pipeline.expect("pipeline not set");
     let group = self.bind_group.expect("bind group not set");
     let mesh_len = self.mesh.as_ref().unwrap().vertices().len() as u32;
@@ -436,17 +428,9 @@ impl Component<ComponentResult, String> for TexturedCubeExample {
     return vec![
       RenderCommand::BeginRenderPass {
         render_pass: self.render_pass.expect("render pass not set"),
-        viewport: viewport.clone(),
+        viewport: camera.viewport().clone(),
       },
       RenderCommand::SetPipeline { pipeline },
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
       RenderCommand::SetBindGroup {
         set: 0,
         group,
@@ -460,7 +444,7 @@ impl Component<ComponentResult, String> for TexturedCubeExample {
         pipeline,
         offset: 0,
         bytes: Vec::from(immediate_data_to_bytes(&ImmediateData {
-          mvp: mvp.transpose(),
+          mvp: model_to_clip.transpose(),
           model: model.transpose(),
         })),
       },
@@ -496,8 +480,8 @@ impl Default for TexturedCubeExample {
       render_pipeline: None,
       render_pass: None,
       bind_group: None,
-      width: 800,
-      height: 600,
+      width: 0,
+      height: 0,
       elapsed: 0.0,
     };
   }

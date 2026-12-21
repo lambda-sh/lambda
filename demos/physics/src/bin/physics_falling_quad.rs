@@ -6,6 +6,8 @@
 //! motion is integrated with simple kinematics using `PhysicsWorld2D` gravity
 //! and timestep settings. The physics world is stepped to validate fixed
 //! timestep and sub-step behavior for an empty world.
+//!
+//! The camera fits the view without rescaling the simulated floor or gravity.
 
 use lambda::{
   component::Component,
@@ -59,11 +61,15 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_physics::camera::SceneCamera;
 
 // ------------------------------ SHADER SOURCE --------------------------------
 
 const VERTEX_SHADER_SOURCE: &str = r#"
 #version 450
+layout(set = 1, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
 
 layout (location = 0) in vec3 vertex_position;
 layout (location = 1) in vec3 vertex_normal;
@@ -77,7 +83,7 @@ layout (set = 0, binding = 0) uniform QuadGlobals {
 
 void main() {
   vec2 translated = vertex_position.xy + globals.offset.xy;
-  gl_Position = vec4(translated, vertex_position.z, 1.0);
+  gl_Position = camera.view_projection * vec4(translated, vertex_position.z, 1.0);
   frag_color = vertex_color;
 }
 
@@ -123,7 +129,11 @@ pub struct FallingQuadDemo {
   bind_group_id: Option<ResourceId>,
   uniform_buffer: Option<Buffer>,
 
+  /// Orthographic scene view shared by the entire pass.
+  camera: Option<SceneCamera>,
+  /// Current physical surface width, including zero during suspension.
   width: u32,
+  /// Current physical surface height, including zero during suspension.
   height: u32,
 }
 
@@ -132,6 +142,8 @@ impl Component<ComponentResult, String> for FallingQuadDemo {
     &mut self,
     render_context: &mut lambda::render::RenderContext,
   ) -> Result<ComponentResult, String> {
+    (self.width, self.height) = render_context.surface_size();
+    let camera = SceneCamera::new(render_context)?;
     let render_pass = RenderPassBuilder::new()
       .with_label("physics-falling-quad-pass")
       .build(
@@ -232,7 +244,7 @@ impl Component<ComponentResult, String> for FallingQuadDemo {
     let pipeline = RenderPipelineBuilder::new()
       .with_label("physics-falling-quad-pipeline")
       .with_culling(CullingMode::None)
-      .with_layouts(&[&layout])
+      .with_layouts(&[&layout, camera.layout()])
       .with_buffer(
         BufferBuilder::build_from_mesh(&mesh, render_context.gpu())
           .map_err(|error| error.to_string())?,
@@ -247,6 +259,7 @@ impl Component<ComponentResult, String> for FallingQuadDemo {
         Some(&self.fragment_shader),
       );
 
+    self.camera = Some(camera);
     self.render_pass_id = Some(render_context.attach_render_pass(render_pass));
     self.render_pipeline_id = Some(render_context.attach_pipeline(pipeline));
     self.mesh = Some(mesh);
@@ -309,7 +322,14 @@ impl Component<ComponentResult, String> for FallingQuadDemo {
     &mut self,
     render_context: &mut lambda::render::RenderContext,
   ) -> Vec<RenderCommand> {
-    let viewport = ViewportBuilder::new().build(self.width, self.height);
+    let target = ViewportBuilder::new().build(self.width, self.height);
+    let Some((viewport, bind_camera)) =
+      self.camera.as_mut().and_then(|camera| {
+        return camera.prepare(render_context, target, 1);
+      })
+    else {
+      return Vec::new();
+    };
 
     if let Some(ref uniform_buffer) = self.uniform_buffer {
       let value = QuadGlobalsUniform {
@@ -326,19 +346,12 @@ impl Component<ComponentResult, String> for FallingQuadDemo {
     return vec![
       RenderCommand::BeginRenderPass {
         render_pass,
-        viewport: viewport.clone(),
+        viewport,
       },
       RenderCommand::SetPipeline {
         pipeline: render_pipeline,
       },
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
+      bind_camera,
       RenderCommand::SetBindGroup {
         set: 0,
         group: bind_group,
@@ -393,8 +406,9 @@ impl Default for FallingQuadDemo {
       render_pass_id: None,
       bind_group_id: None,
       uniform_buffer: None,
-      width: 1200,
-      height: 600,
+      camera: None,
+      width: 0,
+      height: 0,
     };
   }
 }
@@ -415,4 +429,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
       });
 
   return lambda_demos_physics::run_demo(builder);
+}
+
+/// A resize changes the projection but leaves the fixed-step trajectory
+/// and the floor that reverses the quad's velocity in world units.
+#[test]
+fn resize_preserves_floor_bounce() {
+  let mut demo = FallingQuadDemo::default();
+  let mut reference = FallingQuadDemo::default();
+  let step =
+    std::time::Duration::from_secs_f32(demo.physics_world.timestep_seconds());
+  let mut bounced = false;
+  for frame in 0..180 {
+    if frame == 30 {
+      demo
+        .on_window_event(&WindowEvent::Resize {
+          width: 400,
+          height: 800,
+        })
+        .unwrap();
+    }
+    demo.on_update(&step).unwrap();
+    reference.on_update(&step).unwrap();
+    assert_eq!(demo.quad_position_y, reference.quad_position_y);
+    assert!(demo.quad_position_y >= demo.floor_y);
+    if demo.quad_position_y == demo.floor_y && demo.quad_velocity_y > 0.0 {
+      bounced = true;
+    }
+  }
+  assert!(bounced);
 }

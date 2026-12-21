@@ -1,3 +1,5 @@
+//! Share one camera across four static colors. WASD moves the first triangle.
+
 #![allow(clippy::needless_return)]
 
 use lambda::{
@@ -28,13 +30,19 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_render::camera::SceneCamera;
 
+/// Shares a fitted projection across all per-triangle draws.
 pub struct TrianglesComponent {
   triangle_vertex: Shader,
   vertex_shader: Shader,
   render_pass: Option<lambda::render::ResourceId>,
   render_pipeline: Option<lambda::render::ResourceId>,
+  /// Fitted view and its shared uniform, initialized on attachment.
+  camera: Option<SceneCamera>,
+  /// Current physical target width. Zero suspends the pass.
   width: u32,
+  /// Current physical target height. Zero suspends the pass.
   height: u32,
   animation_scalar: f32,
   position: (f32, f32),
@@ -45,6 +53,9 @@ impl Component<ComponentResult, String> for TrianglesComponent {
     &mut self,
     render_context: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
+    (self.width, self.height) = render_context.surface_size();
+    let camera = SceneCamera::new(render_context)?;
+
     let render_pass = render_pass::RenderPassBuilder::new().build(
       render_context.gpu(),
       render_context.surface_format(),
@@ -53,6 +64,7 @@ impl Component<ComponentResult, String> for TrianglesComponent {
 
     let immediate_data_size = std::mem::size_of::<ImmediateData>() as u32;
     let pipeline = pipeline::RenderPipelineBuilder::new()
+      .with_layouts(&[camera.layout()])
       .with_culling(pipeline::CullingMode::None)
       .with_immediate_data(immediate_data_size)
       .build(
@@ -69,6 +81,7 @@ impl Component<ComponentResult, String> for TrianglesComponent {
     self.render_pipeline = Some(render_context.attach_pipeline(pipeline));
 
     logging::info!("Attached the DemoComponent.");
+    self.camera = Some(camera);
     return Ok(ComponentResult::Success);
   }
 
@@ -81,10 +94,17 @@ impl Component<ComponentResult, String> for TrianglesComponent {
 
   fn on_render(
     &mut self,
-    _render_context: &mut lambda::render::RenderContext,
+    render_context: &mut lambda::render::RenderContext,
   ) -> Vec<RenderCommand> {
-    let viewport =
+    let target =
       viewport::ViewportBuilder::new().build(self.width, self.height);
+    let Some((viewport, bind_camera)) =
+      self.camera.as_mut().and_then(|camera| {
+        return camera.prepare(render_context, target, 0);
+      })
+    else {
+      return Vec::new();
+    };
 
     let (x, y) = self.position;
 
@@ -125,22 +145,15 @@ impl Component<ComponentResult, String> for TrianglesComponent {
       render_pass: self
         .render_pass
         .expect("Cannot begin the render pass when it doesn't exist."),
-      viewport: viewport.clone(),
+      viewport,
     }];
 
     commands.push(RenderCommand::SetPipeline {
       pipeline: render_pipeline,
     });
-    commands.push(RenderCommand::SetViewports {
-      start_at: 0,
-      viewports: vec![viewport.clone()],
-    });
-    commands.push(RenderCommand::SetScissors {
-      start_at: 0,
-      viewports: vec![viewport.clone()],
-    });
+    commands.push(bind_camera);
 
-    // Upload triangle data into the the GPU at the vertex stage of the
+    // Upload triangle data into the GPU at the vertex stage of the
     // pipeline before requesting to draw each triangle.
     for triangle in triangle_data {
       commands.push(RenderCommand::Immediates {
@@ -237,11 +250,7 @@ impl Default for TrianglesComponent {
   fn default() -> Self {
     // Specify virtual shaders to use for rendering
     let triangle_vertex = VirtualShader::Source {
-      source: include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../crates/lambda-rs/assets/shaders/triangles.vert"
-      ))
-      .to_string(),
+      source: include_str!("../shaders/triangles.vert").to_string(),
       kind: ShaderKind::Vertex,
       name: String::from("triangles"),
       entry_point: String::from("main"),
@@ -268,8 +277,9 @@ impl Default for TrianglesComponent {
       triangle_vertex: fs,
       render_pass: None,
       render_pipeline: None,
-      width: 800,
-      height: 600,
+      camera: None,
+      width: 0,
+      height: 0,
       animation_scalar: 0.0,
       position: (0.0, 0.0),
     };

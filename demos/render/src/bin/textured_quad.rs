@@ -1,6 +1,7 @@
 #![allow(clippy::needless_return)]
 
 //! Example: Draw a textured quad using a sampled 2D texture and sampler.
+//! A centered square camera viewport preserves the texture aspect ratio.
 
 use lambda::{
   component::Component,
@@ -51,11 +52,15 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_render::camera::SceneCamera;
 
 // ------------------------------ SHADER SOURCE --------------------------------
 
 const VERTEX_SHADER_SOURCE: &str = r#"
 #version 450
+layout(set = 1, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
 
 layout (location = 0) in vec3 vertex_position;
 layout (location = 2) in vec3 vertex_color; // uv packed into .xy
@@ -63,7 +68,7 @@ layout (location = 2) in vec3 vertex_color; // uv packed into .xy
 layout (location = 0) out vec2 v_uv;
 
 void main() {
-  gl_Position = vec4(vertex_position, 1.0);
+  gl_Position = camera.view_projection * vec4(vertex_position, 1.0);
   v_uv = vertex_color.xy;
 }
 
@@ -93,7 +98,11 @@ pub struct TexturedQuadExample {
   render_pipeline: Option<ResourceId>,
   render_pass: Option<ResourceId>,
   bind_group: Option<ResourceId>,
+  /// Fitted view and its shared uniform, initialized on attachment.
+  camera: Option<SceneCamera>,
+  /// Current physical target width. Zero suspends the pass.
   width: u32,
+  /// Current physical target height. Zero suspends the pass.
   height: u32,
 }
 
@@ -105,6 +114,9 @@ impl Component<ComponentResult, String> for TexturedQuadExample {
     logging::info!("Attaching TexturedQuadExample");
 
     // Build render pass and shaders
+    (self.width, self.height) = render_context.surface_size();
+    let camera = SceneCamera::new(render_context)?;
+
     let render_pass = RenderPassBuilder::new()
       .with_label("textured-quad-pass")
       .build(
@@ -237,7 +249,7 @@ impl Component<ComponentResult, String> for TexturedQuadExample {
 
     let pipeline = RenderPipelineBuilder::new()
       .with_culling(CullingMode::None)
-      .with_layouts(&[&layout])
+      .with_layouts(&[&layout, camera.layout()])
       .with_buffer(
         BufferBuilder::build_from_mesh(&mesh, render_context.gpu())
           .expect("Failed to create vertex buffer"),
@@ -259,6 +271,7 @@ impl Component<ComponentResult, String> for TexturedQuadExample {
     self.shader_vs = shader_vs;
     self.shader_fs = shader_fs;
 
+    self.camera = Some(camera);
     return Ok(ComponentResult::Success);
   }
 
@@ -290,40 +303,46 @@ impl Component<ComponentResult, String> for TexturedQuadExample {
 
   fn on_render(
     &mut self,
-    _render_context: &mut lambda::render::RenderContext,
+    render_context: &mut lambda::render::RenderContext,
   ) -> Vec<RenderCommand> {
-    let mut commands = vec![];
-    // Center a square viewport to keep aspect ratio and center the quad.
-    let win_w = self.width.max(1);
-    let win_h = self.height.max(1);
-    let side = u32::min(win_w, win_h);
-    let x = ((win_w - side) / 2) as i32;
-    let y = ((win_h - side) / 2) as i32;
-    let viewport = ViewportBuilder::new()
-      .with_coordinates(x, y)
+    let side = self.width.min(self.height);
+    let target = ViewportBuilder::new()
+      .with_coordinates(
+        ((self.width - side) / 2) as i32,
+        ((self.height - side) / 2) as i32,
+      )
       .build(side, side);
-    commands.push(RenderCommand::BeginRenderPass {
-      render_pass: self.render_pass.expect("render pass not set"),
-      viewport,
-    });
-    commands.push(RenderCommand::SetPipeline {
-      pipeline: self.render_pipeline.expect("pipeline not set"),
-    });
-    commands.push(RenderCommand::SetBindGroup {
-      set: 0,
-      group: self.bind_group.expect("bind group not set"),
-      dynamic_offsets: vec![],
-    });
-    commands.push(RenderCommand::BindVertexBuffer {
-      pipeline: self.render_pipeline.expect("pipeline not set"),
-      buffer: 0,
-    });
-    commands.push(RenderCommand::Draw {
-      vertices: 0..6,
-      instances: 0..1,
-    });
-    commands.push(RenderCommand::EndRenderPass);
-    return commands;
+    let Some((viewport, bind_camera)) =
+      self.camera.as_mut().and_then(|camera| {
+        return camera.prepare(render_context, target, 1);
+      })
+    else {
+      return Vec::new();
+    };
+
+    let pipeline = self.render_pipeline.expect("pipeline not set");
+    return vec![
+      RenderCommand::BeginRenderPass {
+        render_pass: self.render_pass.expect("render pass not set"),
+        viewport,
+      },
+      RenderCommand::SetPipeline { pipeline },
+      RenderCommand::SetBindGroup {
+        set: 0,
+        group: self.bind_group.expect("bind group not set"),
+        dynamic_offsets: vec![],
+      },
+      bind_camera,
+      RenderCommand::BindVertexBuffer {
+        pipeline,
+        buffer: 0,
+      },
+      RenderCommand::Draw {
+        vertices: 0..6,
+        instances: 0..1,
+      },
+      RenderCommand::EndRenderPass,
+    ];
   }
 }
 
@@ -350,8 +369,9 @@ impl Default for TexturedQuadExample {
       render_pipeline: None,
       render_pass: None,
       bind_group: None,
-      width: 800,
-      height: 600,
+      camera: None,
+      width: 0,
+      height: 0,
     };
   }
 }

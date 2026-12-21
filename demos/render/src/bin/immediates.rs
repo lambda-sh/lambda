@@ -1,5 +1,8 @@
 #![allow(clippy::needless_return)]
 
+//! Spin the same triangle as the uniform example, sending its camera
+//! and model transform to the shader as immediate data.
+
 use lambda::{
   component::Component,
   events::{
@@ -7,7 +10,6 @@ use lambda::{
     WindowEvent,
   },
   logging,
-  math::matrix::Matrix,
   render::{
     buffer::BufferBuilder,
     command::RenderCommand,
@@ -17,10 +19,6 @@ use lambda::{
     },
     pipeline::RenderPipelineBuilder,
     render_pass::RenderPassBuilder,
-    scene_math::{
-      compute_model_view_projection_matrix_about_pivot,
-      SimpleCamera,
-    },
     shader::{
       Shader,
       ShaderBuilder,
@@ -33,7 +31,6 @@ use lambda::{
       VertexBuilder,
       VertexElement,
     },
-    viewport,
     ResourceId,
   },
   runtimes::{
@@ -41,6 +38,7 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_render::perspective::triangle_frame;
 
 // ------------------------------ SHADER SOURCE --------------------------------
 
@@ -100,8 +98,6 @@ pub fn immediate_data_to_bytes(immediate: &ImmediateData) -> &[u32] {
   return bytes;
 }
 
-// Model, view, and projection matrix computations are handled by `scene_math`.
-
 // --------------------------------- COMPONENT ---------------------------------
 
 const ROTATION_TURNS_PER_SECOND: f32 = 0.12;
@@ -122,6 +118,7 @@ impl Component<ComponentResult, String> for ImmediatesExample {
     &mut self,
     render_context: &mut lambda::render::RenderContext,
   ) -> Result<ComponentResult, String> {
+    (self.width, self.height) = render_context.surface_size();
     let render_pass = RenderPassBuilder::new().build(
       render_context.gpu(),
       render_context.surface_format(),
@@ -246,8 +243,12 @@ impl Component<ComponentResult, String> for ImmediatesExample {
     &mut self,
     _render_context: &mut lambda::render::RenderContext,
   ) -> Vec<RenderCommand> {
-    let viewport =
-      viewport::ViewportBuilder::new().build(self.width, self.height);
+    let turns = (self.elapsed_seconds * ROTATION_TURNS_PER_SECOND) % 1.0;
+    let Some((viewport, render_matrix)) =
+      triangle_frame(self.width, self.height, turns)
+    else {
+      return Vec::new();
+    };
 
     let render_pass = self
       .render_pass
@@ -256,41 +257,14 @@ impl Component<ComponentResult, String> for ImmediatesExample {
       .render_pipeline
       .expect("No render pipeline actively set for rendering.");
 
-    let camera = SimpleCamera {
-      position: [0.0, 0.0, 3.0],
-      field_of_view_in_turns: 0.25,
-      near_clipping_plane: 0.1,
-      far_clipping_plane: 100.0,
-    };
-
-    let turns = (self.elapsed_seconds * ROTATION_TURNS_PER_SECOND) % 1.0_f32;
-    let mesh_matrix = compute_model_view_projection_matrix_about_pivot(
-      &camera,
-      self.width.max(1),
-      self.height.max(1),
-      [0.0, -1.0 / 3.0, 0.0],
-      [0.0, 1.0, 0.0],
-      turns,
-      0.5,
-      [0.0, 1.0 / 3.0, 0.0],
-    );
-
     // All state setting must be inside the render pass.
     let mut commands = vec![RenderCommand::BeginRenderPass {
       render_pass,
-      viewport: viewport.clone(),
+      viewport,
     }];
 
     commands.push(RenderCommand::SetPipeline {
       pipeline: render_pipeline,
-    });
-    commands.push(RenderCommand::SetViewports {
-      start_at: 0,
-      viewports: vec![viewport.clone()],
-    });
-    commands.push(RenderCommand::SetScissors {
-      start_at: 0,
-      viewports: vec![viewport.clone()],
     });
 
     commands.push(RenderCommand::BindVertexBuffer {
@@ -300,7 +274,7 @@ impl Component<ComponentResult, String> for ImmediatesExample {
 
     let immediate = ImmediateData {
       data: [0.0, 0.0, 0.0, 0.0],
-      render_matrix: mesh_matrix.transpose(),
+      render_matrix,
     };
     commands.push(RenderCommand::Immediates {
       pipeline: render_pipeline,
@@ -346,8 +320,8 @@ impl Default for ImmediatesExample {
       mesh: None,
       render_pipeline: None,
       render_pass: None,
-      width: 800,
-      height: 600,
+      width: 0,
+      height: 0,
     };
   }
 }

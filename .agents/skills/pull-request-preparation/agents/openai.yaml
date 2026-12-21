@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pull Request Preparation"
+  short_description: "Prepare review-ready Lambda pull requests"
+  default_prompt: "Use $pull-request-preparation to prepare a pull request for this Lambda change."

@@ -3,20 +3,20 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-21T21:58:59Z"
-version: "0.1.53"
+last_updated: "2026-12-21T22:02:25Z"
+version: "0.1.54"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "9348aec76d9f38ad928229bd8b2b7e30e3db6cde"
+repo_commit: "c9986cdfab58786876e22d411a8c2bf69c09f4a5"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
-tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
+tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
 ---
 
 ## Overview
-This guide covers rendering, validation, audio, physics, and profiling.
+This guide covers rendering, validation, audio, physics, input, and profiling.
 Each crate lists its Cargo features, defaults, dependencies, and expected
 runtime costs.
 
@@ -108,6 +108,20 @@ Physics
   collider count, contact density, event buffering, and query frequency; no
   runtime cost is incurred unless a physics world is constructed, populated,
   stepped, or queried.
+
+Input
+
+Both [input features](specs/runtime/input-mapping-and-mouse-coordinates.md)
+default to off in debug and release.
+
+- `lambda-rs/input` is a convenience umbrella that enables only
+  `input-mapping` and adds no independent runtime work.
+- `lambda-rs/input-mapping` enables named actions, digital axes, and
+  per-component input state. Participating components allocate binding
+  and action storage at setup. The runtime validates subscriptions once
+  at startup and updates affected actions on input. Axis queries check
+  the bindings on each side. At frame end, the runtime visits components
+  and clears each mapped action's transitions.
 
 Render validation
 
@@ -1012,6 +1026,9 @@ and Adler-32 checksum. Open one with `Segment::open` or read the session
 through `SessionReader` without enabling any recorder features.
 
 ## Changelog
+
+- 0.1.54 (2026-12-21) — Include input mapping, startup validation, and the
+  costs of axis queries and frame cleanup alongside profiling.
 
 - 0.1.53 (2026-12-21) — Document worker registration, producer queue
   sampling and per-submission and presentation markers.

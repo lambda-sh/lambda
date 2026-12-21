@@ -1,0 +1,4 @@
+interface:
+  display_name: "Implementation Planning"
+  short_description: "Plan small, independently verifiable changes"
+  default_prompt: "Use $implementation-planning to turn this Lambda specification into an incremental development plan."

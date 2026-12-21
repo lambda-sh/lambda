@@ -1,6 +1,8 @@
 //! Exercise every subset in its own process, including the all-off control.
 //! Only the selected subprocess routes global traffic through the wrapper.
 
+#![allow(clippy::needless_return)]
+
 use std::{
   alloc::{
     GlobalAlloc,
@@ -296,7 +298,7 @@ fn run_child(case: &str) -> String {
   let mut child = Command::new(std::env::current_exe().unwrap())
     .args([
       "--exact",
-      "profiling::memory::independent_memory_streams",
+      stringify!(independent_memory_streams),
       "--nocapture",
     ])
     .env(CHILD, case)
