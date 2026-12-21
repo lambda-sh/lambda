@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-21T19:49:49Z"
-version: "0.1.15"
+last_updated: "2026-12-21T20:14:43Z"
+version: "0.1.16"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "bb7491b16a57f63b37d32f2ff072a683fcacab17"
+repo_commit: "2a6edd655788a2923fb93f32541b74ea0a46592b"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -66,6 +66,7 @@ tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"
   - [Deferred Overlay](#deferred-overlay)
 - [Verification and Testing](#verification-and-testing)
   - [Release Evidence](#release-evidence)
+  - [CPU Runner Checks](#cpu-runner-checks)
   - [Unit and Integration Tests](#unit-and-integration-tests)
   - [Build Matrix](#build-matrix)
   - [Manual Checks](#manual-checks)
@@ -500,9 +501,11 @@ pass.
 
 ##### Native Draw Timing
 
-**Deferred implementation.** The current detail feature reports device
-capabilities only. Step 18b requires physical hardware that supports
-in-pass timestamps. The draw requirements below remain unverified.
+Step 18b checks timestamp writes and readback on CPU runners. Step 18c
+instruments Lambda draws on adapters that support in-pass timestamps.
+Step 18d defers physical accuracy and overhead checks until compatible
+hardware is available. A software renderer measures its own execution
+on the CPU. Keep those observations separate from hardware baselines.
 
 Enable `profiling-gpu-detail` and select
 `ProfilerBuilder::with_detail(&[ProfileStream::Gpu])` before device
@@ -1205,7 +1208,7 @@ testing.
 
 The checked items link to the implementation or its regression tests.
 [Release evidence](#release-evidence) records the platform and end-to-end
-checks. Native per-draw measurement and both [overlay tasks](#deferred-overlay)
+checks. Physical draw verification and both [overlay tasks](#deferred-overlay)
 remain deferred.
 
 - Functionality
@@ -1215,9 +1218,11 @@ remain deferred.
     session and frame. Preserve [physics event delivery](../../../crates/lambda-rs/tests/profiling/physics.rs)
     and [decoded audio](../../../crates/lambda-rs/tests/profiling/audio.rs)
     during standard and detailed measurement.
+  - [ ] Verify in-pass queries on the Linux and Windows software renderers.
+  - [ ] Match each encoded draw to its duration in live and saved data.
   - [ ] Measure native per-draw durations on compatible physical hardware.
     The [negotiation tests](../../../crates/lambda-rs-platform/src/wgpu/gpu/timestamp_tests.rs)
-    cover the capability report. Step 18b remains open.
+    cover the capability report. Step 18d requires physical hardware.
   - [x] Select all 16 combinations of the [four memory streams](../../../crates/lambda-rs/tests/profiling/memory.rs).
     Verify [startup balances](../../../crates/lambda-rs/tests/profiling/startup.rs)
     before, during, and between recordings.
@@ -1356,7 +1361,24 @@ and whether the platform can capture allocation call stacks, respectively.
 The physical Mac recorded both passes with draw timing requested and
 reported draw timing as unsupported. The Linux and Windows runners used
 software adapters. Their capability reports leave native per-draw
-measurement on physical hardware unverified for step 18b.
+measurement on physical hardware unverified for step 18d.
+
+### CPU Runner Checks
+
+Standard hosted runners MUST run windowless simulation and physics with
+the same compiled-out, inactive, rolling and automatic modes. Pair runs
+on one host. Use five sets of 10,000 measured steps. Keep the sampled
+768 MiB process limit, deadlines and sequential execution. Reject missing
+measurements, unexpected loss and changed inputs. Archive the revision,
+workload, environment and results. Hosted timing changes are advisory.
+
+Use a private texture so the timestamp check needs no desktop or visible
+surface. On Linux and Windows require the expected software adapter,
+correct pixels and positive timestamp differences around real draws.
+On macOS verify the reported capability and render even when timestamps
+are unavailable. Missing devices and empty test selections MUST fail the
+job. A successful software run verifies recording behavior. It provides
+no evidence about physical GPU accuracy, display pacing or driver costs.
 
 ### Unit and Integration Tests
 
@@ -1488,6 +1510,9 @@ unit MUST prevent a silent comparison with an older baseline. Document any
 required migration before changing a persisted format.
 
 ## Changelog
+
+- 2026-12-21 (v0.1.16) — Define headless runner checks and separate
+  software draw verification from physical GPU measurements.
 
 - 2026-12-21 (v0.1.15) — Link release evidence and reference traces,
   document adoption and self-time recovery, and separate capability

@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-21T19:45:31Z"
-version: "0.1.50"
+last_updated: "2026-12-21T20:14:43Z"
+version: "0.1.51"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "bb7491b16a57f63b37d32f2ff072a683fcacab17"
+repo_commit: "2a6edd655788a2923fb93f32541b74ea0a46592b"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "profiling"]
@@ -518,6 +518,10 @@ only. It allocates no draw query storage and emits no draw durations.
 [Diagnostic replay](specs/runtime/profiler.md#diagnostic-replay-on-apple-silicon)
 remains a separate experiment.
 
+The [CPU runner checks](specs/runtime/profiler.md#cpu-runner-checks) use
+the same granular features on software adapters. Compare those timings
+only within the same runner and workload.
+
 Keep the two-pass demo visible during release comparisons. On macOS,
 prefix the benchmark command with `caffeinate -d` to prevent display
 sleep during the run. Check every run for render errors, including the
@@ -979,6 +983,8 @@ through `SessionReader` without enabling any recorder features.
 
 ## Changelog
 
+- 0.1.51 (2026-12-21) — Distinguish software timestamp checks from
+  physical GPU timing measurements.
 - 0.1.50 (2026-12-21) — Show automatic hitch capture and explain how
   expired and missing child scopes affect self time.
 - 0.1.49 (2026-12-21) — Clarify the advisory timing targets and required

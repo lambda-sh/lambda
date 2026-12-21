@@ -378,7 +378,8 @@ def main():
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, run_benchmarks.interrupt)
-    signal.signal(signal.SIGHUP, run_benchmarks.interrupt)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, run_benchmarks.interrupt)
     try:
         main()
     except KeyboardInterrupt:

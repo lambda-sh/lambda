@@ -59,6 +59,24 @@ jobs:
           echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
       - name: Test the feature checks
         run: python -B scripts/test_profiler_matrix.py
+      - name: Test process limits and report validation
+        run: |
+          python -B scripts/test_run_benchmarks.py
+          python -B scripts/test_profiler_overhead.py
+      - name: Check headless draws and windowless profiler overhead
+        env:
+          LAMBDA_REQUIRE_SOFTWARE_DRAWS: ${{ runner.os == 'macOS' && '0' || '1' }}
+        run: python -B scripts/profiler_cpu.py --output profiler-results
+      - name: Preserve CPU runner comparisons
+        uses: actions/upload-artifact@v4
+        with:
+          name: profiler-cpu-${{ runner.os }}-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            profiler-results/device.json
+            profiler-results/simulation/report.json
+            profiler-results/physics/report.json
       - name: Verify isolated Cargo configurations
         run: python -B scripts/profiler_matrix.py
 

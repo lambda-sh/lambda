@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import profiler_cpu
 import profiler_overhead as budget
 
 
@@ -281,6 +282,24 @@ class OverheadTests(unittest.TestCase):
         for samples in [[100] * 9999, frames(0, 10), frames(100, -1)]:
             with self.assertRaises(ValueError):
                 budget.compare(samples, frames(100, 200))
+
+
+class RunnerProbeTests(unittest.TestCase):
+    """A feature report alone cannot verify a timestamp pair."""
+
+    def test_software_requires_three_positive_ticks(self):
+        log = ("adapter=Vulkan name=llvmpipe draw=Available\n"
+               "headless pixels=white ticks=[2, 3, 4]\n"
+               "test result: ok. 1 passed; 0 failed\n")
+        self.assertEqual(profiler_cpu.check_probe(log, True)["draw_ticks"], [2, 3, 4])
+        for before, after in [("1 passed", "0 passed"), ("2, 3, 4", "2, 3"),
+                              ("2, 3, 4", "2, 0, 4"), ("white", "black")]:
+            with self.subTest(change=after), self.assertRaises(ValueError):
+                profiler_cpu.check_probe(log.replace(before, after), True)
+        fallback = log.replace("Available", "Unsupported").replace("[2, 3, 4]", "[]")
+        self.assertEqual(profiler_cpu.check_probe(fallback, False)["draw_ticks"], [])
+        with self.assertRaises(ValueError):
+            profiler_cpu.check_probe(fallback, True)
 
 
 if __name__ == "__main__":

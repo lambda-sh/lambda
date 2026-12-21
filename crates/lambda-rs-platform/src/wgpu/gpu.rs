@@ -513,6 +513,9 @@ impl Gpu {
   }
 }
 
+#[cfg(all(test, feature = "profile-gpu-draw-timestamps"))]
+mod headless;
+
 #[cfg(all(test, feature = "profile-gpu-timestamps"))]
 mod timestamp_tests;
 

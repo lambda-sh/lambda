@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Run prebuilt Lambda demos or profiler workloads serially on macOS and Linux."""
+"""Run prebuilt Lambda demos or profiler workloads serially on Linux, macOS and Windows."""
 
 import argparse
 from contextlib import contextmanager
-import fcntl
 import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
 import time
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+else:
+    import fcntl
 
 
 @contextmanager
@@ -19,14 +25,59 @@ def exclusive_run():
     root.mkdir(parents=True, exist_ok=True)
     with (root / "benchmark.lock").open("a") as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
+            if os.name == "nt":
+                # Windows permits a byte-range lock beyond the end of file.
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError) as error:
             raise RuntimeError("a benchmark is already running in this workspace") from error
         yield
 
 
+def windows_working_set(process):
+    """Query the direct child's working set in bytes using pointer-sized fields."""
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [
+            ("size", wintypes.DWORD),
+            ("faults", wintypes.DWORD),
+            ("peak", ctypes.c_size_t),
+            ("working_set", ctypes.c_size_t),
+            ("other_counters", ctypes.c_size_t * 6),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    read = kernel.K32GetProcessMemoryInfo
+    read.argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD)
+    # PROCESS_QUERY_LIMITED_INFORMATION and PROCESS_VM_READ.
+    handle = kernel.OpenProcess(0x1010, False, process.pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        counters = ProcessMemoryCounters()
+        counters.size = ctypes.sizeof(counters)
+        if not read(handle, ctypes.byref(counters), counters.size):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return counters.working_set
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def resident_bytes(process):
     """Read resident memory for the actual binary. Never assume zero on failure."""
+    if process.poll() is not None:
+        return None
+    if os.name == "nt":
+        try:
+            return windows_working_set(process)
+        except OSError:
+            if process.poll() is not None:
+                return None
+            raise
     sample = subprocess.run(
         ["ps", "-o", "rss=", "-p", str(process.pid)],
         capture_output=True, text=True, timeout=1, check=False,
@@ -48,7 +99,7 @@ def supervise(command, timeout, memory_mib, *, cwd=None, stdout=None, stderr=Non
     started = time.monotonic()
     peak = 0
     print(f"Starting {command}", file=sys.stderr, flush=True)
-    process = subprocess.Popen(command, start_new_session=True, cwd=cwd, stdout=stdout, stderr=stderr)
+    process = subprocess.Popen(command, start_new_session=os.name != "nt", cwd=cwd, stdout=stdout, stderr=stderr)
     try:
         while process.poll() is None:
             sample = resident_bytes(process)
@@ -69,7 +120,10 @@ def supervise(command, timeout, memory_mib, *, cwd=None, stdout=None, stderr=Non
     finally:
         if process.poll() is None:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
+                if os.name == "nt":
+                    process.kill()
+                else:
+                    os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
         process.wait()
@@ -115,7 +169,8 @@ def interrupt(_signal, _frame):
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupt)
-    signal.signal(signal.SIGHUP, interrupt)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, interrupt)
     try:
         main(sys.argv[1:])
     except KeyboardInterrupt:
