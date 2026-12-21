@@ -3,7 +3,6 @@
 //! Only aggregate values cross this boundary. A reader holds neither event
 //! buffers nor the publication lock while inspecting a snapshot.
 
-#[cfg(feature = "segments")]
 mod self_time;
 
 use std::{
@@ -102,8 +101,8 @@ impl Snapshots {
   }
 }
 
-/// Worker-only aggregates. The size depends on registered metrics and
-/// pass labels, independent of elapsed time or the number of publications.
+/// Worker-only aggregates. Registered metrics, pass labels and a bounded
+/// set of unresolved scope links determine storage, independent of runtime.
 #[derive(Default)]
 pub(super) struct Publisher {
   destination: Snapshots,
@@ -111,7 +110,6 @@ pub(super) struct Publisher {
   sequence: u64,
   start_ns: u64,
   pending: bool,
-  #[cfg(feature = "segments")]
   self_times: self_time::SelfTimes,
   scopes: BTreeMap<MetricId, ScopeTotals>,
   recent_scopes: BTreeMap<MetricId, ScopeTotals>,
@@ -138,9 +136,10 @@ impl Publisher {
     }
   }
 
-  /// Retain only outstanding nesting links across segment rotations.
-  #[cfg(feature = "segments")]
-  pub(super) fn observe_continuous(
+  /// Resolve nesting before rolling history can expire or a continuous
+  /// segment can leave memory. Manual captures retain all accepted events
+  /// for a single reconciliation at stop.
+  pub(super) fn observe_streamed(
     &mut self,
     thread: crate::ThreadId,
     event: Event,
@@ -150,13 +149,16 @@ impl Publisher {
   }
 
   /// Reconcile every completed call before publishing the final snapshot.
-  #[cfg(feature = "segments")]
-  pub(super) fn continuous_totals(&self) -> Vec<ScopeTotals> {
-    let mut totals = self.scope_totals();
-    for scope in &mut totals {
-      scope.self_ns = self.self_times.total(scope.metric, scope.count);
-    }
-    return totals;
+  pub(super) fn final_scope_totals(&self) -> Vec<ScopeTotals> {
+    return self
+      .scopes
+      .values()
+      .cloned()
+      .map(|mut scope| {
+        scope.self_ns = self.self_times.total(scope.metric, scope.count);
+        return scope;
+      })
+      .collect();
   }
 
   /// Accumulate each terminal pass once, including unavailable outcomes.
@@ -188,11 +190,6 @@ impl Publisher {
     cumulative.counters = dictionary.counters();
     cumulative.coverage = trace::coverage(&cumulative, &self.enabled, pending);
     let _ = self.publish(cumulative, dictionary, false);
-  }
-
-  /// Rolling sessions keep aggregate inclusive times after detail expires.
-  pub(super) fn scope_totals(&self) -> Vec<ScopeTotals> {
-    return self.scopes.values().cloned().collect();
   }
 
   /// Publish the exact summary used by the file writer on the last update.

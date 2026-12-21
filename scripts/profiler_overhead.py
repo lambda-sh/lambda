@@ -86,6 +86,13 @@ def verify_recording(summary, scene, mode, frames=FRAMES):
             for row in summary["coverage"]
         ):
             raise ValueError(f"incomplete {source} coverage")
+    # Session totals must survive eviction of earlier events. A measured
+    # zero is valid when children account for the whole interval.
+    for scope in summary["scopes"]:
+        if scope.get("self_ns") is None:
+            raise ValueError(
+                f"missing self time for metric {scope['metric']} in {scene} {mode}"
+            )
     memory = summary["process_memory"]
     if memory["reading"]["status"] != "sampled" or memory["interval_ns"] != 10**9:
         raise ValueError("missing standard process memory sample")

@@ -30,7 +30,7 @@ def recording():
             for stream, status in [("application", "complete"), ("resources", "sampled")]
         ],
         "metrics": [{"id": 7, "key": "benchmark.simulation", "stream": "application"}],
-        "scopes": [{"metric": 7, "count": 10_000}],
+        "scopes": [{"metric": 7, "count": 10_000, "self_ns": 0}],
     }
 
 
@@ -69,13 +69,24 @@ class OverheadTests(unittest.TestCase):
     def test_missing_observations_rejected_without_reported_gaps(self):
         """Require actual scopes, a completed sample and the requested mode."""
         for key, value in [
-            ("coverage", []), ("scopes", [{"metric": 7, "count": 9999}]),
+            ("coverage", []), ("scopes", [{"metric": 7, "count": 9999, "self_ns": 0}]),
             ("process_memory", {"reading": {"status": "pending"}}),
         ]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 budget.verify_recording({**recording(), key: value}, "simulation", "rolling")
         with self.assertRaises(ValueError):
             budget.verify_recording(recording(), "simulation", "automatic")
+
+    def test_history_requires_final_self_times(self):
+        """A complete event count can still hide missing exclusive times."""
+        for mode in ("rolling", "automatic"):
+            summary = recording()
+            if mode == "automatic":
+                summary["metadata"].update(mode=mode, threshold_ns=50_000_000)
+            budget.verify_recording(summary, "simulation", mode)
+            summary["scopes"][0]["self_ns"] = None
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "self time"):
+                budget.verify_recording(summary, "simulation", mode)
 
     def test_longer_repeat_preserves_the_workload_and_limits(self):
         """Ten times the frames exercises eviction without smoothing the samples."""

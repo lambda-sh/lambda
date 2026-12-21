@@ -1,4 +1,4 @@
-//! Reconcile continuous scopes on the consumer before detail leaves memory.
+//! Reconcile scopes on the consumer before history or segments leave memory.
 
 use std::collections::BTreeMap;
 
@@ -25,7 +25,7 @@ struct Family {
 }
 
 /// Keep one sum per metric and only the families still waiting for events.
-/// Live publications and segment rotation never reset the pending links.
+/// Publishing, saving and expiring history never reset the pending links.
 #[derive(Default)]
 pub(super) struct SelfTimes {
   pending: BTreeMap<(ThreadId, ScopeId), Family>,
