@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-21T03:42:06Z"
-version: "0.1.13"
+last_updated: "2026-12-21T17:59:19Z"
+version: "0.1.14"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "428aaf62c0632f22a11e03377c0dcf04616ffd2f"
+repo_commit: "1b902b66752e975c1a928696602c0be7ea217aaf"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -1144,6 +1144,11 @@ runs. The offline CLI's `--strict` behavior remains unchanged.
 
 ### Measurement Variability
 
+The [performance report](../../profiler-measurements.md) covers simulation,
+physics, instanced rendering and offscreen passes. It records the timing
+spread, peak memory, capacity tests, optional costs and longer control
+runs used to assess the first release.
+
 On December 21, 2026, the [windowless physics benchmark](../../../crates/lambda-rs/benches/profiler_overhead/physics.rs)
 ran on an Apple M4 Max with macOS 27.0 and Rust 1.100.1. Each release
 run measured 100,000 steps after 256 warmup steps. Five sets compared
@@ -1365,6 +1370,9 @@ unit MUST prevent a silent comparison with an older baseline. Document any
 required migration before changing a persisted format.
 
 ## Changelog
+
+- 2026-12-21 (v0.1.14) — Link the four workload comparisons, optional
+  measurement costs and checks for complete recording.
 
 - 2026-12-21 (v0.1.13) — Make frame-time targets advisory for the first
   release. Document physics timing variability and retain strict checks

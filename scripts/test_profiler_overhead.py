@@ -37,6 +37,11 @@ def recording():
 class OverheadTests(unittest.TestCase):
     """Keep invalid evidence separate from advisory timing results."""
 
+    def test_short_preflight_uses_nearest_rank(self):
+        """The renderer rounds fractional ranks up for the 64-frame check."""
+        self.assertEqual(budget.distribution(list(range(1, 65)), 64)["p99_ns"], 64)
+        self.assertEqual(budget.distribution([1, 2, 3], 3)["median_ns"], 2)
+
     def test_exact_bounds_pass(self):
         """The two limits are inclusive even with floating-point rounding."""
         result = budget.compare(frames(1000, 2000), frames(1010, 2060))
@@ -159,6 +164,106 @@ class OverheadTests(unittest.TestCase):
         summary["counters"][1]["samples"] -= 1
         with self.assertRaises(ValueError):
             budget.verify_physics(summary, 10_000, 620)
+
+    def test_surface_work_needs_visible_matched_intervals(self):
+        """An extra update closes the last interval. Never time the closing update."""
+        run = {
+            "scene": "instanced", "mode": "off", "warmup_frames": 256, "frames": 10_000,
+            "viewport": [800, 600], "resolution": [1600, 1200], "presentation": "Immediate",
+            "updates": 10_257, "presentations": 10_257, "intervals_ns": frames(1000, 2000),
+            "active_ns": frames(500, 1800), "median_ns": 1000, "p99_ns": 2000,
+            "worst_ns": 2000, "slowest_frame": 9900,
+        }
+        result = budget.verify_inputs(run, "instanced", "off", 10_000)
+        self.assertEqual(result["active"]["median_ns"], 500)
+        for change in ({"updates": 10_256}, {"presentations": 10_256}, {"active_ns": []},
+                       {"presentation": ""}, {"resolution": [0, 0]}, {"active_ns": frames(1001, 1800)}):
+            with self.subTest(fields=list(change)), self.assertRaises(ValueError):
+                budget.verify_inputs({**run, **change}, "instanced", "off", 10_000)
+
+    def test_occlusion_restarts_the_whole_set(self):
+        """Keep the first attempt on disk but exclude its completed control."""
+        labels = []
+
+        def measure(_root, _binary, _scene, mode, label, _frames):
+            labels.append(label)
+            if len(labels) == 2:
+                raise budget.Occluded("hidden")
+            return {"presentation": "Immediate", "viewport": [800, 600],
+                    "resolution": [1600, 1200], "intervals_ns": frames(100, 200)}, {
+                        "label": label}, None
+
+        with patch.object(budget, "measure", side_effect=measure):
+            report = budget.run_pairs("instanced", None, 2, {"off": "a", "standard": "b"},
+                                      occlusion_retries=2)
+        self.assertEqual(labels[:4], ["1-off", "1-inactive", "1-retry1-off", "1-retry1-inactive"])
+        self.assertEqual(labels[6], "2-inactive")
+        self.assertEqual(report["pairs"][0]["off"]["label"], "1-retry1-off")
+        self.assertEqual(report["rejected_sets"], ["1"])
+
+    def test_only_occlusion_can_retry_and_only_twice(self):
+        """Exercise stderr detection and preserve each failed attempt separately."""
+        message = ("profiler_overhead: update 114 failed after 113 visible presentations: "
+                   "Render error: Surface(Occluded)")
+        for error, line, retries, expected in (
+            ("a exited with status 1", message, 2, 3),
+            ("a exited with status 1", message, 0, 1),
+            ("a exceeded the 363s timeout", message, 2, 1),
+            ("a exited with status 1", "lost events", 2, 1),
+        ):
+            def fail(*args, stderr, **kwargs):
+                print(line, file=stderr)
+                raise RuntimeError(error)
+
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                with (patch.object(budget.run_benchmarks, "supervise", side_effect=fail) as run,
+                      self.assertRaises(RuntimeError)):
+                    budget.run_pairs("offscreen", root, 1, {"off": "a", "standard": "b"},
+                                     occlusion_retries=retries)
+                self.assertEqual(run.call_count, expected)
+                self.assertEqual(len(list(root.glob("*.log"))), expected)
+
+    def test_display_changes_between_runs_are_rejected(self):
+        """An early change in pixel density also changes the rendering cost."""
+        def measure(_root, _binary, _scene, mode, _label, _frames):
+            return {"presentation": "Immediate", "viewport": [800, 600],
+                    "resolution": [1600, 1200] if mode == "off" else [800, 600],
+                    "intervals_ns": frames(100, 200)}, {}, None
+
+        with patch.object(budget, "measure", side_effect=measure), self.assertRaises(ValueError):
+            budget.run_pairs("instanced", None, 5, {"off": "a", "standard": "b"})
+
+    def test_surface_runs_require_every_gpu_result(self):
+        """A missing pass, invalid readback or surface retry invalidates a pair."""
+        updates = 10_257
+        counts = {"runtime.updates": updates, "runtime.submissions": updates,
+                  "runtime.presentations": updates, "render.draws": 2 * updates,
+                  "render.instances": 2 * updates, "render.failed_lists": 0,
+                  "render.skipped": 0, "render.rejected": 0, "render.acquire_attempts": updates,
+                  "memory.logical.depth_bytes": 0, "memory.logical.resolve_bytes": 0}
+        scopes = ["render.acquire", "render.encode", "render.submit", "render.present"]
+        good = {"measured": updates, "total_ns": updates * 3, "invalid": 0, "lost": 0,
+                "exhausted": 0, "timed_out": 0, "unsupported": 0, "disabled": 0}
+        summary = {
+            "metrics": [{"id": name, "key": name} for name in [*counts, *scopes]],
+            "counters": [{"metric": name, "value": value} for name, value in counts.items()],
+            "scopes": [{"metric": name, "count": updates} for name in scopes],
+            "gpu": {"surface": good, "offscreen": good},
+        }
+        budget.verify_render(summary, "offscreen", 10_000)
+        for change in ({"measured": updates - 1}, {"timed_out": 1}, {"invalid": 1},
+                       {"total_ns": 0}, {"unsupported": 1}, {"exhausted": 1}):
+            summary["gpu"]["surface"] = {**good, **change}
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                budget.verify_render(summary, "offscreen", 10_000)
+        del summary["gpu"]["surface"]
+        with self.assertRaises(ValueError):
+            budget.verify_render(summary, "offscreen", 10_000)
+        summary["gpu"]["surface"] = good
+        summary["counters"][1]["value"] += 1
+        with self.assertRaises(ValueError):
+            budget.verify_render(summary, "offscreen", 10_000)
 
     def test_incomplete_run_or_invalid_clock(self):
         """Reject a short distribution and invalid denominators."""

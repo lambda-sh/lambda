@@ -346,3 +346,65 @@ fn callback_overhead() {
     })
   );
 }
+
+/// Compare standard playback monitoring with individual operation timings.
+/// Run this release test alone with LAMBDA_AUDIO_BENCH set to recording
+/// or detail. Batch the inexpensive volume changes to amortize clock reads.
+/// This control path never opens an output device or changes system volume.
+#[cfg(feature = "profiling-audio-detail")]
+#[test]
+#[ignore = "release comparison with LAMBDA_AUDIO_BENCH and --exact"]
+fn playback_operation_overhead() {
+  const BATCHES: usize = 128;
+  const OPERATIONS: usize = 256;
+  let mode = std::env::var("LAMBDA_AUDIO_BENCH").unwrap();
+  let builder = ProfilerBuilder::new()
+    .with_limits(crate::profiling::RecordingLimits {
+      threads: 1,
+      capacity: BATCHES * OPERATIONS,
+      max_events: BATCHES * OPERATIONS,
+    })
+    .with_streams(&[ProfileStream::Audio]);
+  let profiler = match mode.as_str() {
+    "recording" => builder,
+    "detail" => builder.with_detail(&[ProfileStream::Audio]),
+    _ => panic!("choose recording or detail"),
+  }
+  .build()
+  .unwrap();
+  let (mut context, _instance, _controller) = fixture();
+  let mut intervals = Vec::with_capacity(BATCHES);
+  let mut batch = || {
+    for index in 0..OPERATIONS {
+      let volume = if index % 2 == 0 { 0.25 } else { 0.75 };
+      context.set_master_volume(black_box(volume));
+    }
+  };
+  for _ in 0..8 {
+    batch();
+  }
+  let recording = profiler.start().unwrap();
+  for _ in 0..BATCHES {
+    let start = Instant::now();
+    batch();
+    intervals.push(u64::try_from(start.elapsed().as_nanos()).unwrap());
+  }
+  let directory = recording.stop().unwrap().wait().unwrap();
+  assert_eq!(context.master_volume(), 0.75);
+  let view = profiler.snapshot().unwrap();
+  assert_eq!(view.dropped(ProfileStream::Audio), 0);
+  let measured = view
+    .scope("audio.set_master_volume", SnapshotWindow::Cumulative)
+    .map(|scope| scope.count);
+  let expected = u64::try_from(BATCHES * OPERATIONS).unwrap();
+  assert_eq!(measured, (mode == "detail").then_some(expected));
+  println!("Saved session {}", directory.display());
+  println!(
+    "Report {}",
+    serde_json::json!({
+      "mode": mode,
+      "operations_per_batch": OPERATIONS,
+      "intervals_ns": intervals,
+    })
+  );
+}

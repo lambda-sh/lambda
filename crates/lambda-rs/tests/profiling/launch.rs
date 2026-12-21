@@ -27,6 +27,106 @@ use lambda::{
 
 const CASE: &str = "LAMBDA_TEST_PROFILE_LAUNCH";
 
+/// Run alone in release mode with LAMBDA_STORAGE_BENCH set to rolling,
+/// saves, or continuous. Keep one full run of producer capacity so an
+/// unusually slow disk cannot change the amount of measured work.
+/// Count request latency separately from completion outside the hot path.
+#[cfg(feature = "profiling-continuous")]
+#[test]
+#[ignore = "release comparison with LAMBDA_STORAGE_BENCH and --exact"]
+fn storage_overhead() {
+  use std::time::Instant;
+
+  const BATCHES: usize = 8;
+  const EVENTS: usize = 2048;
+  let mode = std::env::var("LAMBDA_STORAGE_BENCH").unwrap();
+  let capture = match mode.as_str() {
+    "rolling" | "saves" => CaptureMode::Rolling,
+    "continuous" => CaptureMode::Continuous,
+    _ => panic!("choose rolling, saves or continuous"),
+  };
+  let profiler = ProfilerBuilder::new()
+    .with_mode(capture)
+    .with_streams(&[ProfileStream::Application])
+    .with_limits(RecordingLimits {
+      threads: 1,
+      capacity: BATCHES * EVENTS,
+      max_events: 4096,
+    })
+    .build()
+    .unwrap();
+  let mut producer = Vec::with_capacity(BATCHES);
+  let mut requests = Vec::with_capacity(BATCHES);
+  let mut completions = Vec::with_capacity(BATCHES);
+  let mut paths = Vec::with_capacity(BATCHES);
+  let start = Instant::now();
+  let recording = profiler.start().unwrap();
+  for batch in 0..BATCHES {
+    let begin = Instant::now();
+    for index in 0..EVENTS {
+      profiling::counter!("storage.sequence", batch * EVENTS + index);
+    }
+    producer.push(u64::try_from(begin.elapsed().as_nanos()).unwrap());
+    if mode == "saves" {
+      let request = Instant::now();
+      let pending = recording.save_recent().unwrap();
+      requests.push(u64::try_from(request.elapsed().as_nanos()).unwrap());
+      paths.push(pending.wait().unwrap());
+      completions.push(u64::try_from(request.elapsed().as_nanos()).unwrap());
+    }
+  }
+  let directory = recording.stop().unwrap().wait().unwrap();
+  let elapsed = u64::try_from(start.elapsed().as_nanos()).unwrap();
+  let reader = profiling::SessionReader::open(&directory).unwrap();
+  let snapshot = reader.snapshot();
+  assert_eq!(snapshot.dropped(ProfileStream::Application), 0);
+  let samples = u64::try_from(BATCHES * EVENTS).unwrap();
+  assert_eq!(
+    snapshot
+      .counter("storage.sequence", profiling::SnapshotWindow::Cumulative)
+      .unwrap()
+      .samples,
+    samples
+  );
+  let mut bytes = 0;
+  if mode == "continuous" {
+    let saved = snapshot.continuous_output().unwrap();
+    assert_eq!(
+      (saved.records, saved.dropped, saved.unsaved),
+      (samples, 0, 0)
+    );
+    assert_eq!(saved.segments, 4);
+    assert_eq!(
+      profiling::SessionReader::recover(&directory)
+        .unwrap()
+        .issues()
+        .count(),
+      0
+    );
+    bytes = saved.bytes;
+  } else if mode == "saves" {
+    assert_eq!(paths.len(), BATCHES);
+    assert!(paths.windows(2).all(|pair| pair[0] != pair[1]));
+    for path in paths {
+      bytes += fs::metadata(path.join("trace.json")).unwrap().len();
+    }
+  }
+  assert_eq!(bytes > 0, mode != "rolling");
+  println!("Saved session {}", directory.display());
+  println!(
+    "Report {}",
+    serde_json::json!({
+      "mode": mode,
+      "events_per_batch": EVENTS,
+      "producer_ns": producer,
+      "request_ns": requests,
+      "completion_ns": completions,
+      "elapsed_ns": elapsed,
+      "detail_bytes": bytes,
+    })
+  );
+}
+
 struct Launch {
   profiler: Profiler,
   fail: bool,

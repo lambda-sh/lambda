@@ -39,7 +39,7 @@ def resident_bytes(process):
     return int(value) * 1024
 
 
-def supervise(command, timeout, memory_mib, *, cwd=None, stdout=None):
+def supervise(command, timeout, memory_mib, *, cwd=None, stdout=None, stderr=None):
     """Reap one executable and return its sampled peak resident bytes.
 
     Use a separate working directory for local sessions and a file for the
@@ -48,7 +48,7 @@ def supervise(command, timeout, memory_mib, *, cwd=None, stdout=None):
     started = time.monotonic()
     peak = 0
     print(f"Starting {command}", file=sys.stderr, flush=True)
-    process = subprocess.Popen(command, start_new_session=True, cwd=cwd, stdout=stdout)
+    process = subprocess.Popen(command, start_new_session=True, cwd=cwd, stdout=stdout, stderr=stderr)
     try:
         while process.poll() is None:
             sample = resident_bytes(process)
