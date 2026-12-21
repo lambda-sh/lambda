@@ -270,7 +270,7 @@ fn real_adapter_reports_pass_timestamps_and_renders() {
     let available = requested && supported;
     assert_eq!(encoder.enable_pass_timestamps(&graphics), available);
     if available {
-      // One held lease and seven more fill the pool. Dropping an
+      // Hold every remaining lease to fill the pool. Dropping an
       // unfinished encoder must return its slot without a device wait.
       let mut occupied: Vec<_> = (1..SUBMISSIONS)
         .map(|_| {
@@ -300,19 +300,72 @@ fn real_adapter_reports_pass_timestamps_and_renders() {
       let durations = completed(&mut readback);
       assert!(durations[1..].iter().all(Option::is_none));
       drop(readback);
-      let mut batch =
-        graphics.timestamp_pool.as_ref().unwrap().acquire().unwrap();
-      for index in 0..PASSES {
-        let pair = batch.pair().unwrap();
-        assert_eq!(pair.beginning_of_pass_write_index, Some(2 * index as u32));
-        assert_eq!(pair.end_of_pass_write_index, Some(2 * index as u32 + 1));
-      }
-      assert!(batch.pair().is_none());
-      drop(batch);
+      verify_query_ranges(&graphics);
       if adapter.backend == wgpu::Backend::Metal {
         verify_metal_pairs(&graphics);
+        verify_delayed_readback_burst(&graphics);
       }
     }
+  }
+}
+
+/// Hold every lease while checking that each timestamp belongs to only
+/// one pass. Releasing one slot must leave all other ranges reserved.
+fn verify_query_ranges(graphics: &Gpu) {
+  let pool = graphics.timestamp_pool.as_ref().unwrap();
+  let mut leases = Vec::with_capacity(SUBMISSIONS);
+  let mut first = 0;
+  for _ in 0..SUBMISSIONS {
+    let mut batch = pool.acquire().unwrap();
+    for _ in 0..PASSES {
+      let pair = batch.pair().unwrap();
+      assert_eq!(pair.beginning_of_pass_write_index, Some(first));
+      assert_eq!(pair.end_of_pass_write_index, Some(first + 1));
+      first += 2;
+    }
+    assert!(batch.pair().is_none());
+    leases.push(batch);
+  }
+  assert!(pool.acquire().is_none());
+  drop(leases.remove(1));
+  let mut replacement = pool.acquire().unwrap();
+  assert_eq!(
+    replacement.pair().unwrap().beginning_of_pass_write_index,
+    Some(2 * PASSES as u32)
+  );
+  assert!(pool.acquire().is_none());
+}
+
+/// Reproduce a burst with the worker delayed until every submission has
+/// reached the queue. A visible instanced control on Metal started 36
+/// frames in 50 ms. Keep that workload independent of the pool capacity
+/// so reducing the pool cannot silently shorten the regression test.
+fn verify_delayed_readback_burst(graphics: &Gpu) {
+  const BURST: usize = 36;
+  let target = ColorAttachmentTextureBuilder::new(TextureFormat::RGBA8_UNORM)
+    .with_size(1024, 1024)
+    .build(graphics);
+  let mut pending = Vec::with_capacity(BURST);
+  for submission in 1..=BURST {
+    let mut encoder = CommandEncoder::new(graphics, Some("Delayed readback"));
+    assert!(
+      encoder.enable_pass_timestamps(graphics),
+      "timestamp pool exhausted at submission {submission} of {BURST}"
+    );
+    let mut colors = RenderColorAttachments::new();
+    colors.push_color(target.view_ref());
+    {
+      let _pass = RenderPassBuilder::new()
+        .with_clear_color([0.2, 0.3, 0.4, 1.0])
+        .build(&mut encoder, &mut colors, None, None, None, None);
+    }
+    pending.push(encoder.resolve_pass_timestamps().unwrap());
+    graphics.submit([encoder.finish()]);
+  }
+  for mut batch in pending {
+    let durations = completed(&mut batch);
+    assert!(durations[0].is_some());
+    assert!(durations[1..].iter().all(Option::is_none));
   }
 }
 

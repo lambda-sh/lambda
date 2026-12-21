@@ -16,7 +16,6 @@ use lambda::{
   },
   profiling::{
     ProfileStream,
-    ProfilerBuilder,
     RecordingLimits,
   },
 };
@@ -58,14 +57,23 @@ pub(super) fn measure(
   let profiler = if mode == "off" {
     None
   } else {
-    let mut builder = ProfilerBuilder::new()
-      .with_streams(&[ProfileStream::Physics])
-      .with_limits(RecordingLimits {
+    let mut builder =
+      super::simulation_builder(mode).with_limits(RecordingLimits {
         threads: 1,
         capacity: 8192,
-        // Four standard events, four substeps and one query per frame.
-        max_events: frames * 9,
+        // Manual captures retain four counters/timings, four substeps and
+        // a query per frame. Keep rolling limits fixed for longer repeats.
+        max_events: if matches!(mode, "recording" | "detail") {
+          frames * 9
+        } else {
+          90_000
+        },
       });
+    // Preserve the isolated manual and detailed step measurements.
+    // Standard runs also need the runtime policy and process sampler.
+    if matches!(mode, "recording" | "detail") {
+      builder = builder.with_streams(&[ProfileStream::Physics]);
+    }
     if mode == "detail" {
       builder = builder.with_detail(&[ProfileStream::Physics]);
     }

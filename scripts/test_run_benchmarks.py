@@ -92,6 +92,18 @@ class SupervisionTests(unittest.TestCase):
             runner.main(["--frames", "1", shutil.which("false"), str(self.executable)])
         self.assertFalse(self.log.exists())
 
+    def test_isolated_results(self):
+        """Collect one machine-readable report without mixing supervisor messages."""
+        output = self.root / "sample.json"
+        with output.open("w") as handle:
+            peak = runner.supervise(
+                [sys.executable, "-c", "import os, time; print(os.getcwd()); time.sleep(0.2)"],
+                5, 512, cwd=self.root, stdout=handle,
+            )
+        self.assertGreater(peak, 0)
+        self.assertEqual(Path(output.read_text().strip()), self.root.resolve())
+        self.assert_gone(self.child)
+
     def test_parallel_runner_rejected(self):
         """Separate invocations in one workspace must also serialize."""
         with runner.exclusive_run(), self.assertRaisesRegex(RuntimeError, "already"):

@@ -6,7 +6,10 @@ use std::{
   error::Error,
   num::NonZeroU64,
   rc::Rc,
-  time::Duration,
+  time::{
+    Duration,
+    Instant,
+  },
 };
 
 use lambda::{
@@ -35,7 +38,10 @@ use lambda::{
       ShaderKind,
       VirtualShader,
     },
-    targets::offscreen::OffscreenTargetBuilder,
+    targets::{
+      offscreen::OffscreenTargetBuilder,
+      surface::PresentMode,
+    },
     viewport::ViewportBuilder,
     RenderContext,
     RenderError,
@@ -72,6 +78,7 @@ struct Scene {
   offscreen: bool,
   commands: Vec<RenderCommand>,
   last_interval: Duration,
+  start: Option<Instant>,
   samples: Rc<RefCell<Samples>>,
 }
 
@@ -81,15 +88,31 @@ struct Scene {
 struct Samples {
   presented: usize,
   intervals: Vec<u128>,
+  work: Vec<Duration>,
+  previous_work: Duration,
+  viewport: (u32, u32),
+  display: Option<((u32, u32), PresentMode)>,
   failure: Option<String>,
 }
 
 impl Samples {
+  /// Window creation may deliver the physical size between attachment and
+  /// the first presentation. Keep both the viewport and the displayed size.
+  fn observe_display(&mut self, size: (u32, u32), mode: PresentMode) {
+    let first = self.display.get_or_insert((size, mode));
+    if *first != (size, mode) {
+      self.failure = Some(format!(
+        "display changed from {first:?} to {size:?} {mode:?}"
+      ));
+    }
+  }
+
   /// Never replace a missed presentation with a later, faster sample.
   fn observe(
     &mut self,
     outcome: Result<bool, RenderError>,
     interval: Duration,
+    work: Duration,
   ) {
     if self.failure.is_some() {
       return;
@@ -99,7 +122,11 @@ impl Samples {
         // The interval at the first measured start still covers warmup.
         if self.presented > WARMUP_FRAMES {
           self.intervals.push(interval.as_nanos());
+          // The interval closes the preceding update. Pair its work with
+          // that same start and exclude the final unclosed sample.
+          self.work.push(self.previous_work);
         }
+        self.previous_work = work;
         self.presented += 1;
         return;
       }
@@ -129,6 +156,25 @@ impl Samples {
   }
 }
 
+/// Accept a high-density initial surface, then reject a change to either
+/// its physical dimensions or the presentation policy during warmup.
+#[test]
+fn first_presentation_establishes_physical_dimensions() {
+  for (size, mode) in [
+    ((800, 600), PresentMode::Immediate),
+    ((1600, 1200), PresentMode::Fifo),
+  ] {
+    let mut samples = Samples {
+      viewport: (800, 600),
+      ..Samples::default()
+    };
+    samples.observe_display((1600, 1200), PresentMode::Immediate);
+    assert!(samples.failure.is_none());
+    samples.observe_display(size, mode);
+    assert!(samples.complete(1).unwrap_err().contains("display changed"));
+  }
+}
+
 /// Reject occlusion at startup, the warmup boundary, and the final frame.
 /// The uninstrumented control must also reject a skipped presentation.
 #[test]
@@ -143,7 +189,11 @@ fn visibility_is_required_before_and_during_measurement() {
       } else {
         Ok(true)
       };
-      samples.observe(outcome, Duration::from_nanos(index as u64));
+      samples.observe(
+        outcome,
+        Duration::from_nanos(index as u64),
+        Duration::from_nanos((index as u64).saturating_sub(10)),
+      );
     }
     let result = samples.complete(2);
     if missed < updates {
@@ -151,10 +201,14 @@ fn visibility_is_required_before_and_during_measurement() {
       assert_eq!(samples.presented, missed);
     } else {
       assert_eq!(result.unwrap(), &[257, 258]);
+      assert_eq!(
+        samples.work,
+        [Duration::from_nanos(246), Duration::from_nanos(247)]
+      );
     }
   }
   let mut skipped = Samples::default();
-  skipped.observe(Ok(false), Duration::ZERO);
+  skipped.observe(Ok(false), Duration::ZERO, Duration::ZERO);
   assert!(skipped.complete(1).unwrap_err().contains("no surface"));
 }
 
@@ -165,6 +219,7 @@ impl Component<ComponentResult, String> for Scene {
     context: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
     let (width, height) = context.surface_size();
+    self.samples.borrow_mut().viewport = (width, height);
     let mut shaders = ShaderBuilder::new();
     let mut compile = |source: &str, kind| {
       shaders.build(VirtualShader::Source {
@@ -236,6 +291,7 @@ impl Component<ComponentResult, String> for Scene {
     &mut self,
     last_frame: &Duration,
   ) -> Result<ComponentResult, String> {
+    self.start = Some(Instant::now());
     self.last_interval = *last_frame;
     return Ok(ComponentResult::Success);
   }
@@ -245,8 +301,19 @@ impl Component<ComponentResult, String> for Scene {
     // Return an empty list to prevent a second submission by the runtime.
     let mut samples = self.samples.borrow_mut();
     if samples.failure.is_none() {
+      let Some(start) = self.start.take() else {
+        samples.failure = Some("render without a matching update".into());
+        return Vec::new();
+      };
       let outcome = context.try_render(self.commands.clone());
-      samples.observe(outcome, self.last_interval);
+      let work = start.elapsed();
+      samples.observe(outcome, self.last_interval, work);
+      if samples.failure.is_none() {
+        samples.observe_display(
+          context.surface_size(),
+          context.surface_present_mode(),
+        );
+      }
     }
     return Vec::new();
   }
@@ -368,6 +435,7 @@ pub(super) fn measure(
   let updates = WARMUP_FRAMES + frames + 1;
   let samples = Rc::new(RefCell::new(Samples {
     intervals: Vec::with_capacity(frames),
+    work: Vec::with_capacity(frames),
     ..Samples::default()
   }));
   let offscreen = scene == "offscreen";
@@ -423,7 +491,20 @@ pub(super) fn measure(
   } else {
     None
   };
-  return report(scene, mode, intervals, capture);
+  let (size, presentation) = samples.display.ok_or("no display settings")?;
+  let mut result = report(scene, mode, intervals, capture)?;
+  result["viewport"] = json!(samples.viewport);
+  result["resolution"] = json!(size);
+  result["presentation"] = json!(format!("{presentation:?}"));
+  // Includes time waiting in surface acquisition or submission, but
+  // excludes time spent between callbacks in the window event loop.
+  let work = samples
+    .work
+    .iter()
+    .map(|elapsed| u64::try_from(elapsed.as_nanos()))
+    .collect::<Result<Vec<_>, _>>()?;
+  result["active_ns"] = json!(work);
+  return Ok(result);
 }
 
 /// Build the JSON report after timing to exclude sorting and conversion

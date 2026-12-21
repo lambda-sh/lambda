@@ -352,6 +352,15 @@ impl RenderContext {
     return self.size;
   }
 
+  /// Return the configured presentation mode after surface negotiation.
+  ///
+  /// # Returns
+  /// The current Lambda surface mode, including any fallback selected
+  /// when the window does not support the requested presentation policy.
+  pub fn surface_present_mode(&self) -> targets::surface::PresentMode {
+    return self.config.present_mode;
+  }
+
   /// Attach a render pipeline and return a handle for use in commands.
   pub fn attach_pipeline(&mut self, pipeline: RenderPipeline) -> ResourceId {
     let id = self.render_pipelines.len();

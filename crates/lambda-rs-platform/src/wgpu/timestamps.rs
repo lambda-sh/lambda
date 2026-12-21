@@ -12,10 +12,18 @@ use std::sync::{
 use super::gpu::PassTimestampSupport;
 
 /// Maximum number of encoders with outstanding work per device.
-pub const SUBMISSIONS: usize = 8;
+///
+/// A visible Metal workload started 36 frames in 47.1 ms. Keep room
+/// for that burst while the worker waits for completion, resolves the
+/// counters and maps the results. The handoff queue and worker use this
+/// same bound. At 32 passes per encoder, the two buffers per slot total
+/// 64 KiB per enabled device, excluding query sets and driver overhead.
+pub const SUBMISSIONS: usize = 64;
 /// Maximum number of pass pairs resolved together.
 pub const PASSES: usize = 32;
 const QUERIES: u32 = 2 * PASSES as u32;
+const POOL_QUERIES: u32 = SUBMISSIONS as u32 * QUERIES;
+const _: () = assert!(POOL_QUERIES <= wgpu::QUERY_SET_MAX_QUERIES);
 const PENDING: u8 = 0;
 const MAPPED: u8 = 1;
 const FAILED: u8 = 2;
@@ -24,6 +32,7 @@ const FAILED: u8 = 2;
 struct Slot {
   busy: AtomicBool,
   queries: wgpu::QuerySet,
+  first_query: u32,
   resolve: wgpu::Buffer,
   readback: wgpu::Buffer,
 }
@@ -58,14 +67,19 @@ impl Pool {
         mapped_at_creation: false,
       });
     };
-    let slots = std::array::from_fn(|_| {
+    // Metal allocates a native counter sample buffer per query set.
+    // Share one set across submissions and reserve disjoint ranges.
+    // Mapping and cancellation remain independent for each readback.
+    let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
+      label: Some("Lambda pass timestamps"),
+      ty: wgpu::QueryType::Timestamp,
+      count: POOL_QUERIES,
+    });
+    let slots = std::array::from_fn(|index| {
       return Arc::new(Slot {
         busy: AtomicBool::new(false),
-        queries: device.create_query_set(&wgpu::QuerySetDescriptor {
-          label: Some("Lambda pass timestamps"),
-          ty: wgpu::QueryType::Timestamp,
-          count: QUERIES,
-        }),
+        queries: queries.clone(),
+        first_query: index as u32 * QUERIES,
         resolve: buffer(
           "Lambda query resolve",
           wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
@@ -134,7 +148,7 @@ impl Readback {
     if self.used == QUERIES {
       return None;
     }
-    let first = self.used;
+    let first = self.slot.first_query + self.used;
     self.used += 2;
     return Some(wgpu::RenderPassTimestampWrites {
       query_set: &self.slot.queries,
@@ -156,9 +170,10 @@ impl Readback {
 
   /// Resolve only the written prefix and copy it to host-visible storage.
   fn encode_resolve(&self, encoder: &mut wgpu::CommandEncoder) {
+    let first = self.slot.first_query;
     encoder.resolve_query_set(
       &self.slot.queries,
-      0..self.used,
+      first..first + self.used,
       &self.slot.resolve,
       0,
     );
