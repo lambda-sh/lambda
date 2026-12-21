@@ -170,6 +170,7 @@ pub struct CollisionEvents2DDemo {
   physics_world: PhysicsWorld2D,
   physics_accumulator_seconds: f32,
   pending_launch_impulse: bool,
+  /// Number of scripted updates completed in the automatic capture scenario.
   scripted_update: Option<u32>,
 
   ball_body: RigidBody2D,
@@ -699,6 +700,13 @@ impl Default for CollisionEvents2DDemo {
   }
 }
 
+/// Run the collision event demo with the requested profiling settings.
+///
+/// # Returns
+/// Success after the demo finishes.
+///
+/// # Errors
+/// Propagates launch, runtime and recording failures.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
   let mut builder =
     ApplicationRuntimeBuilder::new("Physics: 2D Collision Events");

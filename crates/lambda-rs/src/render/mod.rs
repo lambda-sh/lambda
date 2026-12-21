@@ -112,8 +112,10 @@ pub struct RenderContextBuilder {
   /// Not currently enforced; kept for forward compatibility with runtime controls.
   _render_timeout: u64,
   present_mode: Option<PresentMode>,
+  /// Whether to request pass boundary timestamps during device creation.
   #[cfg(feature = "profiling-gpu")]
   pass_timestamps: bool,
+  /// Whether to request timestamps inside passes for individual draws.
   #[cfg(feature = "profiling-gpu-detail")]
   draw_timestamps: bool,
 }

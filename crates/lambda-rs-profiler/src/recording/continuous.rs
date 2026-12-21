@@ -49,30 +49,48 @@ use crate::{
 
 const WAITING: usize = 4;
 
+/// Owned records handed to the writer with their dictionary updates.
 struct Batch {
+  /// Zero-based position of the first record in the recording.
   first_record: u64,
+  /// Records in submission order, moved into the writer queue.
   records: Vec<SegmentRecord>,
-  // Definitions only grow. Send each addition once after admission.
+  /// New definitions sent once, after the batch is admitted.
   additions: Vec<MetricDefinition>,
 }
 
+/// Writer-owned publication results consumed during session finalization.
 #[derive(Default)]
 pub(super) struct Catalog {
+  /// Index entries for segments published successfully.
   pub(super) entries: Vec<CaptureEntry>,
+  /// Write failure reported when the worker finishes, if any.
   pub(super) error: Option<SessionError>,
+  /// Unwritten ranges grouped by producer and stream key.
   pub(super) losses: BTreeMap<(ThreadId, u8), Gap>,
+  /// Maximum cumulative segment bytes, or no explicit disk budget.
   byte_limit: Option<u64>,
+  /// Records the writer could not publish.
   unsaved: u64,
+  /// Records preserved in completed segments.
   written: u64,
+  /// Total bytes in published segments.
   bytes: u64,
 }
 
+/// Collect bounded batches and hand them to a dedicated storage thread.
 pub(super) struct Continuous {
+  /// Maximum records held in one batch before a flush.
   capacity: usize,
+  /// Stream offset assigned to the next batch, including preceding gaps.
   first_record: u64,
+  /// Number of dictionary entries already handed to the writer.
   definitions: usize,
+  /// Current batch owned exclusively by the consumer until handoff.
   records: Vec<SegmentRecord>,
+  /// Bounded queue used for nonblocking transfers to the writer.
   sender: SyncSender<Batch>,
+  /// Join handle returning published segments and storage failures.
   writer: JoinHandle<Catalog>,
 }
 

@@ -18,9 +18,12 @@ use crate::{
 /// session length. One record may be a child and a parent at the same time.
 const MAX_PENDING_LINKS: usize = 16_384;
 
+/// Scope and direct children retained until their durations can be reconciled.
 #[derive(Default)]
 struct Family {
+  /// Enclosing scope, absent while its earlier children are being collected.
   parent: Option<ScopeSpan>,
+  /// Direct child spans to exclude from the parent's inclusive time.
   children: Vec<ScopeSpan>,
 }
 
@@ -28,8 +31,11 @@ struct Family {
 /// Publishing, saving and expiring history never reset the pending links.
 #[derive(Default)]
 pub(super) struct SelfTimes {
+  /// Incomplete families keyed by thread and enclosing scope identifier.
   pending: BTreeMap<(ThreadId, ScopeId), Family>,
+  /// Total pending spans counted against the fixed link budget.
   links: usize,
+  /// Resolved call count and cumulative self nanoseconds by metric.
   resolved: BTreeMap<MetricId, (u64, u64)>,
 }
 

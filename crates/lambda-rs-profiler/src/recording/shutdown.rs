@@ -15,9 +15,12 @@ use std::{
   time::Duration,
 };
 
+/// Outstanding finalizations for one invocation of the consuming runtime.
 #[derive(Default)]
 struct Pending {
+  /// Stops whose background publication has yet to finish.
   count: AtomicUsize,
+  /// Sticky failure flag inspected after all pending writes finish.
   failed: AtomicBool,
 }
 
@@ -30,6 +33,7 @@ thread_local! {
 /// Nested runtimes restore the previous boundary on return. Only the calling
 /// thread can add work. Background workers retire tickets independently.
 struct Boundary {
+  /// Enclosing runtime's pending writes, restored on exit from this boundary.
   previous: Option<Arc<Pending>>,
 }
 
@@ -70,9 +74,13 @@ pub fn finish_on_return<Output>(
 /// Retain the ticket through the final device poll and file publication.
 /// If a worker exits early, the final owner also releases the ticket.
 pub(super) struct Stop {
+  /// Session duration in nanoseconds at the stop boundary.
   pub(super) elapsed: u64,
+  /// Number of rejected application probes still to be reported at stop.
   pub(super) rejected: u64,
+  /// Runtime waiting for this stop, absent for host-controlled sessions.
   pending: Option<Arc<Pending>>,
+  /// Set after successful publication so early worker exit counts as failure.
   succeeded: AtomicBool,
 }
 

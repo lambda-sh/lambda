@@ -165,6 +165,13 @@ fn record(directory: PathBuf, hitch: bool) -> Result<PathBuf, Box<dyn Error>> {
   return Ok(session.stop().wait()?);
 }
 
+/// Record the reference workload or its hitch and print the session path.
+///
+/// # Returns
+/// Success after the recording has been saved.
+///
+/// # Errors
+/// Rejects unknown arguments and propagates recording and output errors.
 fn main() -> Result<(), Box<dyn Error>> {
   let mut arguments = env::args_os().skip(1);
   let hitch = match arguments.next() {

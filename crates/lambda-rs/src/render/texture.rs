@@ -215,6 +215,7 @@ impl std::ops::BitOrAssign for TextureUsages {
 #[derive(Debug)]
 pub struct ColorAttachmentTexture {
   inner: platform::ColorAttachmentTexture,
+  /// Hold the color allocation charge until its storage is released.
   #[cfg(feature = "profiling-resources")]
   _charge: Option<Charge>,
 }
@@ -308,6 +309,7 @@ impl ColorAttachmentTextureBuilder {
 #[derive(Debug)]
 pub struct DepthTexture {
   inner: platform::DepthTexture,
+  /// Hold the depth allocation charge until its storage is released.
   #[cfg(feature = "profiling-resources")]
   _charge: Option<Charge>,
 }
@@ -342,10 +344,15 @@ impl DepthTexture {
 #[derive(Debug, Clone)]
 /// High‑level texture wrapper that owns a platform texture.
 pub struct Texture {
+  /// Share one allocation and its accounting lifetime across texture views.
   inner: Rc<Storage>,
 }
 
 impl Texture {
+  /// Retain texture storage for a platform binding.
+  ///
+  /// # Returns
+  /// A shared handle that keeps the texture and its charge alive.
   pub(super) fn platform_texture(&self) -> Rc<Storage> {
     return self.inner.clone();
   }

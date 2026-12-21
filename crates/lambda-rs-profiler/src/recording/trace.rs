@@ -438,8 +438,11 @@ pub(super) fn coverage(
 /// Limit bytes after JSON escaping and buffering. This keeps writes bounded
 /// without retaining a second serialized copy of a large recording.
 struct Limited<Destination> {
+  /// Underlying writer receiving bytes that fit within the budget.
   destination: Destination,
+  /// Maximum number of bytes accepted for this artifact.
   limit: u64,
+  /// Bytes already passed to the destination.
   written: u64,
 }
 

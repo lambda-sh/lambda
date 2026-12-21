@@ -18,10 +18,15 @@ use crate::{
 
 /// Session-local lookup for both explicit definitions and probe labels.
 pub(super) struct Dictionary {
+  /// Registered names mapped to indices in the session metric list.
   labels: BTreeMap<String, usize>,
+  /// Counter reduction rules keyed by the session metric identifier.
   rules: BTreeMap<MetricId, Aggregation>,
+  /// Timestamp and cumulative value of each observed counter.
   counters: BTreeMap<MetricId, (Timestamp, CounterValue)>,
+  /// Counter values accumulated since the previous snapshot window.
   recent: BTreeMap<MetricId, (Timestamp, CounterValue)>,
+  /// Candidate identifier for the next dynamically discovered metric.
   next: u32,
 }
 

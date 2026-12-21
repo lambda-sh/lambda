@@ -281,9 +281,12 @@ type TextureEntry = (u32, Rc<super::texture::Storage>);
 /// A native binding keeps the backing alive after the original handle drops.
 #[derive(Debug)]
 struct GroupStorage {
+  /// Platform binding shared by all handles to this group.
   inner: lambda_platform::wgpu::bind::BindGroup,
+  /// Keep referenced buffer storage alive for resource accounting.
   #[cfg(feature = "profiling-resources")]
   _buffers: Vec<UniformEntry>,
+  /// Keep referenced texture storage alive for resource accounting.
   #[cfg(feature = "profiling-resources")]
   _textures: Vec<TextureEntry>,
 }
@@ -295,6 +298,7 @@ struct GroupStorage {
 /// dynamic uniforms, record a corresponding list of byte offsets in the
 /// `RenderCommand::SetBindGroup` command.
 pub struct BindGroup {
+  /// Share the binding and its resource lifetimes across clones.
   group: Rc<GroupStorage>,
   /// Cached number of dynamic bindings expected when binding this group.
   dynamic_binding_count: u32,
@@ -500,8 +504,10 @@ pub struct BindGroupBuilder<'a> {
   layout: Option<&'a BindGroupLayout>,
   #[cfg(not(feature = "profiling-resources"))]
   entries: Vec<(u32, &'a Buffer, u64, Option<std::num::NonZeroU64>)>,
+  /// Buffer entries accumulated before creating the binding.
   #[cfg(feature = "profiling-resources")]
   entries: Vec<UniformEntry>,
+  /// Texture entries accumulated before creating the binding.
   textures: Vec<TextureEntry>,
   samplers: Vec<(u32, Rc<lambda_platform::wgpu::texture::Sampler>)>,
 }

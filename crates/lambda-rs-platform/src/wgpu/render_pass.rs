@@ -113,6 +113,7 @@ pub struct RenderPassConfig {
 #[derive(Debug)]
 pub struct RenderPass<'a> {
   pub(super) raw: wgpu::RenderPass<'a>,
+  /// Exclusive access to this encoder's query lease for the pass lifetime.
   #[cfg(feature = "profile-gpu-draw-timestamps")]
   pub(super) timestamps: Option<&'a mut super::timestamps::Readback>,
 }

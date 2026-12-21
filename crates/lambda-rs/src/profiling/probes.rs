@@ -12,8 +12,10 @@ use super::active;
 /// operation ends. Returning early also closes the scope.
 #[must_use]
 pub struct ScopeGuard {
+  /// Open scope, absent when this probe did not begin recording.
   #[cfg(feature = "profiling-core")]
   pub(super) token: Option<active::Token>,
+  /// Keep scope exit on the same thread as entry.
   local: PhantomData<Rc<()>>,
 }
 

@@ -222,6 +222,13 @@ impl fmt::Display for ProfilerError {
 
 impl Error for ProfilerError {}
 
+/// Map session failures to errors an application can handle.
+///
+/// # Arguments
+/// - `error` - Failure reported by the recorder.
+///
+/// # Returns
+/// An explicit busy or configuration error, or a recording diagnostic.
 #[cfg(feature = "profiling-core")]
 fn translate(error: SessionError) -> ProfilerError {
   return match error {
@@ -252,22 +259,38 @@ pub struct SessionContext {
 /// Configure a reusable profiler outside application callbacks.
 #[derive(Default)]
 pub struct ProfilerBuilder {
+  /// Application labels to persist with each session.
   context: SessionContext,
+  /// Local recording root, falling back to the project cache.
   directory: Option<PathBuf>,
+  /// Requested mode or the launch error retained until validation.
   mode: Option<Result<CaptureMode, String>>,
+  /// Explicit stream selection, or the defaults when absent.
   streams: Option<Vec<ProfileStream>>,
+  /// Streams that also require their detailed probes.
   detail: Vec<ProfileStream>,
+  /// Explicit override for allocation counts and byte totals.
   allocation_totals: Option<bool>,
+  /// Filters and sampling rate for allocation stack walks.
   allocation_stacks: Option<AllocationStackPolicy>,
+  /// Whether to retain diagnostics from failed rendering operations.
   render_errors: bool,
+  /// Capacity limits checked before the session allocates buffers.
   limits: RecordingLimits,
+  /// Maximum bytes per continuous recording segment.
   segment_byte_limit: Option<u64>,
+  /// Rolling history duration and byte budget, in that order.
   history: Option<(std::time::Duration, usize)>,
+  /// Time between process memory samples.
   process_interval: Option<std::time::Duration>,
+  /// Minimum frame duration that triggers an automatic capture.
   hitch_threshold: Option<std::time::Duration>,
+  /// Time to retain after an automatic trigger.
   capture_tail: Option<std::time::Duration>,
+  /// Whether to suppress device timestamp requests during setup.
   #[cfg(feature = "profiling-gpu")]
   disable_timestamps: bool,
+  /// Counter names, units and aggregation rules registered at startup.
   counters: Vec<(String, String, CounterAggregation)>,
 }
 
@@ -369,27 +392,39 @@ impl ProfilerBuilder {
 /// the original handle for manual recording control.
 #[derive(Clone)]
 pub struct Profiler {
+  /// Validated settings shared by handles across successive recordings.
   #[cfg(feature = "profiling-core")]
   config: std::sync::Arc<ManualConfig>,
+  /// Shared slot for the current session's background workers.
   #[cfg(feature = "profiling-core")]
   workers: std::sync::Arc<std::sync::Mutex<Option<active::Workers>>>,
+  /// Shared source of immutable snapshots for live readers.
   #[cfg(feature = "profiling-core")]
   snapshots: lambda_profiler::recording::Snapshots,
+  /// Retention bounds for modes that keep recent event history.
   #[cfg(feature = "profiling-core")]
   history: Option<lambda_profiler::recording::HistoryLimits>,
+  /// Validated capture mode used when a recording starts.
   mode: CaptureMode,
+  /// Whether application scopes, counters and markers are active.
   #[cfg(feature = "profiling-core")]
   application: bool,
+  /// Whether the allocator should count requests and bytes.
   #[cfg(feature = "profiling-allocations")]
   allocation_totals: bool,
+  /// Whether to attribute allocation volume to the active scope.
   #[cfg(feature = "profiling-allocation-scopes")]
   allocation_scopes: bool,
+  /// Active stack selection policy, absent when stack collection is off.
   #[cfg(feature = "profiling-allocation-stacks")]
   allocation_stacks: Option<AllocationStackPolicy>,
+  /// Process sampling interval, absent when sampling is disabled.
   #[cfg(feature = "profiling-resources")]
   process_interval: Option<std::time::Duration>,
+  /// Whether to collect rendering measurements on the calling thread.
   #[cfg(feature = "profiling-render")]
   render: bool,
+  /// Whether to record audio activity for this configuration.
   #[cfg(all(
     feature = "profiling-audio",
     any(
@@ -399,26 +434,37 @@ pub struct Profiler {
     )
   ))]
   audio: bool,
+  /// Whether to time individual playback operations.
   #[cfg(all(feature = "profiling-audio-detail", feature = "audio-playback"))]
   audio_detail: bool,
+  /// Whether to record simulation steps and collision statistics.
   #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
   physics: bool,
+  /// Whether to time physics substeps and queries.
   #[cfg(all(feature = "physics-2d", feature = "profiling-physics-detail"))]
   physics_detail: bool,
+  /// Whether to record individual rendering commands.
   #[cfg(feature = "profiling-render-detail")]
   render_detail: bool,
+  /// Whether to retain render error diagnostics.
   #[cfg(feature = "profiling-render-errors")]
   render_errors: bool,
+  /// Whether to measure frame pacing and component phases.
   #[cfg(feature = "profiling-runtime")]
   runtime: bool,
+  /// Whether to time individual runtime operations.
   #[cfg(feature = "profiling-runtime-detail")]
   runtime_detail: bool,
+  /// Trigger settings for automatic capture, absent in other modes.
   #[cfg(feature = "profiling-runtime")]
   automatic: Option<active::HitchPolicy>,
+  /// Whether to collect device timings for submitted work.
   #[cfg(feature = "profiling-gpu")]
   gpu: bool,
+  /// Whether device setup should request optional timestamp features.
   #[cfg(feature = "profiling-gpu")]
   pub(crate) request_timestamps: bool,
+  /// Whether to request and record individual draw timestamps.
   #[cfg(feature = "profiling-gpu-detail")]
   pub(crate) gpu_detail: bool,
 }
@@ -427,8 +473,10 @@ pub struct Profiler {
 /// this thread and before stopping the session.
 #[must_use]
 pub struct ThreadRegistration {
+  /// Session that owns this registration, even if another starts later.
   #[cfg(feature = "profiling-core")]
   session: lambda_profiler::SessionId,
+  /// Keep the registration on the thread whose local state it clears.
   local: PhantomData<Rc<()>>,
 }
 
@@ -517,6 +565,10 @@ impl Profiler {
     return self.start().map(Some);
   }
 
+  /// Check whether this build and session both select heap totals.
+  ///
+  /// # Returns
+  /// True when allocation counts and byte totals are enabled.
   #[cfg(any(
     feature = "profiling-allocations",
     feature = "profiling-allocation-stacks",
@@ -529,6 +581,10 @@ impl Profiler {
     return false;
   }
 
+  /// Check whether the session needs the allocator hook.
+  ///
+  /// # Returns
+  /// True if totals, scope attribution or stack sampling are active.
   #[cfg(any(
     feature = "profiling-allocations",
     feature = "profiling-allocation-stacks",
@@ -714,8 +770,10 @@ impl Profiler {
 /// The calling thread's active recording. Stop explicitly to observe errors.
 #[must_use]
 pub struct Recording {
+  /// Active session consumed exactly once when stopping the recording.
   #[cfg(feature = "profiling-core")]
   session: Option<ManualSession>,
+  /// Keep shutdown on the thread registered by the start operation.
   local: PhantomData<Rc<()>>,
 }
 
@@ -784,6 +842,7 @@ impl Drop for Recording {
 /// Background publication of one rolling window.
 #[must_use]
 pub struct CaptureCompletion {
+  /// Pending save operation for the selected capture window.
   #[cfg(feature = "profiling-core")]
   inner: lambda_profiler::recording::SavedCapture,
 }
@@ -832,6 +891,7 @@ impl CaptureCompletion {
 
 /// The background completion of a single session.
 pub struct Completion {
+  /// Finalization handle for the stopped session.
   #[cfg(feature = "profiling-core")]
   inner: lambda_profiler::recording::Completion,
 }

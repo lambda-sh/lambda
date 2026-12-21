@@ -39,8 +39,11 @@ pub enum CaptureError {
 /// which happens to exactly fill the caller's requested depth.
 #[derive(Clone, Copy)]
 pub struct StackTrace {
+  /// Return addresses in walk order, with one extra slot to detect truncation.
   addresses: [usize; MAX_DEPTH + 1],
+  /// Number of addresses visible to the caller, excluding the extra slot.
   length: usize,
+  /// Whether the walk exceeded the requested depth.
   truncated: bool,
 }
 

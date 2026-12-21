@@ -135,6 +135,7 @@ pub struct InstancedQuadsExample {
   width: u32,
   /// Current physical target height. Zero suspends the pass.
   height: u32,
+  /// Updates remaining before the scripted hitch, absent in normal play.
   hitch_countdown: Option<u32>,
 }
 

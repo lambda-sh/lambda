@@ -123,6 +123,13 @@ pub struct GpuPass {
   pub submitted: Timestamp,
 }
 
+/// Omit the draw overflow count when every eligible draw fit.
+///
+/// # Arguments
+/// - `count` - Number of draws beyond the submission budget.
+///
+/// # Returns
+/// True when the serialized field can be omitted.
 fn is_zero(count: &u32) -> bool {
   return *count == 0;
 }

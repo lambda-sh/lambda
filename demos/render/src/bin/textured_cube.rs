@@ -487,6 +487,13 @@ impl Default for TexturedCubeExample {
   }
 }
 
+/// Run the textured cube demo with the requested profiling settings.
+///
+/// # Returns
+/// Success after the demo finishes.
+///
+/// # Errors
+/// Propagates launch, runtime and recording failures.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
   let builder = ApplicationRuntimeBuilder::new("Textured Cube Example")
     .with_window_configured_as(|builder| {

@@ -29,20 +29,32 @@ type CounterKey = (u64, u64);
 /// Original start time and entry identifier break ties between clipped
 /// parents and children. Stable sorting preserves equal-time probes.
 struct Selected {
+  /// Sort timestamp in session nanoseconds.
   start: u64,
+  /// Tie breaker preserving input order for simultaneous events.
   order: u64,
+  /// Trace event with its export fields already prepared.
   event: Value,
 }
 
+/// Accumulate one export range across potentially overlapping captures.
 #[derive(Default)]
 struct Window {
+  /// Thread metadata indexed by the trace thread identifier.
   names: BTreeMap<u64, Value>,
+  /// Latest sample before the range for each counter and its original time.
   carried: BTreeMap<CounterKey, (u64, Value)>,
+  /// Counters sampled exactly at the start, which need no carried value.
   at_start: BTreeSet<CounterKey>,
+  /// Selected host events awaiting the final chronological sort.
   events: Vec<Selected>,
+  /// Device results keyed by submission, pass and optional draw position.
   passes: BTreeMap<(u64, u64, Option<u64>), Value>,
+  /// Record identity and occurrence number used to remove overlap duplicates.
   seen: BTreeSet<(String, usize)>,
+  /// Whether an overlapping capture still had device work outstanding.
   pending: bool,
+  /// Unavailable half-open ranges in session nanoseconds.
   missing: Vec<Range<u64>>,
 }
 

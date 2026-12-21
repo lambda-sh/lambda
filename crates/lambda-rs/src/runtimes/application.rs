@@ -59,7 +59,9 @@ pub enum ComponentResult {
 /// configured `RenderContext`, and a stack of components that receive events
 /// and render access.
 pub struct ApplicationRuntimeBuilder {
+  /// Optional number of updates to run before requesting shutdown.
   frame_limit: Option<NonZeroU64>,
+  /// Handle used to configure profiling before renderer creation.
   #[cfg(feature = "profiling-core")]
   profiler: Option<crate::profiling::Profiler>,
   app_name: String,
@@ -197,7 +199,9 @@ impl ApplicationRuntimeBuilder {
 /// A windowed and event-driven runtime that can be used to render a
 /// scene on the primary GPU across Windows, MacOS, and Linux.
 pub struct ApplicationRuntime {
+  /// Update budget copied into the event loop at startup.
   frame_limit: Option<NonZeroU64>,
+  /// Session controls shared with the application during execution.
   #[cfg(feature = "profiling-core")]
   profiler: Option<crate::profiling::Profiler>,
   name: String,
@@ -213,8 +217,11 @@ const HIDDEN_UPDATE_RATE: u32 = 60;
 /// order. Only a window notification can establish persistent occlusion.
 #[derive(Default)]
 struct Presentation {
+  /// Whether the window system last reported the surface hidden.
   occluded: bool,
+  /// Whether either surface dimension is zero.
   zero_sized: bool,
+  /// Earliest retry after a transient surface acquisition failure.
   retry_at: Option<Instant>,
 }
 
@@ -231,6 +238,13 @@ impl Presentation {
     return !uses_surface || !self.unavailable(now);
   }
 
+  /// Check whether a surface render should wait.
+  ///
+  /// # Arguments
+  /// - `now` - Monotonic time used to check the retry deadline.
+  ///
+  /// # Returns
+  /// True while hidden, zero sized or waiting for a retry.
   fn unavailable(&self, now: Instant) -> bool {
     return self.occluded
       || self.zero_sized

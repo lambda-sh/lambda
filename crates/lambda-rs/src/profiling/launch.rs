@@ -331,8 +331,14 @@ impl ProfilerBuilder {
 
 #[cfg(feature = "profiling-core")]
 impl ProfilerBuilder {
-  /// Resolve explicit choices first and reject unsupported capabilities
-  /// before competing for the single process-wide recording reservation.
+  /// Validate launch settings before reserving the process for recording.
+  ///
+  /// # Returns
+  /// The selected capture mode, defaulting to manual for a new builder.
+  ///
+  /// # Errors
+  /// Returns `ProfilerError::Invalid` for a malformed launch setting,
+  /// incompatible options, invalid limits or a missing build feature.
   pub(super) fn validate_launch(&self) -> Result<CaptureMode, ProfilerError> {
     let mode = match &self.mode {
       None => CaptureMode::Manual,

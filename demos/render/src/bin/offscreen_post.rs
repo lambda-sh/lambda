@@ -131,6 +131,7 @@ pub struct OffscreenPostExample {
 
   width: u32,
   height: u32,
+  /// Start-to-start intervals in nanoseconds shared with the benchmark driver.
   intervals: Option<Rc<RefCell<Vec<u128>>>>,
 }
 

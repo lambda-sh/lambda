@@ -46,7 +46,9 @@ const UPDATES: u64 = 1_080;
 /// Draw a background and simulate loading an asset once per run.
 #[derive(Default)]
 struct Game {
+  /// Update counter used to schedule the scripted hitch.
   update: u64,
+  /// Render pass registered with the context during attachment.
   pass: Option<ResourceId>,
 }
 

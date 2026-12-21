@@ -8,6 +8,7 @@ use super::gpu;
 #[derive(Debug)]
 pub struct CommandEncoder {
   raw: wgpu::CommandEncoder,
+  /// Exclusive lease on this encoder's timestamp range until submission.
   #[cfg(feature = "profile-gpu-timestamps")]
   timestamps: Option<super::timestamps::Readback>,
 }

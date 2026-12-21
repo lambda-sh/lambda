@@ -36,20 +36,30 @@ static CLOCK: OnceLock<SessionClock> = OnceLock::new();
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
+/// One completed device callback, measured without retaining audio samples.
 struct Sample {
+  /// Callback completion time in session nanoseconds.
   time: u64,
+  /// Callback execution time in nanoseconds.
   elapsed: u64,
+  /// Number of sample frames in the device buffer.
   frames: u64,
+  /// Device sample rate in frames per second.
   rate: u64,
 }
 
 /// One writer claims an empty cell without retrying. The worker acquires
 /// the completed fields before returning the cell to the pool.
 struct Cell {
+  /// Ownership state moving from empty to writing to ready and back.
   state: AtomicUsize,
+  /// Callback completion time in nanoseconds relative to the recording.
   time: AtomicU64,
+  /// Measured duration in nanoseconds, published with the ready state.
   elapsed: AtomicU64,
+  /// Sample frames processed by the callback.
   frames: AtomicU64,
+  /// Sample frames per second used to calculate the buffer deadline.
   rate: AtomicU64,
 }
 
@@ -58,6 +68,10 @@ impl Cell {
   const WRITING: usize = 1;
   const READY: usize = 2;
 
+  /// Initialize a reusable callback cell without allocating storage.
+  ///
+  /// # Returns
+  /// An empty cell with no published sample.
   const fn new() -> Self {
     return Self {
       state: AtomicUsize::new(Self::EMPTY),
@@ -68,6 +82,13 @@ impl Cell {
     };
   }
 
+  /// Try to claim the cell and publish all four measurements together.
+  ///
+  /// # Arguments
+  /// - `sample` - Completed callback data copied into this cell.
+  ///
+  /// # Returns
+  /// False if a writer or an unread sample already owns the cell.
   fn put(&self, sample: Sample) -> bool {
     if self
       .state
@@ -89,6 +110,11 @@ impl Cell {
     return true;
   }
 
+  /// Copy a published sample before releasing the cell to the next writer.
+  ///
+  /// # Returns
+  /// The completed sample, or no value while the cell is empty or being
+  /// written.
   fn take(&self) -> Option<Sample> {
     if self.state.load(Ordering::Acquire) != Self::READY {
       return None;
@@ -104,18 +130,31 @@ impl Cell {
   }
 }
 
+/// Static storage leased to a recording until its audio source finishes.
 struct Bank {
+  /// Whether this bank is reserved by a recording.
   leased: AtomicBool,
+  /// Session start in nanoseconds on the shared callback clock.
   origin: AtomicU64,
+  /// Callbacks still accessing this storage during shutdown or reuse.
   writers: AtomicUsize,
+  /// Sequence used to choose the next candidate cell.
   next: AtomicUsize,
+  /// Total samples rejected because a cell was unavailable.
   lost: AtomicU64,
+  /// Earliest rejected completion time in session nanoseconds.
   first_rejected: AtomicU64,
+  /// Latest rejected completion time in session nanoseconds.
   last_rejected: AtomicU64,
+  /// Fixed handoff storage shared by callbacks and one draining worker.
   cells: [Cell; CAPACITY],
 }
 
 impl Bank {
+  /// Prepare a bank before any device callback can register.
+  ///
+  /// # Returns
+  /// An unleased bank with empty cells and no pending losses.
   const fn new() -> Self {
     return Self {
       leased: AtomicBool::new(false),
@@ -166,6 +205,10 @@ impl Bank {
 pub(crate) struct Registration(u64);
 
 impl Registration {
+  /// Resolve the storage assigned to this registration generation.
+  ///
+  /// # Returns
+  /// The static bank selected by the registration index.
   fn bank(self) -> &'static Bank {
     return &BANKS[self.0 as usize % BANK_COUNT];
   }
@@ -219,12 +262,19 @@ pub(crate) fn deactivate() {
 /// Two clock reads bracket only the user's work. An inactive callback
 /// reads a single flag and never touches the clock or worker.
 pub(crate) struct Callback {
+  /// Generation that must still be active when the callback completes.
   registration: Registration,
+  /// Shared time source that remains valid across session changes.
   clock: SessionClock,
+  /// Callback entry in nanoseconds on the shared clock.
   start: u64,
 }
 
 impl Callback {
+  /// Begin timing only when an active session accepts callback samples.
+  ///
+  /// # Returns
+  /// The registration and start time, or no value when disabled.
   pub(crate) fn begin() -> Option<Self> {
     let token = ACTIVE.load(Ordering::Acquire);
     if token == 0 {
@@ -256,8 +306,11 @@ impl Callback {
   }
 }
 
+/// Consumer endpoint for completed audio measurements from one generation.
 struct Source {
+  /// Bank lease retained until the worker has drained the recording.
   registration: Registration,
+  /// Cumulative loss count already sent to the consumer.
   reported: u64,
 }
 

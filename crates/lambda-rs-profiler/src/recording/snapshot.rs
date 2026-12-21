@@ -51,10 +51,14 @@ pub struct Snapshot {
   pub recent: Recent,
 }
 
+/// One session's snapshot mailbox with bounded reader-held versions.
 #[derive(Default)]
 struct Slot {
+  /// Owner permitted to replace the published snapshot.
   session: Option<SessionId>,
+  /// Most recent immutable view available to new readers.
   latest: Option<Arc<Snapshot>>,
+  /// Weak references used to bound publications without pinning old views.
   issued: [Weak<Snapshot>; MAX_VERSIONS],
 }
 
@@ -105,14 +109,23 @@ impl Snapshots {
 /// set of unresolved scope links determine storage, independent of runtime.
 #[derive(Default)]
 pub(super) struct Publisher {
+  /// Mailbox shared with the public snapshot reader.
   destination: Snapshots,
+  /// Streams selected for the lifetime of this recording.
   pub(super) enabled: Vec<Stream>,
+  /// Monotonic publication number within the current session.
   sequence: u64,
+  /// Beginning of the recent statistics window in session nanoseconds.
   start_ns: u64,
+  /// Whether device measurements remain outstanding at the last poll.
   pending: bool,
+  /// Parent and child intervals needed to determine complete self time.
   self_times: self_time::SelfTimes,
+  /// Scope aggregates accumulated since the recording began.
   scopes: BTreeMap<MetricId, ScopeTotals>,
+  /// Scope aggregates for the current publication window.
   recent_scopes: BTreeMap<MetricId, ScopeTotals>,
+  /// Pass totals by label for the current publication window.
   recent_gpu: BTreeMap<String, GpuTotals>,
 }
 

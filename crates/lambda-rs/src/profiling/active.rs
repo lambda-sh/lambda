@@ -357,48 +357,73 @@ pub(super) fn build(
 /// Scope numbers start at one, leaving zero for an inactive guard without
 /// carrying an extra tag across every instrumented call.
 pub(super) struct Token {
+  /// Recording that opened the scope, checked when the guard drops.
   session: SessionId,
+  /// Nonzero scope identifier unique on its originating thread.
   scope: NonZeroU64,
 }
 
+/// One active scope retained on the producer's nesting stack.
 struct OpenScope {
+  /// Allocation attribution slot restored as nested scopes close.
   #[cfg(feature = "profiling-allocation-scopes")]
   allocation_slot: usize,
+  /// Whether this scope also records elapsed time.
   timed: bool,
+  /// Shared pass name retained until the consumer can resolve it.
   #[cfg(feature = "profiling-render-detail")]
   pass_label: Option<std::sync::Arc<str>>,
+  /// Static metric key supplied by the probe.
   label: &'static str,
+  /// Thread-local identifier used to match the closing guard.
   identity: NonZeroU64,
+  /// Session timestamp at scope entry.
   start: Timestamp,
+  /// Direct children expected when calculating self time.
   children: u32,
+  /// Subsystem that owns this measurement.
   stream: Stream,
+  /// One-based component instance when the scope belongs to a callback.
   component: Option<usize>,
 }
 
 /// Registration may allocate, so it runs only outside application probes.
 #[derive(Clone)]
 pub(super) struct Workers {
+  /// Weak registration endpoint for the active recording.
   endpoint: lambda_profiler::recording::ThreadRegistrar,
+  /// Shared allocation labels used by each worker's local registry.
   #[cfg(feature = "profiling-allocation-scopes")]
   names: Option<super::allocator::scopes::Names>,
 }
 
+/// Thread-local recording state owned by one registered producer.
 struct State {
+  /// Whether the thread joined as a worker rather than the recording owner.
   worker: bool,
+  /// Local mapping from active scope labels to attribution slots.
   #[cfg(feature = "profiling-allocation-scopes")]
   registry: Option<super::allocator::scopes::Registry>,
+  /// Live logical resource bytes tracked for this recording.
   #[cfg(feature = "profiling-resources")]
   resources: resources::Totals,
+  /// Component currently preparing or encoding render commands.
   #[cfg(feature = "profiling-render-detail")]
   render_component: Option<usize>,
+  /// Handle identifying the configuration that owns this producer.
   owner: Profiler,
+  /// Endpoint for saving recent detail when history is enabled.
   saver: Option<lambda_profiler::recording::SaveHandle>,
+  /// Open work interval for the current update, if runtime timing is active.
   #[cfg(feature = "profiling-runtime")]
   frame_scope: Option<Token>,
+  /// Update and wait boundaries used to measure frame pacing.
   #[cfg(feature = "profiling-runtime")]
   pacing: pacing::Pacing,
+  /// Runtime event and rendering counts awaiting publication.
   #[cfg(feature = "profiling-runtime")]
   activity: runtime::Activity,
+  /// Identifier assigned at the next attached update.
   #[cfg(any(
     feature = "profiling-runtime",
     feature = "profiling-render",
@@ -406,15 +431,23 @@ struct State {
     all(feature = "physics-2d", feature = "profiling-physics")
   ))]
   next_frame: u64,
+  /// Session-local sequence linking submitted work and device results.
   #[cfg(any(feature = "profiling-runtime", feature = "profiling-gpu"))]
   submission: u64,
+  /// Bounded handoff for timestamp batches when device profiling is active.
   #[cfg(feature = "profiling-gpu")]
   sender: Option<gpu::Sender>,
+  /// Current update identity, absent outside the frame callbacks.
   frame: Option<FrameId>,
+  /// Session identity checked before accepting delayed guards.
   session: SessionId,
+  /// Monotonic clock shared with the other producers in this recording.
   clock: SessionClock,
+  /// Exclusive write endpoint for this thread's preallocated queue.
   producer: Producer,
+  /// Active scopes in entry order, with the innermost scope last.
   stack: Vec<OpenScope>,
+  /// Sequence used to allocate thread-local scope identities.
   next: u64,
 }
 
@@ -653,6 +686,10 @@ fn with_state<ResultValue>(
 }
 
 impl State {
+  /// Read the timestamp relative to this recording's origin.
+  ///
+  /// # Returns
+  /// Elapsed session time in nanoseconds.
   fn now(&self) -> Timestamp {
     return Timestamp(self.clock.elapsed_ns());
   }
@@ -902,6 +939,7 @@ pub(super) fn exit(token: Token) {
   all(feature = "physics-2d", feature = "profiling-physics")
 ))]
 pub(crate) struct RuntimeFrame {
+  /// Session to close on drop, absent for an inactive or unrelated runtime.
   session: Option<SessionId>,
 }
 

@@ -22,6 +22,13 @@ pub struct FramePeak {
   pub duration_ns: u64,
 }
 
+/// Translate a retained peak without exposing recorder types.
+///
+/// # Arguments
+/// - `source` - Peak from the session histogram.
+///
+/// # Returns
+/// The frame identity, timing and duration in the public representation.
 fn peak(source: lambda_profiler::FramePeak) -> FramePeak {
   return FramePeak {
     frame: source.frame.0,
@@ -39,6 +46,13 @@ pub struct FramePercentile {
   pub estimated: bool,
 }
 
+/// Translate a percentile while retaining its approximation status.
+///
+/// # Arguments
+/// - `source` - Duration selected from the saved distribution.
+///
+/// # Returns
+/// The corresponding public frame percentile.
 fn percentile(source: lambda_profiler::Percentile) -> FramePercentile {
   return FramePercentile {
     duration_ns: source.duration_ns,
@@ -207,6 +221,13 @@ pub struct FrameInspection {
 /// Offline reader for a finalized local recording.
 pub struct SessionReader(lambda_profiler::SessionReader);
 
+/// Convert a reader failure to the public profiler error type.
+///
+/// # Arguments
+/// - `error` - Reader diagnostic with the artifact location.
+///
+/// # Returns
+/// A recording error retaining the original diagnostic.
 fn failure(error: lambda_profiler::ReadError) -> ProfilerError {
   return ProfilerError::Recording(error.to_string());
 }

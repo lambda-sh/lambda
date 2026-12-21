@@ -15,12 +15,15 @@ use crate::recording::spawn_worker;
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// Pair an optional prestarted worker queue with the shared capture catalog.
 #[derive(Clone, Default)]
 pub(super) struct Writer(Option<SyncSender<Job>>, pub(super) super::Catalog);
 
 /// Background publication with a result owned by the recorder consumer.
 pub(super) enum Pending<Value> {
+  /// Result owned by a dedicated writer thread started for this save.
   Spawned(JoinHandle<Value>),
+  /// Reply from the session's prestarted writer, used during heap tracking.
   Queued(Receiver<Value>),
 }
 

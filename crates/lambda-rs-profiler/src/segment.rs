@@ -104,6 +104,10 @@ pub enum SegmentRecord {
 }
 
 impl SegmentRecord {
+  /// Identify the source of a record for gap reporting.
+  ///
+  /// # Returns
+  /// The producer and host observation or submission timestamp.
   pub(crate) fn origin(&self) -> (ThreadId, Timestamp) {
     return match self {
       Self::Host(thread, event) => (*thread, event.time),
@@ -111,6 +115,10 @@ impl SegmentRecord {
     };
   }
 
+  /// Find the update associated with this record.
+  ///
+  /// # Returns
+  /// The initiating frame, if the observation occurred inside a frame.
   fn frame(&self) -> Option<FrameId> {
     return match self {
       Self::Host(_, event) => event.frame,
@@ -118,6 +126,10 @@ impl SegmentRecord {
     };
   }
 
+  /// Find the earliest instant represented by this record.
+  ///
+  /// # Returns
+  /// Scope start or observation time in session nanoseconds.
   fn start(&self) -> u64 {
     if let Self::Host(
       _,
@@ -188,6 +200,13 @@ fn checksum(data: &[u8]) -> u32 {
   return high << 16 | low;
 }
 
+/// Describe malformed segment data to the reader.
+///
+/// # Arguments
+/// - `message` - Reason decoding cannot proceed.
+///
+/// # Returns
+/// An invalid-data error carrying the diagnostic.
 fn invalid(message: &str) -> io::Error {
   return io::Error::new(io::ErrorKind::InvalidData, message);
 }
@@ -199,10 +218,30 @@ fn field<const N: usize>(data: &mut &[u8]) -> io::Result<[u8; N]> {
   return Ok(value);
 }
 
+/// Decode a little-endian 64-bit field and advance the input.
+///
+/// # Arguments
+/// - `data` - Unread bytes in the segment.
+///
+/// # Returns
+/// The decoded unsigned value.
+///
+/// # Errors
+/// Reports a truncated field if fewer than eight bytes remain.
 fn integer(data: &mut &[u8]) -> io::Result<u64> {
   return Ok(u64::from_le_bytes(field(data)?));
 }
 
+/// Decode a little-endian 32-bit field and advance the input.
+///
+/// # Arguments
+/// - `data` - Unread bytes in the segment.
+///
+/// # Returns
+/// The decoded unsigned value.
+///
+/// # Errors
+/// Reports a truncated field if fewer than four bytes remain.
 fn small(data: &mut &[u8]) -> io::Result<u32> {
   return Ok(u32::from_le_bytes(field(data)?));
 }

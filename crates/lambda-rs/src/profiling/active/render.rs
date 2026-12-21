@@ -106,7 +106,9 @@ pub(crate) fn phase(name: &'static str) -> ScopeGuard {
 /// runtime timing stream is disabled or its preparation scope has ended.
 #[cfg(feature = "profiling-render-detail")]
 pub(crate) struct Component {
+  /// Session whose component binding is restored on drop.
   session: SessionId,
+  /// Enclosing component index, absent outside component callbacks.
   previous: Option<usize>,
 }
 
@@ -159,6 +161,14 @@ pub(crate) fn pass(
   return detail("render.pass", Some(pass));
 }
 
+/// Open a detailed CPU render scope and retain its pass label when available.
+///
+/// # Arguments
+/// - `name` - Static key of the render operation.
+/// - `pass` - Pass providing the optional shared label.
+///
+/// # Returns
+/// A scope guard that stays inert when detail is disabled.
 #[cfg(feature = "profiling-render-detail")]
 fn detail(
   name: &'static str,
@@ -209,13 +219,21 @@ pub(crate) fn acquisition(retry: bool) {
 /// it as either an empty range or an encoded draw after all engine checks.
 #[derive(Default)]
 pub(crate) struct Counts {
+  /// Draw commands encountered before validation and range checks.
   attempts: u64,
+  /// Valid commands skipped because an element or instance range was empty.
   skipped: u64,
+  /// Nonempty draws accepted by the encoder.
   encoded: u64,
+  /// Sum of instance range lengths for accepted draws.
   instances: u64,
 }
 
 impl Counts {
+  /// Count a draw before validation can reject or skip it.
+  ///
+  /// # Returns
+  /// Leaves the draw classified as rejected until it is accepted.
   pub(crate) fn attempt(&mut self) {
     self.attempts += 1;
   }
@@ -261,9 +279,13 @@ impl Counts {
 
 /// Identifies work even when a pass returns early or submission unwinds.
 pub(crate) struct Batch {
+  /// Recording that owns this command list's observations.
   session: SessionId,
+  /// Initiating update when the list was created inside a frame.
   frame: Option<FrameId>,
+  /// Draw attempts and outcomes accumulated during encoding.
   pub(crate) counts: Counts,
+  /// Whether the completed command list reached the queue.
   pub(crate) submitted: bool,
 }
 
@@ -298,7 +320,9 @@ impl Drop for Batch {
 
 /// One optional diagnostic check for either encoding or submission.
 pub(crate) struct CheckedPhase {
+  /// CPU timing guard kept alive for the duration of this phase.
   timing: ScopeGuard,
+  /// Optional backend error scopes covering the same operations.
   #[cfg(feature = "profiling-render-errors")]
   checks: Option<RenderChecks>,
 }

@@ -244,6 +244,7 @@ pub struct AllocationStackSample<'a> {
   pub bytes: u64,
   /// More frames were available than the configured depth.
   pub truncated: bool,
+  /// Ordered stack frames borrowed from the retained sample.
   frames: &'a [lambda_profiler::StackFrame],
 }
 
@@ -283,6 +284,7 @@ pub struct AllocationStacks<'a> {
   pub truncated: u64,
   /// Frames with no symbol description.
   pub missing_symbols: u64,
+  /// Shared samples borrowed for the lifetime of the snapshot view.
   samples: &'a [Arc<lambda_profiler::StackSample>],
 }
 

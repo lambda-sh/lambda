@@ -86,8 +86,10 @@ pub(crate) struct RenderPassDestinationInfo {
 /// The encoder owns the underlying platform encoder and manages its lifetime.
 pub struct CommandEncoder {
   inner: platform::command::CommandEncoder,
+  /// Timestamp queries associated with this encoder's commands.
   #[cfg(feature = "profiling-render")]
   batch: Option<Batch>,
+  /// Profiler identity linking the encoded work to its source frame.
   #[cfg(feature = "profiling-gpu")]
   submission: Option<crate::profiling::gpu::Submission>,
 }
@@ -206,11 +208,15 @@ impl CommandEncoder {
 /// Recorded commands awaiting one queue handoff. A failed encoding or
 /// submission drops the batch without crediting its draws as submitted.
 pub(super) struct Prepared {
+  /// Finished commands awaiting submission to the device.
   buffer: platform::command::CommandBuffer,
+  /// Query storage held until this command buffer is submitted or dropped.
   #[cfg(feature = "profiling-render")]
   batch: Option<Batch>,
+  /// Session and frame identity retained through submission.
   #[cfg(feature = "profiling-gpu")]
   submission: Option<crate::profiling::gpu::Submission>,
+  /// Staging data for asynchronous timestamp collection after submission.
   #[cfg(feature = "profiling-gpu")]
   readback: Option<platform::timestamps::Readback>,
 }
@@ -271,6 +277,7 @@ impl std::fmt::Debug for CommandEncoder {
 pub struct RenderPassEncoder<'pass> {
   /// Platform render pass for issuing GPU commands.
   pass: platform::render_pass::RenderPass<'pass>,
+  /// Borrow the parent encoder's draw totals for the duration of this pass.
   #[cfg(feature = "profiling-render")]
   counts: Option<&'pass mut Counts>,
   /// Whether the pass uses color attachments.
@@ -950,6 +957,13 @@ mod tests {
     viewport::Viewport,
   };
 
+  /// Compile the triangle shader pair used by encoder tests.
+  ///
+  /// # Returns
+  /// The vertex shader followed by the fragment shader.
+  ///
+  /// # Panics
+  /// If a required test shader cannot be loaded or compiled.
   pub(super) fn compile_triangle_shaders(
   ) -> (crate::render::shader::Shader, crate::render::shader::Shader) {
     let vert_path = format!(

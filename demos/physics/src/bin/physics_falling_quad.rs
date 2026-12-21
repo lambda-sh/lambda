@@ -413,6 +413,13 @@ impl Default for FallingQuadDemo {
   }
 }
 
+/// Run the falling quad demo with the requested profiling settings.
+///
+/// # Returns
+/// Success after the demo finishes.
+///
+/// # Errors
+/// Propagates launch, runtime and recording failures.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
   let builder =
     ApplicationRuntimeBuilder::new("Physics: Falling Quad (Kinematic)")

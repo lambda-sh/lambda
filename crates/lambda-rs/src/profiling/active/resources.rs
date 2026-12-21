@@ -20,10 +20,15 @@ use super::{
 /// Index the fixed set of disjoint storage classes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Kind {
+  /// Logical storage owned by a buffer.
   Buffer,
+  /// Storage of a texture outside the separately tracked attachment classes.
   Texture,
+  /// Single-sample attachment receiving resolved color data.
   Resolve,
+  /// Color attachment used for rendering.
   Color,
+  /// Depth or depth-stencil attachment backing a target.
   Depth,
 }
 
@@ -64,7 +69,9 @@ pub(super) fn register(
 /// Incremental totals require no per-frame enumeration or address registry.
 #[derive(Default)]
 pub(super) struct Totals {
+  /// Live byte counts indexed by the corresponding resource class.
   classes: [u64; KEYS.len()],
+  /// Combined bytes across the disjoint tracked classes.
   tracked: u64,
 }
 
@@ -84,8 +91,11 @@ pub(super) fn begin() {
 /// Pair one retirement with a successful creation in the same recording.
 #[derive(Debug)]
 pub(crate) struct Charge {
+  /// Recording credited with the allocation, checked again at release.
   session: SessionId,
+  /// Resource class to debit when the last owner drops the backing.
   kind: Kind,
+  /// Logical allocation size retained for the matching release.
   bytes: u64,
 }
 
@@ -167,7 +177,9 @@ impl Drop for Charge {
 /// groups share this charge without allocating a separate tracking object.
 #[derive(Debug)]
 pub(crate) struct Backing<Value> {
+  /// Underlying resource shared across every view of this backing.
   pub(crate) value: Value,
+  /// Single lifetime charge released with the final backing reference.
   pub(crate) charge: Option<Charge>,
 }
 

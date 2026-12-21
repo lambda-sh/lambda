@@ -33,8 +33,11 @@ use crate::{
 /// a session finalized or derives a complete summary from partial detail.
 #[derive(Debug)]
 pub struct RecoveredSession {
+  /// Directory containing the surviving continuous recording files.
   root: PathBuf,
+  /// Reconstructed lookup entries for independently readable segments.
   index: SessionIndex,
+  /// File or decoding errors encountered while rebuilding the index.
   issues: Vec<ReadError>,
 }
 

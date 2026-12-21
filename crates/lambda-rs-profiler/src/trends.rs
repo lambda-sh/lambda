@@ -55,6 +55,7 @@ pub struct FrameBucket {
   pub peak: FramePeak,
   /// True when keys represent lower bounds instead of individual values.
   pub compacted: bool,
+  /// Nanosecond values or compacted lower bounds mapped to sample counts.
   frequencies: BTreeMap<u64, u64>,
 }
 
@@ -89,6 +90,16 @@ pub(crate) fn position(count: u64, rank: u8) -> Option<u64> {
   return Some((u128::from(count) * u128::from(rank)).div_ceil(100) as u64);
 }
 
+/// Locate a weighted rank in the ordered frame distribution.
+///
+/// # Arguments
+/// - `frequencies` - Observation counts by exact duration or interval start.
+/// - `compacted` - Whether keys represent compacted intervals.
+/// - `remaining` - One-based rank still to locate.
+///
+/// # Returns
+/// The duration and its approximation status, or no value beyond the sample
+/// count.
 fn select(
   frequencies: &BTreeMap<u64, u64>,
   compacted: bool,
@@ -157,7 +168,9 @@ impl FrameBucket {
 /// A bounded, time-ordered history of observed start-to-start intervals.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameHistory {
+  /// Time-ordered buckets shared with immutable reader snapshots.
   buckets: Vec<Arc<FrameBucket>>,
+  /// Total frequency entries counted against the history budget.
   entries: usize,
 }
 

@@ -85,11 +85,35 @@ fn hitch(frame: u64, second: u64) -> Hitch {
   };
 }
 
+/// Advance the controlled clock and submit an automatic capture trigger.
+///
+/// # Arguments
+/// - `producer` - Registered producer for the test session.
+/// - `frame` - Frame that crossed the threshold.
+/// - `second` - Elapsed whole seconds at the crossing.
+///
+/// # Returns
+/// Returns once the trigger is accepted.
+///
+/// # Panics
+/// Fails the test if the recorder rejects the trigger.
 fn trigger(producer: &mut Producer, frame: u64, second: u64) {
   NOW.store(second * SECOND, Ordering::Release);
   assert!(producer.trigger(hitch(frame, second)));
 }
 
+/// Insert a labeled observation at a controlled session time.
+///
+/// # Arguments
+/// - `producer` - Registered producer for the test session.
+/// - `second` - Elapsed seconds from the recording origin.
+/// - `label` - Static event name used in assertions.
+///
+/// # Returns
+/// Returns after recording the marker.
+///
+/// # Panics
+/// Fails the test if the marker is rejected.
 fn marker(producer: &mut Producer, second: u64, label: &'static str) {
   NOW.store(second * SECOND, Ordering::Release);
   assert!(producer.record_named(Event {
@@ -101,11 +125,32 @@ fn marker(producer: &mut Producer, second: u64, label: &'static str) {
   }));
 }
 
+/// Read a published part so the test can inspect its links and events.
+///
+/// # Arguments
+/// - `directory` - Root of the saved recording.
+/// - `part` - Capture directory number.
+///
+/// # Returns
+/// Decoded trace document.
+///
+/// # Panics
+/// Fails the test if the file is missing or malformed.
 fn read(directory: &Path, part: u64) -> Value {
   let path = directory.join(format!("captures/{part}/trace.json"));
   return serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
 }
 
+/// Collect instant event names in exported order.
+///
+/// # Arguments
+/// - `trace` - Decoded capture document.
+///
+/// # Returns
+/// Marker labels borrowed from the document.
+///
+/// # Panics
+/// Fails the test if the event list or a marker name is malformed.
 fn labels(trace: &Value) -> Vec<&str> {
   return trace["traceEvents"]
     .as_array()

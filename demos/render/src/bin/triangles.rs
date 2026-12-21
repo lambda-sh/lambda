@@ -286,6 +286,13 @@ impl Default for TrianglesComponent {
   }
 }
 
+/// Run the multiple triangle demo with the requested profiling settings.
+///
+/// # Returns
+/// Success after the demo finishes.
+///
+/// # Errors
+/// Propagates launch, runtime and recording failures.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
   let builder = ApplicationRuntimeBuilder::new("Multiple Triangles Demo")
     .with_renderer_configured_as(move |render_context_builder| {

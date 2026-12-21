@@ -114,8 +114,10 @@ pub struct GpuBuilder {
   power_preference: PowerPreference,
   force_fallback_adapter: bool,
   required_features: Features,
+  /// Whether to request pass queries when the adapter supports them.
   #[cfg(feature = "profile-gpu-timestamps")]
   pass_timestamps: bool,
+  /// Whether to request timestamps inside a pass as well as at its boundaries.
   #[cfg(feature = "profile-gpu-draw-timestamps")]
   draw_timestamps: bool,
   memory_hints: MemoryHints,
@@ -358,15 +360,19 @@ impl From<wgpu::RequestDeviceError> for GpuBuildError {
 /// plus an immutable copy of the limits used to create the device.
 #[derive(Debug)]
 pub struct Gpu {
+  /// Pass query capability negotiated when this device was created.
   #[cfg(feature = "profile-gpu-timestamps")]
   pass_timestamps: PassTimestampSupport,
+  /// In-pass query capability, independent of standard pass support.
   #[cfg(feature = "profile-gpu-draw-timestamps")]
   draw_timestamps: DrawTimestampSupport,
+  /// Reusable query storage shared by encoders belonging to this device.
   #[cfg(feature = "profile-gpu-timestamps")]
   pub(super) timestamp_pool: Option<super::timestamps::Pool>,
   adapter: wgpu::Adapter,
   device: wgpu::Device,
   queue: wgpu::Queue,
+  /// Whether queued uploads still need a submission to reach the device.
   pending_uploads: AtomicBool,
   limits: wgpu::Limits,
 }

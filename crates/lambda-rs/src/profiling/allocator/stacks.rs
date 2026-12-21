@@ -75,10 +75,14 @@ fn in_audio() -> bool {
   return IN_AUDIO.try_with(Cell::get).unwrap_or(true);
 }
 
+/// One preallocated sample written in the allocator and read by the worker.
 #[derive(Default)]
 struct Slot {
+  /// Sequence number among eligible allocations.
   ordinal: AtomicU64,
+  /// Requested size of the sampled allocation in bytes.
   bytes: AtomicU64,
+  /// Bounded raw addresses published before symbol resolution.
   trace: StackSlot,
 }
 
@@ -86,27 +90,45 @@ struct Slot {
 /// revision check before beginning potentially slow symbol resolution.
 #[derive(Default)]
 pub(super) struct Counts {
+  /// Requests passing the active size and scope filters.
   eligible: u64,
+  /// Eligible requests chosen by the sampling policy.
   selected: u64,
+  /// Requests excluded to protect real-time callback deadlines.
   excluded_audio: u64,
+  /// Selected requests whose stack could not be captured.
   failed: u64,
+  /// Requests that bypassed sampling because recording was unsafe.
   skipped: u64,
 }
 
 /// Independent admission rules and counters for one allocator bank.
 pub(super) struct Store {
+  /// Lazy fixed storage allocated before a stack-enabled recording begins.
   slots: OnceLock<Box<[Slot]>>,
+  /// Sampling stride. Zero disables collection.
   every: AtomicU64,
+  /// Selected remainder within each sampling stride.
   offset: AtomicU64,
+  /// Smallest eligible allocation in bytes, inclusive.
   minimum: AtomicU64,
+  /// Largest eligible allocation in bytes, inclusive.
   maximum: AtomicU64,
+  /// Whether only the configured scope can contribute samples.
   filtered: AtomicBool,
+  /// Maximum selected samples retained during this recording.
   capacity: AtomicUsize,
+  /// Maximum number of stack frames retained per sample.
   depth: AtomicUsize,
+  /// Requests that passed the recording filters.
   eligible: AtomicU64,
+  /// Sampling decisions, including any beyond the storage limit.
   selected: AtomicU64,
+  /// Requests omitted because they ran inside an audio callback.
   excluded_audio: AtomicU64,
+  /// Selected walks that did not yield a usable stack.
   failed: AtomicU64,
+  /// Requests excluded because the hook could not observe them safely.
   skipped: AtomicU64,
 }
 

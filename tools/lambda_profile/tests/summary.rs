@@ -28,6 +28,16 @@ use serde_json::{
 struct Project(PathBuf);
 
 impl Project {
+  /// Create an isolated recording root for a command test.
+  ///
+  /// # Arguments
+  /// - `name` - Unique suffix identifying the test within this process.
+  ///
+  /// # Returns
+  /// A fixture that owns the temporary directory.
+  ///
+  /// # Panics
+  /// If the directory cannot be created.
   fn new(name: &str) -> Self {
     let root = std::env::temp_dir()
       .join(format!("lambda-cli-{}-{name}", std::process::id()));
@@ -35,6 +45,17 @@ impl Project {
     return Self(root);
   }
 
+  /// Run the built profiler command against this project's recordings.
+  ///
+  /// # Arguments
+  /// - `arguments` - Command and options passed to the executable.
+  /// - `code` - Expected exit status.
+  ///
+  /// # Returns
+  /// The captured process status, standard output and diagnostics.
+  ///
+  /// # Panics
+  /// If the command cannot run or its exit status differs.
   fn run(&self, arguments: &[&str], code: i32) -> Output {
     let result = Command::new(env!("CARGO_BIN_EXE_lambda-profile"))
       .current_dir(&self.0)

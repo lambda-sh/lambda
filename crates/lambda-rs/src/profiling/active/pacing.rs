@@ -13,31 +13,46 @@ use lambda_profiler::{
 /// Durations validated once by the builder before the first frame.
 #[derive(Clone, Copy)]
 pub(in crate::profiling) struct HitchPolicy {
+  /// Minimum eligible duration that triggers a capture, in nanoseconds.
   pub(super) threshold_ns: u64,
+  /// Requested history after a crossing, in nanoseconds.
   pub(super) tail_ns: u64,
 }
 
+/// One update held until the following start closes its interval.
 struct Update {
+  /// Identity assigned when the update began.
   frame: FrameId,
+  /// Start time in nanoseconds since the session origin.
   start: u64,
+  /// End of measured work, absent until frame callbacks finish.
   end: Option<u64>,
+  /// Observed event-loop sleep before the following update.
   wait: Option<Wait>,
 }
 
 /// The platform can report a deadline or an earlier event-driven wakeup.
 #[derive(Clone, Copy)]
 pub(super) struct Wait {
+  /// Metric key identifying the reason the event loop woke.
   pub label: &'static str,
+  /// Measured idle duration in nanoseconds.
   pub duration: u64,
 }
 
 /// Only a complete interval is eligible for pacing statistics or capture.
 pub(super) struct Interval {
+  /// Initiating update whose interval has just closed.
   pub frame: FrameId,
+  /// Raw start-to-start duration in nanoseconds, including idle waits.
   pub duration: u64,
+  /// Intentional idle time when a matching wakeup was observed.
   pub wait: Option<Wait>,
+  /// Trigger evaluation time relative to the session origin.
   at_ns: u64,
+  /// Nanoseconds eligible for comparison with the hitch threshold.
   measured_ns: u64,
+  /// How the eligible duration was derived from the available timing data.
   basis: HitchBasis,
 }
 
@@ -56,9 +71,12 @@ impl Interval {
   }
 }
 
+/// Join successive update starts without measuring across suspension.
 #[derive(Default)]
 pub(super) struct Pacing {
+  /// Whether the application is currently suspended.
   suspended: bool,
+  /// Most recent update awaiting its closing start boundary.
   previous: Option<Update>,
 }
 
@@ -149,6 +167,16 @@ mod tests {
 
   /// Keep all trigger tests on the same decision path as the runtime.
   impl Pacing {
+    /// Advance the test clock through the runtime's hitch decision path.
+    ///
+    /// # Arguments
+    /// - `frame` - Identifier of the next update.
+    /// - `start` - Optional update start in session nanoseconds.
+    /// - `policy` - Wait policy used during the preceding interval.
+    /// - `settings` - Threshold and tail applied to the interval.
+    ///
+    /// # Returns
+    /// The preceding frame's trigger if the completed interval qualifies.
     fn trigger(
       &mut self,
       frame: FrameId,

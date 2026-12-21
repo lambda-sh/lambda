@@ -48,8 +48,11 @@ use lambda::{
 /// A small, deterministic update with no surface submission.
 #[derive(Default)]
 struct Simulation {
+  /// Whether to inject a failure on the first update.
   fail_first: bool,
+  /// Wrapping simulation state advanced once per step.
   position: u64,
+  /// Whether to register this component as an event listener.
   listener: bool,
 }
 
@@ -145,11 +148,17 @@ impl Component<ComponentResult, String> for Observer {
 /// Optional controls for repeatable runs of the minimal application.
 #[derive(Default)]
 struct Options {
+  /// Whether to start a manual recording for this run.
   capture: bool,
+  /// Whether to exercise the simulation without requiring a recording.
   smoke: bool,
+  /// Whether to request detailed runtime measurements.
   detail: bool,
+  /// Whether to install the observer alongside the simulation.
   two_components: bool,
+  /// Whether to exercise shutdown after an update failure.
   fail_first: bool,
+  /// Optional positive update budget for repeatable runs.
   frames: Option<NonZeroU64>,
 }
 
@@ -186,6 +195,13 @@ impl Options {
   }
 }
 
+/// Run the minimal demo with optional capture and a bounded update count.
+///
+/// # Returns
+/// Success after the runtime and any requested recording finish.
+///
+/// # Errors
+/// Reports invalid launch settings, runtime failures or recording errors.
 fn main() -> Result<(), Box<dyn Error>> {
   let options = Options::parse(std::env::args_os().skip(1))?;
   let mut builder = ApplicationRuntimeBuilder::new("Minimal Demo application")

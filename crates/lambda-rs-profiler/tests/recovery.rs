@@ -30,9 +30,13 @@ use lambda_profiler::{
 /// constrain disk space without exhausting the host filesystem.
 #[derive(Clone, Copy)]
 enum Fault {
+  /// Allow every segment and index update to finish normally.
   None,
+  /// Force an index publication failure after writing detail.
   Index,
+  /// Prevent a segment from being published at its expected path.
   Segment,
+  /// Cap cumulative segment bytes to test recovery at a storage boundary.
   Limit(u64),
 }
 

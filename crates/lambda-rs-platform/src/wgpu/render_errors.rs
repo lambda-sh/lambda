@@ -34,6 +34,7 @@ pub enum Report {
 /// in reverse order of creation.
 #[must_use]
 pub struct RenderChecks {
+  /// Memory, internal and validation guards in the order they must be popped.
   guards: [wgpu::ErrorScopeGuard; 3],
 }
 

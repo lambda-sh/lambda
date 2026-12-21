@@ -19,7 +19,9 @@ const _: () =
 /// Count the overflow tail without allocating one entry per missed draw.
 #[derive(Debug, Default)]
 pub(super) struct Batch {
+  /// Eligible draws per pass, including draws beyond the query budget.
   counts: [u32; PASSES],
+  /// Draw query indices reserved so far, two per accepted draw.
   used: u32,
 }
 

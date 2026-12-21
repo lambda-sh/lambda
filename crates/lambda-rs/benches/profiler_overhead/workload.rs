@@ -36,7 +36,9 @@ const MAXIMUM_FRAMES: i64 = 1_000_000;
 
 /// A fixed-point body bouncing vertically inside a bounded arena.
 struct Body {
+  /// Integer distance above the lower boundary in simulation units.
   height: i32,
+  /// Signed displacement per update, reversed when the body bounces.
   velocity: i32,
 }
 

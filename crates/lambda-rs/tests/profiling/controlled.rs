@@ -21,6 +21,7 @@ thread_local! {
   static NESTED: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Test allocator that can force nested requests and allocation failures.
 pub(super) struct Controlled;
 
 // SAFETY: System owns all successful allocations. A forced failure leaves

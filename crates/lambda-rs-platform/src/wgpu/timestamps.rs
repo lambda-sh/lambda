@@ -33,22 +33,34 @@ const PENDING: u8 = 0;
 const MAPPED: u8 = 1;
 const FAILED: u8 = 2;
 
+/// One submission's query range and the buffers used to read its results.
 #[derive(Debug)]
 struct Slot {
+  /// Set while an encoder or outstanding readback owns this slot.
   busy: AtomicBool,
+  /// Device query set containing the pass pairs for all slots.
   queries: wgpu::QuerySet,
+  /// Optional in-pass queries for individual draws in this slot.
   #[cfg(feature = "profile-gpu-draw-timestamps")]
   draws: Option<wgpu::QuerySet>,
+  /// First pass query index reserved for this slot in the shared set.
   first_query: u32,
+  /// Device buffer receiving resolved timestamp ticks.
   resolve: wgpu::Buffer,
+  /// Mappable staging buffer read by the worker after the copy completes.
   readback: wgpu::Buffer,
 }
 
+/// Fixed device resources for concurrent timestamp submissions.
 #[derive(Debug)]
 pub(super) struct Pool {
+  /// Metal queue used to resolve counters after the original work completes.
   deferred_queue: Option<wgpu::Queue>,
+  /// Device that owns the queries and polls mapping callbacks.
   device: wgpu::Device,
+  /// Nanoseconds per timestamp tick reported by the device.
   period: f32,
+  /// Independently leased ranges that stay alive through asynchronous reads.
   slots: [Arc<Slot>; SUBMISSIONS],
 }
 
@@ -151,14 +163,22 @@ impl Pool {
 /// Exclusive ownership of one encoder's timestamp pairs until readback ends.
 #[derive(Debug)]
 pub struct Readback {
+  /// Queue retained only when the backend needs a deferred resolve.
   deferred_queue: Option<wgpu::Queue>,
+  /// Completion flag shared with the callback for the original submission.
   completed: Option<Arc<AtomicBool>>,
+  /// Owning device used to drive asynchronous progress.
   device: wgpu::Device,
+  /// Leased range held until its results can be released safely.
   slot: Arc<Slot>,
+  /// Conversion factor in nanoseconds per device tick.
   period: f32,
+  /// Number of pass query indices reserved, two per measured pass.
   used: u32,
+  /// Optional draw counts and query offsets for this submission.
   #[cfg(feature = "profile-gpu-draw-timestamps")]
   draws: Option<draw::Batch>,
+  /// Mapping status shared with the callback once a read has been requested.
   mapping: Option<Arc<AtomicU8>>,
 }
 

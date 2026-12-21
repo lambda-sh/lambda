@@ -53,6 +53,7 @@ static FINISHED: AtomicUsize = AtomicUsize::new(0);
 #[global_allocator]
 static ALLOCATOR: ProfilingAllocator<Probe> = ProfilingAllocator::new(Probe);
 
+/// Test allocator that monitors stack capture inside allocation callbacks.
 struct Probe;
 
 /// Name the first instruction boundary for the native audit.

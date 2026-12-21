@@ -60,12 +60,18 @@ pub(super) fn register(
   return Ok(());
 }
 
+/// Accumulate runtime activity until a frame or dispatch boundary.
 #[derive(Default)]
 pub(super) struct Activity {
+  /// Total event dispatch nanoseconds awaiting publication.
   dispatch_ns: u64,
+  /// Dispatched events included in the next aggregate.
   events: u64,
+  /// Queue submissions during the active frame, including offscreen work.
   submissions: u64,
+  /// Surface presentations during the active frame.
   presentations: u64,
+  /// Monotonic presentation identifier across all frames in this session.
   presentation_id: u64,
 }
 
@@ -130,6 +136,15 @@ impl State {
     self.activity.presentations = 0;
   }
 
+  /// Publish one aggregate on the runtime stream.
+  ///
+  /// # Arguments
+  /// - `name` - Registered runtime metric name.
+  /// - `time` - Timestamp for the completed aggregate.
+  /// - `value` - Observed count or duration in the metric's unit.
+  ///
+  /// # Returns
+  /// Hands the observation to the current producer.
   fn counter(&mut self, name: &'static str, time: Timestamp, value: u64) {
     self.emit(Stream::Runtime, name, time, Payload::Counter(value as f64));
   }
@@ -285,7 +300,9 @@ impl RuntimeFrame {
 
 /// Charge all exits, including a listener error, to the original session.
 pub(crate) struct Dispatch {
+  /// Recording and entry timestamp used to measure dispatch on drop.
   timing: Option<(SessionId, Timestamp)>,
+  /// Detailed event scope held across all listener callbacks.
   #[cfg(feature = "profiling-runtime-detail")]
   _event: ScopeGuard,
 }

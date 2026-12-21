@@ -22,7 +22,9 @@ use crate::{
 
 /// Each cell changes ownership twice per trip around the ring.
 struct Entry {
+  /// Release and acquire operations transfer payload ownership between threads.
   ready: AtomicBool,
+  /// Single observation accessed only by the current owner of the cell.
   event: UnsafeCell<Option<Observation>>,
 }
 
@@ -140,9 +142,11 @@ impl Ring {
 /// never has to enqueue a gap or wait for the reader to acknowledge it.
 #[derive(Default)]
 pub(super) struct Loss {
-  // Twice the pending count. The low bit marks an update in progress.
+  /// Twice the pending loss count. An odd value marks a write in progress.
   sequence: AtomicU64,
+  /// Session time of the first pending rejection in nanoseconds.
   first: AtomicU64,
+  /// Session time of the most recent rejection in nanoseconds.
   last: AtomicU64,
 }
 

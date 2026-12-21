@@ -127,8 +127,11 @@ fn storage_overhead() {
   );
 }
 
+/// Runtime fixture that exercises session finalization on either exit path.
 struct Launch {
+  /// Handle used to exercise consecutive and competing start requests.
   profiler: Profiler,
+  /// Whether to return a runtime error after starting the session.
   fail: bool,
 }
 

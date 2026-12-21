@@ -53,31 +53,50 @@ pub struct Hitch {
 /// A session-local chain. Each trigger and observation appears in one part.
 #[derive(serde::Serialize)]
 pub(super) struct Link {
+  /// Session-local identifier shared by every part of this capture.
   capture: u64,
+  /// Sequence number of the preceding immutable part, if one exists.
   previous_part: Option<u64>,
+  /// Whether publication split a capture that was still active.
   continues: bool,
+  /// Threshold crossings represented by this part.
   reasons: Vec<Hitch>,
 }
 
+/// Bounded portion of an automatic capture awaiting publication.
 struct Part {
+  /// Identifier shared with any earlier parts of this capture.
   capture: u64,
+  /// Published part immediately preceding this one, if any.
   previous_part: Option<u64>,
+  /// Desired start in nanoseconds before clipping to available history.
   requested_start: i128,
+  /// Inclusive session time in nanoseconds after excluding earlier parts.
   start: u64,
+  /// Exclusive end in nanoseconds, extended when trigger tails overlap.
   end: u64,
+  /// Events belonging to this part, bounded by the history limit.
   items: VecDeque<Entry>,
+  /// Triggers whose reasons will be stored with this part.
   reasons: Vec<Hitch>,
 }
 
+/// Track the active capture and the last published interval across sweeps.
 #[derive(Default)]
 pub(super) struct Automatic {
+  /// Session time in nanoseconds saved before the next producer sweep.
   pub(super) watermark: u64,
+  /// Mutable history and tail for the current group of hitches.
   active: Option<Part>,
-  // Keep only the last completed tail. Monotonic trigger times and a
-  // fixed history mean no older, disjoint group can overlap again.
+  /// Capture identifier, part number and exclusive end in nanoseconds. Keep
+  /// only the last completed tail. Monotonic trigger times and a fixed history
+  /// mean no older, disjoint group can overlap again.
   last: Option<(u64, u64, u64)>,
+  /// Publication strategy shared with manual history saves.
   publisher: Writer,
+  /// Outstanding publication whose result must be collected before reuse.
   writer: Option<Pending<Outcome>>,
+  /// Capture failure retained for finalization.
   error: Option<SessionError>,
 }
 

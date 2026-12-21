@@ -73,12 +73,18 @@ void main() {
 }
 "#;
 
+/// Render a fixed command list while collecting independent frame samples.
 #[derive(Default)]
 struct Scene {
+  /// Whether a texture pass precedes the surface pass.
   offscreen: bool,
+  /// Command template built once for the selected scene.
   commands: Vec<RenderCommand>,
+  /// Most recent interval between update starts.
   last_interval: Duration,
+  /// Clock reading at update entry, consumed when measuring frame work.
   start: Option<Instant>,
+  /// Shared results retained by the benchmark after the runtime exits.
   samples: Rc<RefCell<Samples>>,
 }
 
@@ -86,12 +92,19 @@ struct Scene {
 /// The same guard runs in the compiled-out control and every recording.
 #[derive(Default)]
 struct Samples {
+  /// Successful presentations, including warmup and the closing frame.
   presented: usize,
+  /// Measured start-to-start durations in nanoseconds, excluding warmup.
   intervals: Vec<u128>,
+  /// Work durations matched to the same intervals as the pacing samples.
   work: Vec<Duration>,
+  /// Work awaiting the next update so its full interval can be measured.
   previous_work: Duration,
+  /// Physical width and height used to build the command template.
   viewport: (u32, u32),
+  /// First presented size and mode, used to detect display changes.
   display: Option<((u32, u32), PresentMode)>,
+  /// First failure that invalidates this run's timing distribution.
   failure: Option<String>,
 }
 

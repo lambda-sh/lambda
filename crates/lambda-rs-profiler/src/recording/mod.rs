@@ -210,26 +210,39 @@ const STREAMS: [Stream; 10] = [
 
 /// Storage lives through thread exit so a stalled reader can still drain it.
 struct Slot {
+  /// Registration and drain state governing when the slot can be reused.
   state: AtomicU8,
+  /// Identifier of the current producer, retained until its events drain.
   thread: AtomicU32,
+  /// Fixed queue with a single writer and a single reader.
   ring: Ring,
+  /// Overflow statistics kept outside the ring, indexed in stream order.
   losses: [Loss; STREAMS.len()],
 }
 
+/// State shared by the recorder, registered producers and consumer.
 struct Shared {
+  /// Fixed set of producer queues allocated before accepting events.
   slots: Box<[Slot]>,
+  /// Source of session-local identifiers for new registrations.
   next_thread: AtomicU32,
+  /// Shutdown flag that prevents new work while the consumer drains.
   stopping: AtomicBool,
+  /// Number of event entries reserved in each ring.
   capacity: usize,
 }
 
 /// One thread's exclusive write endpoint. Dropping it retires its slot.
 pub struct Producer {
+  /// Keeps the recording's storage alive while this producer owns a slot.
   shared: Arc<Shared>,
+  /// Index of the slot leased to this producer.
   slot: usize,
+  /// Stable origin of the events and loss reports in this lease.
   thread: ThreadId,
+  /// Next write position, advanced only after successful publication.
   cursor: usize,
-  // Prevent moving the endpoint to a different thread or sharing it.
+  /// Thread affinity marker for the exclusive write endpoint.
   local: PhantomData<Rc<()>>,
 }
 
@@ -395,7 +408,9 @@ impl<Callback: FnMut(Observation) + Send + 'static> Sink for Callback {
 /// Drop requests asynchronous shutdown. Use `finish` outside callbacks to
 /// wait for all accepted events and trailing losses.
 pub struct Recorder {
+  /// Registration and shutdown state shared with the worker.
   shared: Arc<Shared>,
+  /// Consumer handle taken once when waiting for finalization.
   worker: Option<JoinHandle<()>>,
 }
 

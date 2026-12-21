@@ -37,29 +37,47 @@ static GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Fixed storage outlives delayed requests and overlapping finalizers.
 struct Bank {
+  /// Per-scope counters tied to this bank's recording.
   #[cfg(feature = "profiling-allocation-scopes")]
   scopes: scopes::Slots,
+  /// Filtered stack samples kept separate from aggregate allocation totals.
   #[cfg(feature = "profiling-allocation-stacks")]
   stacks: super::stacks::Store,
+  /// Whether to update aggregate counters for this lease.
   #[cfg(any(
     feature = "profiling-allocation-scopes",
     feature = "profiling-allocation-stacks"
   ))]
   totals_enabled: AtomicBool,
+  /// Exclusive reservation held until the worker finishes reading this bank.
   leased: AtomicBool,
+  /// Operations in flight, checked before and after a worker snapshot.
   writers: AtomicU64,
+  /// Change sequence used to detect writes during a read.
   revision: AtomicU64,
+  /// Sticky flag indicating arithmetic overflow in this recording.
   overflow: AtomicBool,
+  /// Count of successful ordinary allocations.
   allocations: AtomicU64,
+  /// Count of successful zero-initialized allocations.
   zeroed: AtomicU64,
+  /// Count of successful replacements of an existing allocation.
   replacements: AtomicU64,
+  /// Count of deallocation operations.
   frees: AtomicU64,
+  /// Cumulative requested bytes, including new sizes after replacement.
   allocated: AtomicU64,
+  /// Cumulative released bytes, including old sizes before replacement.
   freed: AtomicU64,
+  /// Operations that could not be observed safely.
   skipped: AtomicU64,
 }
 
 impl Bank {
+  /// Create an unleased bank without entering the global allocator.
+  ///
+  /// # Returns
+  /// Static counter storage ready to be prepared for a recording.
   const fn new() -> Self {
     return Self {
       #[cfg(feature = "profiling-allocation-scopes")]
@@ -290,14 +308,20 @@ pub(in crate::profiling) fn deactivate() {
 
 /// The worker releases this lease after reading the final counts.
 struct Source {
+  /// Bank reserved by this recording, absent when tracking is unavailable.
   bank: Option<&'static Bank>,
+  /// Filter and sampling settings used to interpret the retained stacks.
   #[cfg(feature = "profiling-allocation-stacks")]
   policy: Option<crate::profiling::AllocationStackPolicy>,
+  /// Whether aggregate allocation totals should appear in the report.
   totals: bool,
+  /// Live requested bytes and coverage at the start of the recording.
   #[cfg(feature = "profiling-heap-baseline")]
   opening: StartupHeap,
+  /// Shared attribution labels kept alive for the worker.
   #[cfg(feature = "profiling-allocation-scopes")]
   names: Option<scopes::Names>,
+  /// Last revision whose scope statistics were successfully published.
   #[cfg(feature = "profiling-allocation-scopes")]
   published: std::cell::Cell<Option<u64>>,
 }

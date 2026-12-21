@@ -124,6 +124,7 @@ impl Default for Properties {
 ///   handle this as an error rather than panicking.
 #[derive(Debug)]
 pub struct Buffer {
+  /// Share the underlying allocation and its charge across buffer views.
   #[cfg(feature = "profiling-resources")]
   pub(super) buffer: Rc<Storage>,
   #[cfg(not(feature = "profiling-resources"))]

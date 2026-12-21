@@ -123,6 +123,10 @@ fn command(name: &str, description: &str) -> ArgumentParser {
     );
 }
 
+/// Describe the command line switch for machine-readable output.
+///
+/// # Returns
+/// The argument definition used by the command parser.
 fn machine_output() -> Argument {
   return Argument::new("--json")
     .with_type(ArgumentType::Boolean)
@@ -295,6 +299,10 @@ fn run() -> Result<ExitCode, Failure> {
   return Ok(ExitCode::SUCCESS);
 }
 
+/// Dispatch an offline profiling command and report failures.
+///
+/// # Returns
+/// The process status for success, invalid syntax or command failure.
 fn main() -> ExitCode {
   return match run() {
     Ok(status) => status,

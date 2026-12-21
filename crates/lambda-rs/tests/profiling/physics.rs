@@ -26,8 +26,11 @@ use serde_json::Value;
 /// transitions and the exact positions and velocities for comparison.
 #[derive(Debug, PartialEq)]
 struct Observations {
+  /// Body positions recorded in simulation order for comparison.
   positions: Vec<[f32; 2]>,
+  /// Body velocities collected alongside the position samples.
   velocities: Vec<[f32; 2]>,
+  /// Collision transitions in the order delivered to the application.
   transitions: Vec<CollisionEventKind>,
 }
 

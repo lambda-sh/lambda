@@ -78,6 +78,7 @@ impl Error for SummaryError {
 /// Read the version before interpreting any version-specific fields.
 #[derive(Deserialize)]
 struct Header {
+  /// Format revision checked before loading the remaining summary.
   version: u32,
 }
 
@@ -122,6 +123,13 @@ pub struct DrawTotals {
   pub missing: u64,
 }
 
+/// Omit the overflow field for passes with complete draw coverage.
+///
+/// # Arguments
+/// - `count` - Number of draws that exceeded the query budget.
+///
+/// # Returns
+/// True when no overflow needs to be serialized.
 fn is_zero(count: &u64) -> bool {
   return *count == 0;
 }

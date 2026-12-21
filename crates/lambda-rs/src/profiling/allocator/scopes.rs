@@ -37,7 +37,9 @@ pub(in crate::profiling) type Names = Arc<[NameSlot]>;
 /// never wait for the writer, even if it is preempted during publication.
 #[derive(Default)]
 pub(in crate::profiling) struct NameSlot {
+  /// Whether a producer has reserved this label position.
   claimed: AtomicBool,
+  /// Stream and static scope name installed once for this position.
   label: OnceLock<Name>,
 }
 
@@ -50,7 +52,9 @@ pub(in crate::profiling) fn names() -> Names {
 
 /// A bounded lookup used only outside the allocator.
 pub(in crate::profiling) struct Registry {
+  /// Fixed set of scope labels shared across registered threads.
   names: Names,
+  /// Local lookup from a scope identity to its shared slot.
   indices: HashMap<Name, usize>,
 }
 
@@ -109,21 +113,32 @@ pub(in crate::profiling) fn select(index: usize) {
   let _ = CURRENT.try_with(|current| current.set(index));
 }
 
+/// Allocation traffic charged to one scope, independent of later frees.
 struct Volume {
+  /// Successful allocation requests attributed to this slot.
   allocations: AtomicU64,
+  /// Cumulative requested bytes for those allocations.
   bytes: AtomicU64,
 }
 
 /// A session owns the same generation lease as its optional heap totals.
 /// Slot zero collects requests outside registered scopes on every thread.
 pub(super) struct Slots {
+  /// Whether the current lease records allocation attribution.
   enabled: AtomicBool,
+  /// Requests that could not be charged to a valid slot.
   skipped: AtomicU64,
+  /// Sticky flag indicating that an attribution counter wrapped.
   overflow: AtomicBool,
+  /// Per-scope totals with slot zero reserved for unattributed requests.
   values: [Volume; ALLOCATION_SCOPE_LIMIT + 1],
 }
 
 impl Slots {
+  /// Prepare the fixed attribution array before entering allocator callbacks.
+  ///
+  /// # Returns
+  /// Disabled slots containing no allocation volume.
   pub(super) const fn new() -> Self {
     return Self {
       enabled: AtomicBool::new(false),

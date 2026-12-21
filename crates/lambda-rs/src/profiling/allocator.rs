@@ -42,10 +42,15 @@ pub(super) mod totals;
 /// One change per successful operation or missed observation.
 #[derive(Clone, Copy)]
 enum Change {
+  /// Successful allocation of the requested byte count.
   Allocate(usize),
+  /// Successful allocation of zero-initialized bytes.
   Zeroed(usize),
+  /// Successful resize with the old and new requested byte counts.
   Replace(usize, usize),
+  /// Release of the specified number of requested bytes.
   Free(usize),
+  /// Operation forwarded without accounting because entry was unsafe.
   Skipped,
 }
 
@@ -69,8 +74,11 @@ thread_local! {
 ///   ProfilingAllocator::new(System);
 /// ```
 pub struct ProfilingAllocator<Allocator> {
+  /// Application-selected allocator that services every request.
   inner: Allocator,
+  /// Operations that bypassed instrumentation during guarded entry.
   bypassed: AtomicUsize,
+  /// Whether to maintain the requested byte balance between recordings.
   #[cfg(feature = "profiling-heap-baseline")]
   startup: bool,
 }

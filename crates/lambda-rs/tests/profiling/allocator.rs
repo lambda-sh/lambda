@@ -28,9 +28,13 @@ use lambda::profiling::{
 /// Only record calls on the test thread during the controlled sequence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Calls {
+  /// Number of ordinary allocation calls received by the test allocator.
   allocate: usize,
+  /// Number of zeroed allocation requests forwarded to the allocator.
   zeroed: usize,
+  /// Number of reallocation attempts, including forced failures.
   resize: usize,
+  /// Number of deallocations received by the test allocator.
   release: usize,
 }
 
@@ -60,6 +64,7 @@ fn reject(size: usize) -> bool {
       .unwrap_or(false);
 }
 
+/// Allocator that counts forwarded operations and exercises failure paths.
 struct Controlled;
 
 // SAFETY: Every successful operation delegates to System with the original

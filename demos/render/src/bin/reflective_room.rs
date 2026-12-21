@@ -933,6 +933,13 @@ fn build_floor_quad_mesh(extent: f32) -> Mesh {
   return mesh;
 }
 
+/// Run the reflective room demo with the requested profiling settings.
+///
+/// # Returns
+/// Success after the demo finishes.
+///
+/// # Errors
+/// Propagates launch, runtime and recording failures.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
   let builder = ApplicationRuntimeBuilder::new("Reflective Room Example")
     .with_window_configured_as(|builder| {

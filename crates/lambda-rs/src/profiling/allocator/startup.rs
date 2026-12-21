@@ -30,12 +30,19 @@ pub(in crate::profiling) static STARTUP: Balance = Balance::new();
 /// All fields are valid before the first application allocation. Once a
 /// request is missed, later successful requests cannot repair that gap.
 pub(in crate::profiling) struct Balance {
+  /// Whether the wrapper has reported a startup operation.
   observed: AtomicBool,
+  /// Sticky flag for missed operations or invalid byte arithmetic.
   incomplete: AtomicBool,
+  /// Live requested bytes, meaningful only while coverage is complete.
   bytes: AtomicU64,
 }
 
 impl Balance {
+  /// Initialize the process balance before the first allocator operation.
+  ///
+  /// # Returns
+  /// An unobserved balance with no requested bytes.
   const fn new() -> Self {
     return Self {
       observed: AtomicBool::new(false),

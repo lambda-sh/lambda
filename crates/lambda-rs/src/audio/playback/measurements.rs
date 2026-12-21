@@ -28,6 +28,7 @@ use crate::{
 const FRAMES: usize = 480;
 const RATE: u32 = 48_000;
 
+/// Fixed stereo output buffer with two samples per callback frame.
 struct Output([f32; FRAMES * 2]);
 
 impl AudioOutputWriter for Output {
@@ -109,10 +110,15 @@ mod audited {
   thread_local! {
     static OPERATIONS:Cell<Option<usize>>=const {Cell::new(None)};
   }
+  /// Test allocator that counts operations only on the audited thread.
   struct Audit;
   #[global_allocator]
   static ALLOCATOR: Audit = Audit;
 
+  /// Record one allocator operation when the thread-local audit is enabled.
+  ///
+  /// # Returns
+  /// Leaves the count unchanged outside a measurement window.
   fn count() {
     let _ = OPERATIONS.try_with(|counter| {
       if let Some(current) = counter.get() {

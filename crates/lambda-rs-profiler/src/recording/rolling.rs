@@ -100,7 +100,9 @@ type Outcome = Result<PathBuf, SessionError>;
 
 /// Pollable completion of one rolling save, independent of session stop.
 pub struct SavedCapture {
+  /// Completion flag observable without waiting on the result channel.
   done: Arc<AtomicBool>,
+  /// Single response containing the capture path or publication error.
   result: Receiver<Outcome>,
 }
 
@@ -128,10 +130,15 @@ impl SavedCapture {
   }
 }
 
+/// One request to retain the history preceding a specific time.
 struct Request {
+  /// Exclusive end of the requested interval in session nanoseconds.
   end: u64,
+  /// Shared admission flag held until this request finishes.
   busy: Arc<AtomicBool>,
+  /// Status flag visible to the caller through the save handle.
   done: Arc<AtomicBool>,
+  /// Channel returning the publication result to the caller.
   reply: SyncSender<Outcome>,
 }
 
@@ -155,8 +162,11 @@ impl Request {
 /// A thread's bounded endpoint for explicit rolling saves.
 #[derive(Clone)]
 pub struct SaveHandle {
+  /// Session clock used to timestamp a request on its originating thread.
   clock: SessionClock,
+  /// Admission flag preventing two saves from freezing the same storage.
   busy: Arc<AtomicBool>,
+  /// Bounded handoff to the consumer that owns the rolling history.
   queue: SyncSender<Request>,
 }
 
@@ -197,7 +207,9 @@ impl SaveHandle {
 /// Completed host observations and device results share a single budget.
 #[derive(Clone)]
 enum Entry {
+  /// Host observation, producer identity and stable occurrence ordinal.
   Host(ThreadId, Event, u64),
+  /// Device measurement associated with its original submission.
   Device(GpuPass),
 }
 
@@ -213,11 +225,17 @@ impl Entry {
 
 /// A range being assembled while accepted observations drain.
 struct Frozen {
+  /// Save operation whose time bounds and completion handle remain live.
   request: Request,
+  /// Wall-clock instant used to bound the wait for late results.
   accepted: Instant,
+  /// Desired start in nanoseconds, possibly before the session origin.
   requested_start: i128,
+  /// Earliest retained session nanosecond within the requested range.
   start: u64,
+  /// Bounded observations preserved while newer events continue to arrive.
   items: VecDeque<Entry>,
+  /// Whether the consumer has allowed a full sweep since accepting the save.
   swept: bool,
 }
 
@@ -247,18 +265,31 @@ type Catalog = Arc<std::sync::Mutex<Vec<crate::CaptureEntry>>>;
 
 /// All mutable history is private to the recording worker.
 pub(super) struct History {
+  /// State for grouping threshold crossings into linked capture parts.
   automatic: Automatic,
+  /// Recent host and device observations subject to time and count limits.
   entries: VecDeque<Entry>,
+  /// Next host event identity, independent of timestamp collisions.
   next_ordinal: u64,
+  /// Largest observed number of entries in the rolling queue.
   peak: usize,
+  /// Maximum observations retained in this history.
   limit: usize,
+  /// Requested lookback duration in nanoseconds.
   duration_ns: u64,
+  /// Earliest eligible session nanosecond after expiry or eviction.
   floor: u64,
+  /// Sequence used to identify capture directories within the session.
   number: u64,
+  /// Admission flag shared by the consumer and manual save handle.
   busy: Arc<AtomicBool>,
+  /// Incoming save requests from the recording owner.
   requests: Receiver<Request>,
+  /// Window held for an accepted manual request awaiting late data.
   frozen: Option<Frozen>,
+  /// Writer shared by the session's manual and automatic captures.
   publisher: Writer,
+  /// Outstanding manual publication, joined before reusing its resources.
   writer: Option<Pending<()>>,
 }
 
@@ -383,6 +414,15 @@ impl History {
     }
   }
 
+  /// Assign an ordinal before routing a host event to overlapping windows.
+  ///
+  /// # Arguments
+  /// - `thread` - Producer that recorded the observation.
+  /// - `event` - Observation with its original timestamp.
+  /// - `output` - Destination and metadata for any completed window.
+  ///
+  /// # Returns
+  /// Returns after updating the bounded history.
   pub(super) fn event(
     &mut self,
     thread: ThreadId,
@@ -395,6 +435,14 @@ impl History {
     self.push(Entry::Host(thread, event, ordinal), output);
   }
 
+  /// Retain a device result using its original submission time.
+  ///
+  /// # Arguments
+  /// - `pass` - Completed measurement with its owned pass label.
+  /// - `output` - Destination and metadata for any completed window.
+  ///
+  /// # Returns
+  /// Returns once the result has been offered to eligible windows.
   pub(super) fn pass(&mut self, mut pass: GpuPass, output: Output<'_>) {
     // Bound owned label storage even if the source reused a large string.
     pass.label = pass.label.into_boxed_str().into_string();
@@ -507,20 +555,30 @@ impl History {
 /// Immutable publication inputs borrowed only by the consumer.
 #[derive(Clone, Copy)]
 pub(super) struct Output<'a> {
+  /// Session directory under which capture files are published.
   pub root: &'a Path,
+  /// Current dictionary, coverage and aggregates borrowed for publication.
   pub summary: &'a Summary,
+  /// Producer labels shared with the running session.
   pub names: &'a super::manual::Names,
+  /// Whether the capture may still receive asynchronous device results.
   pub gpu_enabled: bool,
 }
 
 /// Half-open session offsets. Negative requests identify time before launch.
 #[derive(serde::Serialize)]
 pub(super) struct Window {
+  /// Requested lower bound relative to the origin, which can be negative.
   requested_start_ns: i128,
+  /// Exclusive requested end in session nanoseconds.
   requested_end_ns: u64,
+  /// First retained session nanosecond after clipping to available history.
   actual_start_ns: u64,
+  /// Exclusive end of available detail in session nanoseconds.
   actual_end_ns: u64,
+  /// Whether unresolved device results remained at publication.
   gpu_pending: bool,
+  /// Link and trigger reasons for an automatic capture part, when applicable.
   #[serde(skip_serializing_if = "Option::is_none")]
   automatic: Option<automatic::Link>,
 }

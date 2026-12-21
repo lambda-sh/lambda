@@ -50,8 +50,11 @@ fn pass_only_summaries_omit_draw_support() {
 
 /// Simulate a device completing a specific submission only after restart.
 struct Delayed {
+  /// Recording identifier supplied when the test starts the session.
   session: Arc<OnceLock<SessionId>>,
+  /// Signal used to release the delayed device measurement.
   ready: Arc<OnceLock<()>>,
+  /// Whether the simulated device has already delivered its result.
   complete: bool,
 }
 

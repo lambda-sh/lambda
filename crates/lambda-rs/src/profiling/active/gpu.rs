@@ -77,14 +77,19 @@ fn publish_draws(
 
 /// The render thread never waits for readback or channel space.
 pub(crate) struct Sender {
+  /// Nonblocking handoff from the render thread to the device worker.
   queue: SyncSender<Submission>,
+  /// Shared count of accepted passes still awaiting terminal results.
   pending: Arc<AtomicUsize>,
 }
 
 /// Worker endpoint for the bounded queue and outstanding maps.
 pub(crate) struct Source {
+  /// Incoming submissions awaiting asynchronous timestamp processing.
   queue: Receiver<Submission>,
+  /// Pass count decremented as results complete or expire.
   pending: Arc<AtomicUsize>,
+  /// Submissions retained while the device or buffer mapping is pending.
   batches: Vec<Submission>,
 }
 
@@ -134,16 +139,26 @@ fn draw_support(graphics: &Gpu) -> lambda_profiler::DrawSupport {
 
 /// One encoder's original identifiers and labels, retained across frames.
 pub(crate) struct Submission {
+  /// Originating recording, retained across delayed device callbacks.
   session: SessionId,
+  /// Frame that initiated the queue submission.
   frame: FrameId,
+  /// Submitting producer used for attributing gaps.
   thread: ThreadId,
+  /// Host timestamp of submission, independent of the device clock.
   submitted: Timestamp,
+  /// Session-local submission sequence shared with presentation markers.
   number: u64,
+  /// Pass names in encoding order, retained until results are delivered.
   labels: [Option<Arc<str>>; PASSES],
+  /// Number of passes encountered, including any beyond the query budget.
   count: usize,
+  /// Draw timestamp capability when detail was requested.
   #[cfg(feature = "profiling-gpu-detail")]
   draw_support: Option<lambda_profiler::DrawSupport>,
+  /// Reason shared by passes that could not acquire a timestamp range.
   unavailable: Option<PassResult>,
+  /// Device query lease retained until readback finishes or expires.
   readback: Option<Readback>,
 }
 

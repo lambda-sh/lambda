@@ -82,6 +82,13 @@ impl CaptureEntry {
       && self.first_frame <= self.last_frame;
   }
 
+  /// Check whether a complete capture could contain the requested frame.
+  ///
+  /// # Arguments
+  /// - `frame` - Session-local frame to locate.
+  ///
+  /// # Returns
+  /// True when the inclusive index bounds contain the frame.
   fn includes(&self, frame: FrameId) -> bool {
     return self.complete
       && self
@@ -112,6 +119,14 @@ pub struct ReadError {
 }
 
 impl ReadError {
+  /// Attach a reader diagnostic to its source file.
+  ///
+  /// # Arguments
+  /// - `path` - Artifact being inspected.
+  /// - `reason` - Underlying validation or input error.
+  ///
+  /// # Returns
+  /// A read error with the path and formatted cause.
   pub(crate) fn new(path: &Path, reason: impl fmt::Display) -> Self {
     return Self {
       path: path.to_owned(),
@@ -185,8 +200,11 @@ impl FrameDetail {
 /// A finalized recording, with lazy access to its individual traces.
 #[derive(Debug)]
 pub struct SessionReader {
+  /// Session directory used to resolve relative capture paths.
   pub(crate) root: PathBuf,
+  /// Validated session metadata and aggregates available without detail.
   summary: Summary,
+  /// Validated capture locations used for selective reads.
   index: SessionIndex,
 }
 
@@ -211,8 +229,10 @@ impl SessionReader {
       Summary::read(file).map_err(|error| ReadError::new(&path, error))?;
     let path = root.join("index.json");
     let index = if let Some(data) = bytes(&path, INDEX_BYTES)? {
+      /// Read only the format revision before decoding the full index.
       #[derive(Deserialize)]
       struct Version {
+        /// On-disk revision used to reject incompatible index layouts.
         version: u32,
       }
       let header: Version = serde_json::from_slice(&data)

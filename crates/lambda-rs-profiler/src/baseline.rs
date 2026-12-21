@@ -35,29 +35,49 @@ const MAXIMUM_BYTES: u64 = 16 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Statistic {
+  /// Counter value combined using the metric's aggregation rule.
   Counter,
+  /// Elapsed scope time including nested work, in nanoseconds.
   Inclusive,
+  /// Scope time excluding direct children, in nanoseconds when known.
   Exclusive,
+  /// Number of observed calls to this scope.
   Calls,
+  /// Median complete frame interval in nanoseconds.
   Median,
+  /// 99th percentile of complete frame intervals in nanoseconds.
   Tail,
+  /// Longest complete frame interval in nanoseconds.
   Peak,
+  /// Total measured time for the named pass in nanoseconds.
   PassTime,
+  /// Number of measured executions of the named pass.
   PassCount,
+  /// Sum of measured draw durations across this pass, in nanoseconds.
   DrawTime,
+  /// Number of measured draws across all positions in this pass.
   DrawCount,
+  /// Last available process memory reading in bytes.
   ProcessMemory,
 }
 
+/// One portable aggregate keyed by its metric, stream and statistic.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Measurement {
+  /// Stable metric name or pass label shared across recordings.
   key: String,
+  /// Quantity to compare when a key has several aggregates.
   statistic: Statistic,
+  /// Source stream whose coverage determines comparability.
   stream: Stream,
+  /// Unit shared by both sides of a comparison.
   unit: String,
+  /// Reduction rule when the quantity uses a metric aggregation.
   aggregation: Option<Aggregation>,
+  /// Observed aggregate. Missing coverage leaves the value absent.
   value: Option<f64>,
+  /// Whether distribution compaction introduced approximation.
   estimated: bool,
 }
 
@@ -65,14 +85,23 @@ struct Measurement {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Baseline {
+  /// Format revision used to validate the portable summary.
   version: u32,
+  /// Recorded workload and configuration used to check compatibility.
   settings: Option<SessionMetadata>,
+  /// Length of the observation window in nanoseconds.
   elapsed_ns: u64,
+  /// Complete intervals contributing to frame statistics.
   frames: u64,
+  /// Enabled intervals and measurement quality by stream.
   coverage: Vec<Coverage>,
+  /// Streams with reported gaps, retained without raw events.
   gaps: Vec<Stream>,
+  /// Configured delay between process samples in nanoseconds.
   process_interval_ns: Option<u64>,
+  /// Allocation sampling and filtering policy used for this run.
   stack_policy: Option<StackPolicy>,
+  /// Portable values compared by stable identity across sessions.
   measurements: Vec<Measurement>,
 }
 

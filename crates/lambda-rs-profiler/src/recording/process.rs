@@ -30,8 +30,11 @@ pub(super) const TRACK: ThreadId = ThreadId(u32::MAX);
 
 /// A session-local sampling policy and platform byte query.
 pub struct ProcessSampler {
+  /// Platform measurement name, absent when sampling is unsupported.
   measure: Option<&'static str>,
+  /// Delay between successive readings.
   interval: Duration,
+  /// Worker-owned sampler returning bytes or an unavailable reading.
   read: Box<dyn FnMut() -> Option<u64> + Send>,
 }
 
@@ -108,10 +111,13 @@ impl ProcessSampler {
 
 /// Only the recorder consumer communicates with the sampling worker.
 pub(super) struct Worker {
+  /// Platform measure used to label every sample from this worker.
   measure: &'static str,
+  /// Bounded channel for requesting one reading without blocking.
   request: SyncSender<()>,
+  /// Completion time in session nanoseconds and optional byte count.
   replies: Receiver<(u64, Option<u64>)>,
-  // None means a request is already in flight.
+  /// Next request time in session nanoseconds, absent during a read.
   next: Option<u64>,
 }
 

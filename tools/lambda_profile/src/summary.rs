@@ -26,14 +26,30 @@ use serde_json::{
 
 /// Join stable names once for both outputs. Unknown self times sort last.
 struct Report<'a> {
+  /// Validated session borrowed for both text and machine-readable output.
   summary: &'a Summary,
+  /// Named scopes ordered by decreasing self time, then inclusive time.
   scopes: Vec<(&'a str, &'a ScopeTotals)>,
+  /// Counter definitions paired with their recorded aggregates.
   counters: Vec<(&'a MetricDefinition, &'a CounterValue)>,
+  /// Median frame duration and precision when the distribution has samples.
   median: Option<Percentile>,
+  /// 99th percentile frame duration and precision when available.
   tail: Option<Percentile>,
 }
 
 impl<'a> Report<'a> {
+  /// Resolve metric names and compute the frame statistics for both outputs.
+  ///
+  /// # Arguments
+  /// - `summary` - Validated summary whose metric definitions cover every
+  ///   aggregate.
+  ///
+  /// # Returns
+  /// A report borrowing its names and values from the session.
+  ///
+  /// # Panics
+  /// If an aggregate references a missing metric definition.
   fn new(summary: &'a Summary) -> Self {
     // Summary::read has checked each metric reference and its kind.
     let definitions: HashMap<_, _> = summary

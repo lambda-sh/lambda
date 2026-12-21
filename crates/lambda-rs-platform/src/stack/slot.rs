@@ -21,8 +21,11 @@ use super::{
 /// and readers of the prior session have retired.
 #[derive(Default)]
 pub struct StackSlot {
+  /// Raw addresses copied by the writer before it publishes the length.
   addresses: [AtomicUsize; MAX_DEPTH],
+  /// Whether the original walk continued beyond the retained frames.
   truncated: AtomicBool,
+  /// Published frame count. A release store makes the prefix readable.
   length: AtomicUsize,
 }
 

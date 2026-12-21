@@ -228,7 +228,9 @@ type Outcome = Result<PathBuf, SessionError>;
 /// One elapsed-time source shared by producers and session finalization.
 #[derive(Clone, Copy)]
 pub struct SessionClock {
+  /// Monotonic reference for the default session clock.
   origin: Instant,
+  /// Optional nanosecond clock and its reading at session start.
   native: Option<(fn() -> u64, u64)>,
 }
 
@@ -277,14 +279,22 @@ pub trait SampleSource: Send {
 
 /// Exclusive active recording. Each start creates entirely new buffers.
 pub struct ManualSession {
+  /// Handle for requesting a snapshot of retained rolling history.
   saver: Option<SaveHandle>,
+  /// Bounded recorder that admits observations until shutdown.
   recorder: Recorder,
+  /// Final path or failure published once by the consumer.
   result: Arc<OnceLock<Outcome>>,
+  /// Stop request and closing boundary shared with the consumer.
   stopped: Arc<OnceLock<Stop>>,
+  /// Registered producer labels used when writing trace metadata.
   names: Names,
+  /// Clock shared by producers and background sample sources.
   clock: SessionClock,
+  /// Identity used to keep late work out of subsequent recordings.
   session: SessionId,
-  // Drop the recorder before releasing admission on an implicit stop.
+  /// Exclusive right to record in this process until the session is released.
+  /// Drop the recorder before releasing admission on an implicit stop.
   _reservation: Reservation,
 }
 
@@ -728,7 +738,9 @@ impl ManualSession {
 /// Thread registration tied to one session, independent of its owner.
 #[derive(Clone)]
 pub struct ThreadRegistrar {
+  /// Weak reference so a registrar cannot keep an ended recording alive.
   shared: std::sync::Weak<super::Shared>,
+  /// Weak access to thread labels for this recording only.
   names: std::sync::Weak<Mutex<BTreeMap<ThreadId, String>>>,
   /// Clock used by every thread in the session.
   pub clock: SessionClock,
@@ -775,7 +787,9 @@ impl ThreadRegistrar {
 
 /// Completion of one recording, independent of any subsequent session.
 pub struct Completion {
+  /// Recorder retained until its worker has finished draining.
   recorder: Recorder,
+  /// Single publication of the final session directory or failure.
   result: Arc<OnceLock<Outcome>>,
 }
 
@@ -825,26 +839,46 @@ fn next_session() -> Result<SessionId, SessionError> {
 /// The background thread owns all uncompressed event detail. After reaching
 /// the limit it records only loss information bounded by thread and stream.
 struct Capture {
+  /// High bits identifying this session's rejected-probe counter.
   generation: u64,
+  /// Last rejection check in session nanoseconds, bounding the next gap.
   checked_at: u64,
+  /// Optional segment writer for sustained recording.
   #[cfg(feature = "segments")]
   continuous: Option<super::continuous::Continuous>,
+  /// Registered frame interval metric, when pacing is enabled.
   interval_metric: Option<crate::MetricId>,
+  /// Bounded recent events for rolling saves and automatic triggers.
   history: Option<History>,
+  /// Destination for immutable live snapshots, if requested.
   publisher: Option<Publisher>,
+  /// Worker-owned metric registry and counter aggregates.
   dictionary: Dictionary,
+  /// Session directory for summaries, captures and the index.
   directory: PathBuf,
+  /// Producer labels shared with thread registration.
   names: Names,
+  /// Cumulative measurements independent of retained event detail.
   summary: Summary,
+  /// Thread-tagged host events retained for manual capture.
   events: Vec<(ThreadId, Event)>,
+  /// Maximum retained event count for manual capture.
   limit: usize,
+  /// Worker for periodic process readings when resources are selected.
   process: Option<process::Worker>,
+  /// Optional source of allocation totals, scope attribution and stacks.
   heap: Option<Box<dyn heap::HeapSource>>,
+  /// Source of preallocated callback samples outside ordinary thread buffers.
   samples: Option<Box<dyn SampleSource>>,
+  /// Asynchronous device results drained by the consumer.
   source: Option<Box<dyn GpuSource>>,
+  /// Device measurements retained for the manual trace.
   passes: Vec<GpuPass>,
+  /// Final outcome shared with the completion handle.
   result: Arc<OnceLock<Outcome>>,
+  /// Closing boundary supplied by the recording owner.
   stopped: Arc<OnceLock<Stop>>,
+  /// Session time source for samples and publication boundaries.
   clock: SessionClock,
 }
 
