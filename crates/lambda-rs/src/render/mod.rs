@@ -452,10 +452,15 @@ impl RenderContext {
   ///   missing resources, invalid dynamic offsets). See `RenderError`.
   pub fn render(&mut self, commands: Vec<RenderCommand>) {
     if let Err(err) = self.try_render(commands) {
-      let key = format!("{:?}", err);
-      if self.seen_error_messages.insert(key) {
-        logging::error!("Render error: {:?}", err);
-      }
+      self.report_error(err);
+    }
+  }
+
+  /// Report each distinct failure once, including runtime submissions.
+  pub(crate) fn report_error(&mut self, error: RenderError) {
+    let key = format!("{:?}", error);
+    if self.seen_error_messages.insert(key) {
+      logging::error!("Render error: {:?}", error);
     }
   }
 

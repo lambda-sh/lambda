@@ -12,6 +12,7 @@ use std::{
 
 use lambda_platform::winit::{
   winit_exports::{
+    ControlFlow,
     ElementState,
     Event as WinitEvent,
     MouseButton,
@@ -35,8 +36,10 @@ use crate::{
     WindowEvent,
   },
   render::{
+    targets::surface::SurfaceError,
     window::WindowBuilder,
     RenderContextBuilder,
+    RenderError,
   },
   runtime::Runtime,
 };
@@ -112,7 +115,9 @@ impl ApplicationRuntimeBuilder {
 
   /// Set the winit event loop control-flow policy.
   ///
-  /// - [`EventLoopPolicy::Poll`]: Continuous updates, highest CPU usage, lowest latency
+  /// - [`EventLoopPolicy::Poll`]: Continuous updates. While the window is
+  ///   hidden, the loop waits up to one 60 Hz interval between updates.
+  ///   Incoming events can wake it earlier.
   /// - [`EventLoopPolicy::Wait`]: Sleep until events arrive, minimal CPU usage when idle
   /// - [`EventLoopPolicy::WaitUntil`]: Wake at a fixed cadence (best effort)
   pub fn with_event_loop_policy(mut self, policy: EventLoopPolicy) -> Self {
@@ -200,6 +205,57 @@ pub struct ApplicationRuntime {
   window_builder: WindowBuilder,
   event_loop_policy: EventLoopPolicy,
   component_stack: Vec<Box<dyn Component<ComponentResult, String>>>,
+}
+
+const HIDDEN_UPDATE_RATE: u32 = 60;
+
+/// Window notifications and surface acquisition can arrive in either
+/// order. Only a window notification can establish persistent occlusion.
+#[derive(Default)]
+struct Presentation {
+  occluded: bool,
+  zero_sized: bool,
+  retry_at: Option<Instant>,
+}
+
+impl Presentation {
+  /// A visibility change supersedes a temporary acquisition failure.
+  fn set_occluded(&mut self, occluded: bool) {
+    self.occluded = occluded;
+    self.retry_at = None;
+  }
+
+  /// Allow independent offscreen components and a first render to
+  /// discover whether a component actually needs the window.
+  fn should_render(&self, uses_surface: bool, now: Instant) -> bool {
+    return !uses_surface || !self.unavailable(now);
+  }
+
+  fn unavailable(&self, now: Instant) -> bool {
+    return self.occluded
+      || self.zero_sized
+      || self.retry_at.is_some_and(|deadline| now < deadline);
+  }
+
+  /// Back off if the backend detects occlusion before the window system.
+  /// Retry even on platforms that never report a visibility change.
+  fn acquisition_blocked(&mut self, now: Instant) {
+    self.retry_at = Some(now + Duration::from_millis(100));
+  }
+
+  /// Replace the missing presentation wait only for continuous polling.
+  fn policy(
+    &self,
+    requested: EventLoopPolicy,
+    now: Instant,
+  ) -> EventLoopPolicy {
+    if requested == EventLoopPolicy::Poll && self.unavailable(now) {
+      return EventLoopPolicy::WaitUntil {
+        target_fps: HIDDEN_UPDATE_RATE,
+      };
+    }
+    return requested;
+  }
 }
 
 /// Count one completed cycle and signal shutdown exactly at the limit.
@@ -356,6 +412,9 @@ impl ApplicationRuntime {
     let window = self.window_builder.build(&mut event_loop);
     let mut component_stack = self.component_stack;
     let listener_index = build_event_listener_index(&component_stack);
+    let mut surface_components = vec![false; component_stack.len()];
+    let mut presentation = Presentation::default();
+    let mut previous_policy = event_loop_policy;
     let renderer = self.render_context_builder;
     #[cfg(feature = "profiling-gpu")]
     let renderer = renderer.with_pass_timestamps(
@@ -408,7 +467,12 @@ impl ApplicationRuntime {
         let mapped_event: Option<Events> = match event {
           WinitEvent::WindowEvent { event, .. } => match event {
             WinitWindowEvent::CloseRequested => shutdown(),
+            WinitWindowEvent::Occluded(hidden) => {
+              presentation.set_occluded(hidden);
+              None
+            }
             WinitWindowEvent::Resized(dims) => {
+              presentation.zero_sized = dims.width == 0 || dims.height == 0;
               active_render_context
                 .as_mut()
                 .unwrap()
@@ -551,7 +615,7 @@ impl ApplicationRuntime {
             ))]
             let frame = crate::profiling::RuntimeFrame::begin(
               profiler.as_ref(),
-              event_loop_policy,
+              previous_policy,
             );
             #[cfg(all(
               any(
@@ -566,7 +630,8 @@ impl ApplicationRuntime {
             let active_render_context = active_render_context
               .as_mut()
               .expect("Couldn't get the active render context. ");
-            let components = component_stack.iter_mut();
+            let components =
+              component_stack.iter_mut().zip(&mut surface_components);
             #[cfg(any(
               feature = "profiling-runtime",
               feature = "profiling-render-detail"
@@ -578,6 +643,7 @@ impl ApplicationRuntime {
                 feature = "profiling-render-detail"
               ))]
               let (index, component) = component;
+              let (component, uses_surface) = component;
               #[cfg(feature = "profiling-render-detail")]
               let _render_component =
                 crate::profiling::render::component(profiler.as_ref(), index);
@@ -594,12 +660,31 @@ impl ApplicationRuntime {
                 });
                 continue;
               }
+              if !presentation.should_render(*uses_surface, current_frame) {
+                continue;
+              }
               let commands = {
                 #[cfg(feature = "profiling-runtime")]
                 let _render = frame.phase(index, "runtime.component.render");
                 component.on_render(active_render_context)
               };
-              active_render_context.render(commands);
+              match active_render_context.try_render(commands) {
+                Ok(presented) => *uses_surface = presented,
+                Err(RenderError::Surface(SurfaceError::Occluded)) => {
+                  *uses_surface = true;
+                  presentation.acquisition_blocked(current_frame);
+                }
+                Err(error) => active_render_context.report_error(error),
+              }
+            }
+
+            // An update or attachment may itself have queued transfers.
+            // Without a render callback these would otherwise accumulate.
+            if presentation.unavailable(current_frame) {
+              active_render_context
+                .gpu()
+                .platform()
+                .flush_pending_uploads();
             }
 
             // Warn if the time between frames significantly exceeds the expected
@@ -608,7 +693,9 @@ impl ApplicationRuntime {
             // - Poll: uses a fixed 32 ms threshold (~30 fps).
             // - WaitUntil: uses a threshold derived from the target FPS.
             // - Wait: disabled (duration includes idle sleep time).
-            if let Some(threshold) = frame_warn_threshold {
+            if let Some(threshold) = frame_warn_threshold
+              .filter(|_| previous_policy == event_loop_policy)
+            {
               if *duration > threshold {
                 logging::warn!(
                   "Frame took too long to render: {:?} ms",
@@ -617,6 +704,15 @@ impl ApplicationRuntime {
               }
             }
 
+            // The next interval belongs to the policy that put the
+            // loop to sleep, even if the wake event restores visibility.
+            previous_policy =
+              presentation.policy(event_loop_policy, current_frame);
+            if previous_policy != event_loop_policy {
+              target.set_control_flow(ControlFlow::WaitUntil(
+                current_frame + Duration::from_secs(1) / HIDDEN_UPDATE_RATE,
+              ));
+            }
             if finish_frame(&mut remaining_frames) {
               shutdown()
             } else {
@@ -848,6 +944,56 @@ mod tests {
     },
     render::RenderContext,
   };
+
+  /// Hiding a window pauses only previously identified surface work.
+  /// Window visibility and drawable size recover independently.
+  #[test]
+  fn hidden_surface_keeps_updates_and_offscreen_work() {
+    let now = Instant::now();
+    let mut presentation = Presentation::default();
+    let mut remaining = NonZeroU64::new(3);
+    for (index, hidden) in [false, true, false].into_iter().enumerate() {
+      presentation.set_occluded(hidden);
+      assert_eq!(presentation.should_render(true, now), !hidden);
+      assert!(presentation.should_render(false, now));
+      assert_eq!(finish_frame(&mut remaining), index == 2);
+    }
+    presentation.zero_sized = true;
+    presentation.set_occluded(false);
+    assert!(!presentation.should_render(true, now));
+    presentation.zero_sized = false;
+    assert!(presentation.should_render(true, now));
+  }
+
+  /// Backend-only occlusion needs a retry. An explicit visibility
+  /// notification can restore drawing earlier or keep it paused longer.
+  #[test]
+  fn occlusion_retries_and_preserves_explicit_waits() {
+    let now = Instant::now();
+    let later = now + Duration::from_millis(100);
+    let mut presentation = Presentation::default();
+    presentation.acquisition_blocked(now);
+    assert!(!presentation.should_render(true, now));
+    assert!(presentation.should_render(true, later));
+    assert_eq!(
+      presentation.policy(EventLoopPolicy::Poll, now),
+      EventLoopPolicy::WaitUntil { target_fps: 60 }
+    );
+    for policy in [
+      EventLoopPolicy::Wait,
+      EventLoopPolicy::WaitUntil { target_fps: 24 },
+    ] {
+      assert_eq!(presentation.policy(policy, now), policy);
+    }
+    presentation.set_occluded(true);
+    assert!(!presentation.should_render(true, later));
+    presentation.set_occluded(false);
+    assert!(presentation.should_render(true, now));
+    assert_eq!(
+      presentation.policy(EventLoopPolicy::Poll, now),
+      EventLoopPolicy::Poll
+    );
+  }
 
   /// The default never requests shutdown, and a limit fires only once.
   #[test]
