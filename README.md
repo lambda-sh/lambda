@@ -55,6 +55,8 @@ on implementing a Rust native UI framework built on top of our rendering engine.
 ## Documentation <a name="documentation"></a>
 
 * [lambda-rs API documentation](https://docs.rs/lambda-rs/2023.1.29/lambda/)
+* [Cargo features](./docs/features.md)
+* [Environment variables](./docs/environment-variables.md)
 
 ## Installation <a name="building"></a>
 

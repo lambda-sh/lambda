@@ -3,13 +3,13 @@ title: "2D Rigid Bodies"
 document_id: "rigid-bodies-2d-2026-02-12"
 status: "draft"
 created: "2026-02-12T23:03:52Z"
-last_updated: "2026-02-12T23:33:50Z"
-version: "0.2.0"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.2.1"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "6f96052fae896a095b658f29af1eff96e5aaa348"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
@@ -29,6 +29,7 @@ tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -434,6 +435,11 @@ Error reporting
 - The implementation pull request SHOULD update `docs/features.md` to include
   the rigid body APIs as part of the `physics-2d` summary.
 
+### Environment Variables
+
+This specification requires no feature-specific environment variables and
+introduces no changes to environment configuration.
+
 ## Constraints and Rules
 
 - Public APIs MUST remain backend-agnostic and MUST NOT expose vendor types.
@@ -510,5 +516,6 @@ Integration tests
 
 ## Changelog
 
+- 2026-12-21 (v0.2.1) — Document environment variable applicability.
 - 2026-02-12 (v0.1.0) — Initial draft.
 - 2026-02-12 (v0.2.0) — Add handle rules, timing, and integration semantics.

@@ -3,13 +3,13 @@ title: "2D Physics World"
 document_id: "physics-world-2d-2026-02-06"
 status: "draft"
 created: "2026-02-06T23:02:06Z"
-last_updated: "2026-02-07T20:58:44Z"
-version: "0.1.3"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.1.4"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "203550db159ade4ff4a3b71b775c619eb278b3f1"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
@@ -29,6 +29,7 @@ tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -240,6 +241,11 @@ Documentation requirement
   feature names, owning crates, default states, summaries, and expected runtime
   costs.
 
+### Environment Variables
+
+This specification requires no feature-specific environment variables and
+introduces no changes to environment configuration.
+
 ## Constraints and Rules
 
 - Public APIs MUST avoid exposing vendor types and MUST avoid leaking
@@ -298,4 +304,5 @@ Integration tests
 
 ## Changelog
 
+- 2026-12-21 (v0.1.4) — Document environment variable applicability.
 - 2026-02-06 (v0.1.0) — Initial draft.

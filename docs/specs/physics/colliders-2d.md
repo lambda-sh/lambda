@@ -3,13 +3,13 @@ title: "2D Colliders"
 document_id: "colliders-2d-2026-02-17"
 status: "living"
 created: "2026-02-17T23:08:44Z"
-last_updated: "2026-03-14T23:51:46Z"
-version: "0.1.4"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.1.5"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "23dc1cbe0b87e772e92071ad170dfb70ced36f88"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
@@ -29,6 +29,7 @@ tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -364,6 +365,11 @@ Errors (draft)
   `lambda-rs-platform/physics-2d`.
 - No additional feature flags are introduced by this specification.
 
+### Environment Variables
+
+This specification requires no feature-specific environment variables and
+introduces no changes to environment configuration.
+
 ## Constraints and Rules
 
 - Public APIs MUST remain backend-agnostic and MUST NOT expose vendor types.
@@ -437,6 +443,7 @@ Manual verification
 
 ## Changelog
 
+- 2026-12-21 (v0.1.5) — Document environment variable applicability.
 - 2026-02-17 0.1.0: Define 2D collider shapes and attachment APIs.
 - 2026-02-17 0.1.1: Specify defaults and mass recomputation rules.
 - 2026-02-17 0.1.2: Add local rotation, material struct, and polygon limits.

@@ -3,13 +3,13 @@ title: "Instanced Rendering"
 document_id: "instanced-rendering-2025-11-23"
 status: "draft"
 created: "2025-11-23T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.1.5"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.1.6"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "c8f727f3774029135ed1f7a7224288faf7b9e442"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "instancing", "vertex-input"]
@@ -26,6 +26,8 @@ tags: ["spec", "rendering", "instancing", "vertex-input"]
   - [API Surface](#api-surface)
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
+  - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -251,6 +253,23 @@ App Code
   - Extremely large instance counts MAY be clamped or rejected based on device
     limits; see Constraints and Rules.
 
+### Cargo Features
+
+This specification introduces `lambda-rs/render-validation-instancing`,
+which validates instance ranges and per-instance bindings. It defaults to
+off, with debug checks enabled via `debug_assertions`, and belongs to
+`render-validation-all`. Its cost scales with instanced draw commands and
+per-instance buffer slots. The core instanced rendering API remains
+available without the validation flag. See [Cargo Features](../../features.md#lambda-rs).
+
+### Environment Variables
+
+This specification introduces no feature-specific runtime environment
+variables. GPU-backed unit tests using the shared GPU test helpers can set
+`LAMBDA_REQUIRE_GPU_ADAPTER=1` to require successful GPU initialization.
+See the [GPU test configuration](../../environment-variables.md#rendering-and-gpu-testing)
+for accepted values, failure behavior, and defaults.
+
 ## Constraints and Rules
 
 - Device support
@@ -373,6 +392,8 @@ relevant code and tests, for example in the pull request description.
 
 ## Changelog
 
+- 2026-12-21 (v0.1.6) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2025-11-25 (v0.1.5) — Rename the granular instancing validation feature to `render-validation-instancing`, clarify naming in feature documentation, and update metadata.
 - 2025-11-25 (v0.1.4) — Clarify that instancing validation is gated by the granular `render-instancing-validation` feature (and `debug_assertions`) and may be included in umbrella features such as `render-validation-all`; update metadata.
 - 2025-11-25 (v0.1.3) — Mark existing draw paths as compatible with `instances = 0..1`, record the addition of an instanced rendering example, and update metadata.

@@ -63,6 +63,13 @@ details in the main task prompt.
    before their constituent granular features, including the owning crate,
    debug/release defaults, behavior, and runtime cost. Keep demo-only
    features and forwarding aliases in demo documentation.
+   Maintain `docs/environment-variables.md` when a Lambda Rust crate
+   introduces, changes, or removes environment-based configuration. Group
+   entries by owning crate and, where appropriate, by feature. Use tables
+   for variable names, accepted values, defaults, and purposes. Describe
+   read/write timing, precedence, invalid-value handling, and availability
+   alongside the tables. Verify claims against the implementation. Keep
+   proposed variables in their specification until they are implemented.
 8. Update maintenance metadata on substantive edits.
    Update `last_updated`, bump `version` semantically, set `repo_commit` to
    `HEAD`, and append or update the `Changelog` section.

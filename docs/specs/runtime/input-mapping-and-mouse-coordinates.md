@@ -3,13 +3,13 @@ title: "Input Mapping and Mouse Coordinates"
 document_id: "runtime-input-mapping-2026-12-18"
 status: "living"
 created: "2026-12-18T21:30:34Z"
-last_updated: "2026-12-19T20:59:25Z"
-version: "0.3.0"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.3.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "0866429912b15e2385e83d0d7c1c8be22c7e671c"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine", "runtime"]
 tags: ["spec", "runtime", "events", "input"]
@@ -30,7 +30,8 @@ tags: ["spec", "runtime", "events", "input"]
   - [Validation and errors](#validation-and-errors)
   - [Actions and axes](#actions-and-axes)
   - [Dispatch and frame boundaries](#dispatch-and-frame-boundaries)
-  - [Cargo features](#cargo-features)
+  - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -326,7 +327,7 @@ Right yields `1.0`. Adding A yields `0.0`. Releasing D and Right leaves
   focus loss. Components using automatic mapping MUST NOT also forward
   events or clear edges manually.
 
-### Cargo features
+### Cargo Features
 
 Both `lambda-rs` features default to off in debug and release.
 
@@ -337,6 +338,11 @@ Both `lambda-rs` features default to off in debug and release.
 Mouse coordinates require no feature. The example forwards
 `lambda-demos-render/input-mapping` to `lambda-rs/input-mapping`.
 See the [Cargo feature guide](../../features.md#lambda-rs) for core costs.
+
+### Environment Variables
+
+This specification requires no feature-specific environment variables and
+introduces no changes to environment configuration.
 
 ## Constraints and Rules
 
@@ -463,6 +469,7 @@ as `physics_collision_events_2d` does for launch impulses.
 
 ## Changelog
 
+- 2026-12-21 (v0.3.1) — Document environment variable applicability.
 - 2026-12-19 (v0.3.0) — Link the implementation, tests, and examples and
   document the demo policy options.
 - 2026-12-19 (v0.2.0) — Clarify component opt-in, define registration and

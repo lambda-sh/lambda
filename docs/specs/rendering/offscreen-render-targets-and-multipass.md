@@ -3,13 +3,13 @@ title: "Offscreen Render Targets and Multipass Rendering"
 document_id: "offscreen-render-targets-2025-11-25"
 status: "draft"
 created: "2025-11-25T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.2.6"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.2.7"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "offscreen", "multipass"]
@@ -34,6 +34,8 @@ Summary
 - [Design](#design)
 - [Behavior](#behavior)
 - [Validation and Errors](#validation-and-errors)
+- [Cargo Features](#cargo-features)
+- [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -314,6 +316,22 @@ Gating requirements
   `cfg(any(debug_assertions, feature = "render-validation-render-targets"))`.
 - Offscreen validation MUST NOT be gated behind umbrella feature names.
 
+## Cargo Features
+
+This specification introduces `lambda-rs/render-validation-render-targets`
+for pass and pipeline compatibility checks. It is included in
+`render-validation`. Defaults, gated behavior, and expected cost are
+defined in [Feature-gated validation](#feature-gated-validation).
+The core offscreen rendering API is available without optional validation.
+
+## Environment Variables
+
+This specification introduces no feature-specific runtime environment
+variables. GPU-backed unit tests using the shared GPU test helpers can set
+`LAMBDA_REQUIRE_GPU_ADAPTER=1` to require successful GPU initialization.
+See the [GPU test configuration](../../environment-variables.md#rendering-and-gpu-testing)
+for accepted values, failure behavior, and defaults.
+
 ## Constraints and Rules
 
 - Offscreen target constraints
@@ -420,6 +438,8 @@ Gating requirements
 
 ## Changelog
 
+- 2026-12-21 (v0.2.7) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2026-02-05 (v0.2.6) — Update demo and example references for `demos/`.
 - 2025-12-29 (v0.2.5) — Remove references to `lambda::render::target` and
   `lambda::render::render_target` compatibility shims; document

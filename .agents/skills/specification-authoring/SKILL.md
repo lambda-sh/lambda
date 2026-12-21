@@ -43,6 +43,20 @@ the relevant subsystem folder, and update `docs/specs/README.md`.
 - Specify the exact Cargo features introduced or relied on, owning crates,
   umbrella relationships, build defaults, gated behavior, and expected
   runtime cost. Update `docs/features.md` for affected library features.
+  Explain the purpose of each feature within the proposed design.
+- Include both `Cargo Features` and `Environment Variables` sections and
+  entries for them in the table of contents. State explicitly when neither
+  new nor existing settings apply to the specification.
+- For each environment variable that configures behavior in Lambda's Rust
+  crates, including verification-only settings, specify the exact name or
+  naming convention, owning crate, purpose, allowed values and format, default,
+  behavior when unset or invalid, precedence, read/write timing, and
+  applicable Cargo features, build types, or platforms. Check the existing
+  catalog at `docs/environment-variables.md` for overlap and naming. Require
+  catalog updates as part of implementation for added, changed, or removed
+  settings, and keep proposed settings in the specification until implemented.
+  Keep environment settings managed exclusively by external dependencies or
+  repository tooling in the relevant dependency or tooling documentation.
 - Analyze performance-sensitive paths using relevant workload sizes,
   algorithmic complexity, memory use, and allocation behavior. Explain
   trade-offs. Identify claims requiring benchmarks and distinguish estimates
@@ -59,7 +73,8 @@ and relevant feature configurations.
 
 Cover important failure modes and existing caller behavior. Identify manual
 or platform-specific checks and any limitations of the proposed automated
-tests.
+tests. Include verification of affected environment variables' valid, unset,
+and invalid values, precedence, and availability where applicable.
 
 Keep detailed implementation sequencing in a separate plan when requested
 or when the specification needs a companion development plan. Use
@@ -72,3 +87,5 @@ proposed API, validation outcomes are unambiguous, and every functional
 requirement has a verification scenario. Validate metadata, links, table of
 contents, and feature documentation. Keep implementation checklist items
 open until evidence supports completion.
+Check that both configuration sections exist, describe each applicable
+setting's purpose, and account for updates to the corresponding catalogs.

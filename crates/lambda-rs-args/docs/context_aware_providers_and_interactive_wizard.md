@@ -1,3 +1,20 @@
+---
+title: "Context-Aware Providers and Interactive Wizard"
+document_id: "args-providers-wizard-2025-09-24"
+status: "draft"
+created: "2025-09-24T04:48:39Z"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.1.1"
+engine_workspace_version: "2023.1.30"
+wgpu_version: "29.0.0"
+shader_backend_default: "naga"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+owners: ["lambda-sh"]
+reviewers: ["engine"]
+tags: ["spec", "args", "providers", "cli"]
+---
+
 # Lambda Args: Context‑Aware Providers and Interactive Wizard Specification
 
 Status: Draft
@@ -5,8 +22,6 @@ Status: Draft
 Author(s): lambda-rs team
 
 Target Crate: `lambda-rs-args`
-
-Version: 0.1.0
 
 ## Table of Contents
 - 1. Purpose and Scope
@@ -37,6 +52,9 @@ Version: 0.1.0
   - 13.5 Asset Path Discovery
 - 14. Milestones & Rollout Plan
 - 15. Open Questions & Future Work
+- [Cargo Features](#cargo-features)
+- [Environment Variables](#environment-variables)
+- [Changelog](#changelog)
 
 ---
 
@@ -348,3 +366,26 @@ M4 (Tooling & Tests)
 - Telemetry (opt‑in): aggregate anonymized reasons for unsupported options to
   improve defaults.
 
+## Cargo Features
+
+This draft proposes the `lambda-rs-args/providers` feature, enabled by
+default, to expose the provider API. The draft also proposes feature-gated
+built-in providers and an optional wizard. Their exact feature names,
+dependencies, defaults, and runtime costs require definition before
+implementation. The current crate manifest declares no Cargo features.
+
+## Environment Variables
+
+No fixed environment variable is introduced. The draft relies on
+`ArgumentParser::with_env_prefix` for application-defined environment
+defaults. Existing key normalization, value parsing, defaults, invalid-value
+handling, and precedence are documented in the
+[argument parsing catalog entry](../../../docs/environment-variables.md#argument-parsing).
+The provider and wizard design extends resolution after environment and
+configuration values as described in Section 6.4.
+
+## Changelog
+
+- 2026-12-21 (v0.1.1) — Document proposed Cargo features and environment
+  configuration requirements.
+- 2025-09-24 (v0.1.0) — Initial draft.

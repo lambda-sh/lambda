@@ -3,13 +3,13 @@ title: "Sound Instance Gain and Pitch Controls"
 document_id: "audio-sound-instance-gain-pitch-2026-02-15"
 status: "draft"
 created: "2026-02-15T00:00:00Z"
-last_updated: "2026-02-15T00:00:00Z"
-version: "0.1.0"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.1.1"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "6f96052fae896a095b658f29af1eff96e5aaa348"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["spec", "audio", "lambda-rs"]
@@ -27,6 +27,8 @@ tags: ["spec", "audio", "lambda-rs"]
   - [API Surface](#api-surface)
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
+  - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Acceptance Criteria](#acceptance-criteria)
@@ -200,6 +202,19 @@ Rationale
 - Clamping keeps behavior deterministic and avoids introducing fallible APIs for
   a v1 feature.
 
+### Cargo Features
+
+This specification uses the existing `lambda-rs/audio-playback` feature
+(disabled by default in debug and release), which is also included in the
+`audio` umbrella. It gates the playback API and scheduler. Gain and pitch
+adjustments add work to active playback as described in Performance
+Considerations. No additional Cargo features are introduced.
+
+### Environment Variables
+
+This specification requires no feature-specific environment variables and
+introduces no changes to environment configuration.
+
 ## Constraints and Rules
 
 - The audio callback thread MUST NOT allocate and MUST remain lock-free or
@@ -267,4 +282,6 @@ None. This is additive to the playback API.
 
 ## Changelog
 
+- 2026-12-21 (v0.1.1) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2026-02-15 (v0.1.0) — Initial draft.

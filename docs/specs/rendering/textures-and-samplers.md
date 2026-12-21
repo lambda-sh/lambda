@@ -3,13 +3,13 @@ title: "Textures and Samplers"
 document_id: "texture-sampler-spec-2025-10-30"
 status: "draft"
 created: "2025-10-30T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.4.0"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.4.1"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "71256389b9efe247a59aabffe9de58147b30669d"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "textures", "samplers", "wgpu"]
@@ -17,7 +17,7 @@ tags: ["spec", "rendering", "textures", "samplers", "wgpu"]
 
 # Textures and Samplers
 
-Summary
+## Summary
 
 - Introduces first-class 2D and 3D sampled textures and samplers with a
   builder-based application programming interface and platform abstraction.
@@ -25,6 +25,27 @@ Summary
   volume data, and user interface elements; this specification establishes a
   portable surface to upload image data to the graphics processing unit (GPU)
   and sample in fragment shaders.
+
+## Table of Contents
+
+- [Summary](#summary)
+- [Scope](#scope)
+- [Terminology](#terminology)
+- [Architecture Overview](#architecture-overview)
+- [Design](#design)
+  - [API Surface](#api-surface)
+  - [Behavior](#behavior)
+  - [Validation and Errors](#validation-and-errors)
+  - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
+- [Constraints and Rules](#constraints-and-rules)
+- [Performance Considerations](#performance-considerations)
+- [Requirements Checklist](#requirements-checklist)
+- [Verification and Testing](#verification-and-testing)
+- [Compatibility and Migration](#compatibility-and-migration)
+- [Example Usage](#example-usage)
+- [Changelog](#changelog)
+- [Future Extensions](#future-extensions)
 
 ## Scope
 
@@ -208,6 +229,20 @@ Render pass: SetPipeline -> SetBindGroup -> Draw
     the corresponding layout entries, including view dimension; violations
     surface as validation errors from `wgpu` during bind group creation or
     render pass encoding.
+
+### Cargo Features
+
+No new Cargo features are introduced. Texture and sampler creation use the
+existing rendering backend (the default `lambda-rs/with-wgpu` feature).
+No additional optional feature gates the public texture and sampler APIs.
+
+### Environment Variables
+
+This specification introduces no feature-specific runtime environment
+variables. GPU-backed unit tests using the shared GPU test helpers can set
+`LAMBDA_REQUIRE_GPU_ADAPTER=1` to require successful GPU initialization.
+See the [GPU test configuration](../../environment-variables.md#rendering-and-gpu-testing)
+for accepted values, failure behavior, and defaults.
 
 ## Constraints and Rules
 
@@ -394,6 +429,8 @@ fn fs_main(in_uv: vec2<f32>) -> @location(0) vec4<f32> {
 
 ## Changelog
 
+- 2026-12-21 (v0.4.1) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2025-12-15 (v0.4.0) — Update example code to use `render_context.gpu()` for all builder calls.
 - 2025-11-10 (v0.3.1) — Merge "Future Extensions" into the Requirements
   Checklist and mark implemented status; metadata updated.

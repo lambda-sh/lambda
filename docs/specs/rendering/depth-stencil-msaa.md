@@ -3,13 +3,13 @@ title: "Depth/Stencil and Multi-Sample Rendering"
 document_id: "depth-stencil-msaa-2025-11-11"
 status: "draft"
 created: "2025-11-11T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.5.1"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.5.2"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "depth", "stencil", "msaa"]
@@ -17,7 +17,7 @@ tags: ["spec", "rendering", "depth", "stencil", "msaa"]
 
 # Depth/Stencil and Multi-Sample Rendering
 
-Summary
+## Summary
 
 - Add configurable depth testing/writes and multi-sample anti-aliasing (MSAA)
   to the high-level rendering API via builders, without exposing `wgpu` types.
@@ -25,6 +25,24 @@ Summary
   higher-quality rasterization in example and production code.
 - Reject unsupported sample counts based on device format capabilities while
   defaulting to safe fallbacks.
+
+## Table of Contents
+
+- [Summary](#summary)
+- [Scope](#scope)
+- [Terminology](#terminology)
+- [Architecture Overview](#architecture-overview)
+- [Design](#design)
+- [Validation and Errors](#validation-and-errors)
+  - [Validation Feature Flags](#validation-feature-flags)
+- [Cargo Features](#cargo-features)
+- [Environment Variables](#environment-variables)
+- [Constraints and Rules](#constraints-and-rules)
+- [Performance Considerations](#performance-considerations)
+- [Requirements Checklist](#requirements-checklist)
+- [Verification and Testing](#verification-and-testing)
+- [Compatibility and Migration](#compatibility-and-migration)
+- [Changelog](#changelog)
 
 ## Scope
 
@@ -186,6 +204,26 @@ Always-on safeguards (release and debug)
 - Align pipeline `sample_count` to the pass `sample_count`.
 - Clamp invalid MSAA sample counts to `1`.
 
+## Cargo Features
+
+The `lambda-rs` validation flags and their purposes are defined in
+[Validation Feature Flags](#validation-feature-flags). The
+`render-validation` umbrella includes `render-validation-msaa`,
+`render-validation-depth`, and `render-validation-stencil`.
+`render-validation-all` additionally includes `render-validation-device`.
+These flags default to off, with validation enabled in debug builds
+through `debug_assertions`. Their diagnostic overhead occurs during
+configuration, capability probing, or render command validation. See
+[Cargo Features](../../features.md#lambda-rs).
+
+## Environment Variables
+
+This specification introduces no feature-specific runtime environment
+variables. GPU-backed unit tests using the shared GPU test helpers can set
+`LAMBDA_REQUIRE_GPU_ADAPTER=1` to require successful GPU initialization.
+See the [GPU test configuration](../../environment-variables.md#rendering-and-gpu-testing)
+for accepted values, failure behavior, and defaults.
+
 ## Constraints and Rules
 
 - Multi-sample `sample_count` MUST be one of the device-supported counts. It is
@@ -259,6 +297,8 @@ Always-on safeguards (release and debug)
 
 ## Changelog
 
+- 2026-12-21 (v0.5.2) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2026-02-05 (v0.5.1) — Update demo run commands for `demos/`.
 - 2025-12-15 (v0.5.0) — Update example code to use `render_context.gpu()` and add `surface_format`/`depth_format` parameters to `RenderPassBuilder` and `RenderPipelineBuilder`.
 - 2025-11-21 (v0.4.1) — Clarify depth attachment and clear behavior for

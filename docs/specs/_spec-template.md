@@ -31,6 +31,7 @@ Note: Place specifications under the appropriate area folder (for example,
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -90,9 +91,24 @@ Note: Place specifications under the appropriate area folder (for example,
 
 - List the exact features introduced or relied on, owning crates, umbrella
   composition, debug/release defaults, gated behavior, and runtime cost.
+- Explain the purpose of each feature within the proposed functionality and
+  state whether it is new, changed, or existing. State explicitly if no Cargo
+  features are introduced or relied on.
 - Identify behavior available without optional features.
 - Update `docs/features.md` for affected engine library features.
   Document demo-only feature forwarding with the relevant demo.
+
+### Environment Variables
+
+- List every environment variable introduced, changed, removed, or relied on
+  by the proposed Lambda crate behavior, including verification-only settings.
+  State explicitly if none apply.
+- For each variable, specify its exact name (or dynamic naming convention),
+  owning crate, purpose within the feature, accepted values and format,
+  default or unset behavior, precedence, invalid-value behavior, read/write
+  timing, and availability (Cargo features, build types, or platforms).
+- Update `docs/environment-variables.md` when the implementation introduces,
+  changes, or removes variables. Link to existing catalog entries as needed.
 
 ## Constraints and Rules
 
@@ -127,6 +143,7 @@ Note: Place specifications under the appropriate area folder (for example,
   - [ ] Recommendations documented
 - Documentation and Examples
   - [ ] User-facing docs updated
+  - [ ] Cargo feature and environment variable catalogs updated (if applicable)
   - [ ] Minimal example(s) added/updated
   - [ ] Migration notes (if applicable)
 
@@ -152,6 +169,8 @@ path that demonstrates the implementation.
 - Include the relevant feature-disabled, granular-feature, umbrella-feature,
   and workspace regression commands. Inspect CI feature selections for
   compilation and coverage.
+- Verify each affected environment variable's accepted, unset, and invalid
+  values, configuration precedence, and applicable feature or platform gates.
 
 ## Compatibility and Migration
 

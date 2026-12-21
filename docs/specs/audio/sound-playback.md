@@ -3,13 +3,13 @@ title: "Sound Playback and Transport Controls"
 document_id: "audio-sound-playback-2026-02-09"
 status: "draft"
 created: "2026-02-09T00:00:00Z"
-last_updated: "2026-02-15T00:00:00Z"
-version: "0.1.2"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.1.3"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "6f96052fae896a095b658f29af1eff96e5aaa348"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "audio", "lambda-rs"]
@@ -28,6 +28,7 @@ tags: ["spec", "audio", "lambda-rs"]
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -295,6 +296,11 @@ Documentation
 - `docs/features.md` MUST be updated in the implementation change that adds
   `audio-playback`.
 
+### Environment Variables
+
+This specification requires no feature-specific environment variables and
+introduces no changes to environment configuration.
+
 ## Constraints and Rules
 
 - The playback system MUST support exactly one active sound instance.
@@ -379,5 +385,6 @@ Command
 
 ## Changelog
 
+- 2026-12-21 (v0.1.3) — Document environment variable applicability.
 - 2026-02-09 (v0.1.1) — Specify a concrete transport example and fixture path.
 - 2026-02-09 (v0.1.0) — Initial draft.

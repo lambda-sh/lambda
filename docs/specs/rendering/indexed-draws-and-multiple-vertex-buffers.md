@@ -3,13 +3,13 @@ title: "Indexed Draws and Multiple Vertex Buffers"
 document_id: "indexed-draws-multiple-vertex-buffers-2025-11-22"
 status: "draft"
 created: "2025-11-22T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.2.1"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.2.2"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "vertex-input", "indexed-draws"]
@@ -27,6 +27,8 @@ tags: ["spec", "rendering", "vertex-input", "indexed-draws"]
   - [API Surface](#api-surface)
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
+  - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -213,6 +215,25 @@ let commands = vec![
     - Validate that the index range does not exceed the logical count of indices provided at buffer creation when that length is tracked.
   - Errors SHOULD be reported with actionable messages, including the command index and pipeline label where available.
 
+### Cargo Features
+
+No new Cargo features are required. The existing `lambda-rs`
+`render-validation-pass-compat` and `render-validation-encoder` features
+enable the checks described in Behavior and Validation and Errors. They
+default to off, with validation enabled in debug builds through
+`debug_assertions`. The former belongs to `render-validation` and the latter
+to `render-validation-strict`. Additional encoder checks run per command.
+The core draw and buffer APIs are available independently of these flags.
+See [Cargo Features](../../features.md#lambda-rs).
+
+### Environment Variables
+
+This specification introduces no feature-specific runtime environment
+variables. GPU-backed unit tests using the shared GPU test helpers can set
+`LAMBDA_REQUIRE_GPU_ADAPTER=1` to require successful GPU initialization.
+See the [GPU test configuration](../../environment-variables.md#rendering-and-gpu-testing)
+for accepted values, failure behavior, and defaults.
+
 ## Constraints and Rules
 
 - Index buffers
@@ -285,6 +306,8 @@ let commands = vec![
 
 ## Changelog
 
+- 2026-12-21 (v0.2.2) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2026-02-05 (v0.2.1) — Update demo and example references for `demos/`.
 - 2025-12-15 (v0.2.0) — Update example code to use `render_context.gpu()` and add `surface_format`/`depth_format` parameters to `RenderPipelineBuilder`.
 - 2025-11-22 (v0.1.0) — Initial draft specifying indexed draws and multiple vertex buffers, including API surface, behavior, validation hooks, performance guidance, and verification plan.
