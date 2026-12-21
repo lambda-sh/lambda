@@ -235,6 +235,11 @@ mod tests {
   fn bounded_capture_or_explicit_capability_gap() {
     let mut slot = StackTrace::default();
     let result = slot.capture(1);
+    eprintln!(
+      "Allocation stack capture on {}-{}: {result:?}",
+      std::env::consts::OS,
+      std::env::consts::ARCH,
+    );
     if !cfg!(feature = "profile-stack-capture") {
       assert_eq!(result, Err(CaptureError::Disabled));
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {

@@ -8,13 +8,62 @@ on:
     branches: [main]
 
   workflow_dispatch:
+    inputs:
+      profiler_only:
+        description: Run only the isolated profiler checks
+        type: boolean
+        default: false
 
 defaults:
   run:
     shell: bash
 
 jobs:
+  profiler:
+    name: Profiler on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      # Keep the independently linked test binaries within runner storage.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the workspace Rust toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustc -Vv
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: profiler
+      - name: Install Linux audio and software Vulkan dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libudev-dev \
+            libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
+          echo "LAMBDA_REQUIRE_GPU_ADAPTER=1" >> "$GITHUB_ENV"
+          echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
+      - name: Test the feature checks
+        run: python -B scripts/test_profiler_matrix.py
+      - name: Verify isolated Cargo configurations
+        run: python -B scripts/profiler_matrix.py
+
   build_and_test:
+    if: ${{ !inputs.profiler_only }}
     name: Build lambda-rs on ${{ matrix.os }} with features ${{ matrix.features }}.
     runs-on: ${{ matrix.os }}
     strategy:

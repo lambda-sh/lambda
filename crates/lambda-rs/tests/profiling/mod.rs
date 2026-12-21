@@ -29,6 +29,30 @@ use lambda::profiling::{
   ProfilerError,
 };
 
+/// The same unmodified application probes must stay inert when compiled
+/// out and when recording support is present but no session has started.
+#[test]
+fn idle_probes_skip_argument_evaluation() {
+  #[cfg(feature = "profiling-core")]
+  let profiler = ProfilerBuilder::new().build().unwrap();
+  let evaluated = std::cell::Cell::new(false);
+  let _scope = lambda::profiling::scope!({
+    evaluated.set(true);
+    "game.update"
+  });
+  lambda::profiling::counter!("game.steps", {
+    evaluated.set(true);
+    1
+  });
+  lambda::profiling::marker!({
+    evaluated.set(true);
+    "game.ready"
+  });
+  assert!(!evaluated.get());
+  #[cfg(feature = "profiling-core")]
+  assert!(profiler.snapshot().is_none());
+}
+
 /// Explicit control failures identify the feature needed to start recording.
 #[cfg(not(feature = "profiling-core"))]
 #[test]
