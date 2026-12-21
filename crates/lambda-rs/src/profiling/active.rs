@@ -182,7 +182,6 @@ pub(super) fn build(
     max_events: builder.limits.max_events,
     ..ManualConfig::default()
   };
-  config.validate_limits().map_err(translate)?;
   if let Some(directory) = builder.directory {
     if directory.as_os_str().is_empty() {
       return Err(ProfilerError::Invalid(
@@ -288,6 +287,7 @@ pub(super) fn build(
       });
     }
   }
+  config.validate_limits().map_err(translate)?;
   return Ok(Profiler {
     #[cfg(feature = "profiling-allocations")]
     allocation_totals,

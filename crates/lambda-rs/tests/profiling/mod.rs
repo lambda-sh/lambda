@@ -204,6 +204,22 @@ mod active {
     panic!("evaluated a rejected counter");
   }
 
+  /// A legal name length and count can still exceed the serialized summary
+  /// budget. Reject that dictionary before allocating recorder buffers.
+  #[test]
+  fn oversized_dictionary_is_rejected_before_start() {
+    let mut builder = ProfilerBuilder::new();
+    let prefix = "a".repeat(234);
+    for number in 0..50_000 {
+      let label = format!("game.{prefix}.{number:05}");
+      builder = builder.with_counter(&label, "bytes", CounterAggregation::Last);
+    }
+    let Err(ProfilerError::Invalid(reason)) = builder.build() else {
+      panic!("accepted an unreadable recording");
+    };
+    assert!(reason.contains("16 MiB"));
+  }
+
   /// Conflicting definitions cannot silently change a persisted unit.
   #[test]
   fn definitions_are_validated_before_start() {

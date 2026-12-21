@@ -183,10 +183,14 @@ pub(super) fn save_summary(
     return Err(SessionError::Invalid("session summary already exists"));
   }
   save_index(&directory, summary.session, captures)?;
-  publish(&directory.join("summary.json"), |writer| {
-    serde_json::to_writer(&mut *writer, &summary)?;
-    return writer.write_all(b"\n");
-  })?;
+  publish(
+    &directory.join("summary.json"),
+    crate::summary::MAXIMUM_SUMMARY_BYTES,
+    |writer| {
+      serde_json::to_writer(&mut *writer, &summary)?;
+      return writer.write_all(b"\n");
+    },
+  )?;
   return Ok(directory);
 }
 
@@ -201,10 +205,14 @@ pub(super) fn save_index(
     session,
     captures,
   };
-  return publish(&directory.join("index.json"), |writer| {
-    serde_json::to_writer(writer, &index)?;
-    return Ok(());
-  });
+  return publish(
+    &directory.join("index.json"),
+    crate::session::INDEX_BYTES,
+    |writer| {
+      serde_json::to_writer(writer, &index)?;
+      return Ok(());
+    },
+  );
 }
 
 /// Write one trace to a new directory without replacing an older save.
@@ -241,96 +249,100 @@ pub(super) fn write_trace(
     path: directory.to_owned(),
     cause,
   })?;
-  publish(&directory.join("trace.json"), |writer| {
-    writer.write_all(b"{\"traceEvents\":[")?;
-    let mut first = true;
-    let mut emit = |entry: Value| -> io::Result<()> {
-      if !first {
-        writer.write_all(b",")?;
-      }
-      first = false;
-      serde_json::to_writer(&mut *writer, &entry)?;
-      return Ok(());
-    };
-    for (thread, name) in names {
-      emit(json!({
-        "ph": "M", "name": "thread_name", "pid": 1, "tid": thread,
-        "args": { "name": name }
-      }))?;
-    }
-    for record in events.iter() {
-      let (thread, event, ordinal) = record.parts();
-      let definition = metrics.get(&event.metric).ok_or_else(|| {
-        io::Error::new(
-          io::ErrorKind::InvalidData,
-          "unregistered capture metric",
-        )
-      })?;
-      let mut value = trace_event(thread, event, definition.0);
-      if let Some(identity) = ordinal {
-        value["lambda"]["ordinal"] = json!(identity);
-      }
-      emit(value)?;
-    }
-    writer.write_all(
-      b"],\"lambda\":{\"version\":1,\"time_unit\":\"ns\",\"session\":",
-    )?;
-    serde_json::to_writer(&mut *writer, &summary.session)?;
-    writer.write_all(b",\"gaps\":")?;
-    serde_json::to_writer(&mut *writer, &summary.gaps)?;
-    writer.write_all(b",\"coverage\":")?;
-    serde_json::to_writer(&mut *writer, &summary.coverage)?;
-    // Session-wide groups cannot describe a shorter rolling window.
-    if let Some(stacks) = &summary.allocation_stacks {
-      if window.is_none() {
-        writer.write_all(b",\"allocation_stacks\":")?;
-        serde_json::to_writer(&mut *writer, stacks)?;
-      }
-    }
-    if let Some(scopes) = &summary.allocation_scopes {
-      if window.is_none() {
-        writer.write_all(b",\"allocation_scopes\":")?;
-        serde_json::to_writer(&mut *writer, scopes)?;
-      }
-    }
-    if let Some(report) = &summary.heap {
-      if window.is_none() {
-        writer.write_all(b",\"heap\":")?;
-        serde_json::to_writer(&mut *writer, report)?;
-      }
-    }
-    if let Some(memory) = &summary.process_memory {
-      // The latest reading may fall outside a saved window. Only the
-      // sampling policy applies to every range in the session.
-      writer.write_all(b",\"process_memory\":")?;
-      serde_json::to_writer(
-        &mut *writer,
-        &json!({
-          "measure": memory.measure, "interval_ns": memory.interval_ns,
-        }),
-      )?;
-    }
-    if let Some(bounds) = window {
-      writer.write_all(b",\"window\":")?;
-      serde_json::to_writer(&mut *writer, bounds)?;
-    }
-    // Keep pass and draw results separate so older viewers cannot add
-    // draw times to the enclosing pass. Neither clock implies a CPU span.
-    for (draw, key) in [(false, "gpu_passes"), (true, "gpu_draws")] {
-      let mut selected =
-        passes.iter().filter(|pass| pass.draw.is_some() == draw);
-      if let Some(first) = selected.next() {
-        write!(writer, r#","{key}":["#)?;
-        serde_json::to_writer(&mut *writer, &first.trace_value())?;
-        for pass in selected {
+  publish(
+    &directory.join("trace.json"),
+    crate::session::TRACE_BYTES,
+    |writer| {
+      writer.write_all(b"{\"traceEvents\":[")?;
+      let mut first = true;
+      let mut emit = |entry: Value| -> io::Result<()> {
+        if !first {
           writer.write_all(b",")?;
-          serde_json::to_writer(&mut *writer, &pass.trace_value())?;
         }
-        writer.write_all(b"]")?;
+        first = false;
+        serde_json::to_writer(&mut *writer, &entry)?;
+        return Ok(());
+      };
+      for (thread, name) in names {
+        emit(json!({
+          "ph": "M", "name": "thread_name", "pid": 1, "tid": thread,
+          "args": { "name": name }
+        }))?;
       }
-    }
-    return writer.write_all(b"}}\n");
-  })?;
+      for record in events.iter() {
+        let (thread, event, ordinal) = record.parts();
+        let definition = metrics.get(&event.metric).ok_or_else(|| {
+          io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unregistered capture metric",
+          )
+        })?;
+        let mut value = trace_event(thread, event, definition.0);
+        if let Some(identity) = ordinal {
+          value["lambda"]["ordinal"] = json!(identity);
+        }
+        emit(value)?;
+      }
+      writer.write_all(
+        b"],\"lambda\":{\"version\":1,\"time_unit\":\"ns\",\"session\":",
+      )?;
+      serde_json::to_writer(&mut *writer, &summary.session)?;
+      writer.write_all(b",\"gaps\":")?;
+      serde_json::to_writer(&mut *writer, &summary.gaps)?;
+      writer.write_all(b",\"coverage\":")?;
+      serde_json::to_writer(&mut *writer, &summary.coverage)?;
+      // Session-wide groups cannot describe a shorter rolling window.
+      if let Some(stacks) = &summary.allocation_stacks {
+        if window.is_none() {
+          writer.write_all(b",\"allocation_stacks\":")?;
+          serde_json::to_writer(&mut *writer, stacks)?;
+        }
+      }
+      if let Some(scopes) = &summary.allocation_scopes {
+        if window.is_none() {
+          writer.write_all(b",\"allocation_scopes\":")?;
+          serde_json::to_writer(&mut *writer, scopes)?;
+        }
+      }
+      if let Some(report) = &summary.heap {
+        if window.is_none() {
+          writer.write_all(b",\"heap\":")?;
+          serde_json::to_writer(&mut *writer, report)?;
+        }
+      }
+      if let Some(memory) = &summary.process_memory {
+        // The latest reading may fall outside a saved window. Only the
+        // sampling policy applies to every range in the session.
+        writer.write_all(b",\"process_memory\":")?;
+        serde_json::to_writer(
+          &mut *writer,
+          &json!({
+            "measure": memory.measure, "interval_ns": memory.interval_ns,
+          }),
+        )?;
+      }
+      if let Some(bounds) = window {
+        writer.write_all(b",\"window\":")?;
+        serde_json::to_writer(&mut *writer, bounds)?;
+      }
+      // Keep pass and draw results separate so older viewers cannot add
+      // draw times to the enclosing pass. Neither clock implies a CPU span.
+      for (draw, key) in [(false, "gpu_passes"), (true, "gpu_draws")] {
+        let mut selected =
+          passes.iter().filter(|pass| pass.draw.is_some() == draw);
+        if let Some(first) = selected.next() {
+          write!(writer, r#","{key}":["#)?;
+          serde_json::to_writer(&mut *writer, &first.trace_value())?;
+          for pass in selected {
+            writer.write_all(b",")?;
+            serde_json::to_writer(&mut *writer, &pass.trace_value())?;
+          }
+          writer.write_all(b"]")?;
+        }
+      }
+      return writer.write_all(b"}}\n");
+    },
+  )?;
   return Ok(());
 }
 
@@ -423,11 +435,53 @@ pub(super) fn coverage(
   return result;
 }
 
+/// Limit bytes after JSON escaping and buffering. This keeps writes bounded
+/// without retaining a second serialized copy of a large recording.
+struct Limited<Destination> {
+  destination: Destination,
+  limit: u64,
+  written: u64,
+}
+
+impl<Destination: Write> Write for Limited<Destination> {
+  fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+    if bytes.len() as u64 > self.limit - self.written {
+      return Err(io::Error::new(io::ErrorKind::InvalidData, format!(
+        "recording exceeds the {} byte reader limit, reduce metric names or capture size",
+        self.limit
+      )));
+    }
+    let count = self.destination.write(bytes)?;
+    self.written += count as u64;
+    return Ok(count);
+  }
+
+  fn flush(&mut self) -> io::Result<()> {
+    return self.destination.flush();
+  }
+}
+
+/// Reject a dictionary that cannot fit even before runtime measurements.
+/// The final publication also checks metadata and dynamically added data.
+pub(super) fn check_dictionary(
+  metrics: &[crate::MetricDefinition],
+) -> Result<(), SessionError> {
+  let budget = Limited {
+    destination: io::sink(),
+    limit: crate::summary::MAXIMUM_SUMMARY_BYTES,
+    written: 0,
+  };
+  return serde_json::to_writer(budget, metrics).map_err(|_| SessionError::Invalid(
+    "metric definitions exceed the 16 MiB summary limit, use fewer or shorter names and units",
+  ));
+}
+
 /// Flush a complete sibling file before making it visible under its final
 /// name. An interrupted write leaves only a temporary file.
 pub(super) fn publish(
   path: &Path,
-  write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+  limit: u64,
+  write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> Result<(), SessionError> {
   let temporary = path.with_added_extension("partial");
   let failure = |cause| SessionError::Storage {
@@ -435,12 +489,43 @@ pub(super) fn publish(
     cause,
   };
   let file = File::create_new(&temporary).map_err(failure)?;
-  let mut writer = BufWriter::new(file);
+  let mut writer = BufWriter::new(Limited {
+    destination: file,
+    limit,
+    written: 0,
+  });
   write(&mut writer).map_err(failure)?;
   writer.flush().map_err(failure)?;
   drop(writer);
   fs::rename(temporary, path).map_err(failure)?;
   return Ok(());
+}
+
+/// Check the inclusive byte boundary with an escaped newline and verify
+/// that a failed replacement leaves the previous checkpoint readable.
+#[test]
+fn publication_respects_encoded_reader_limit() {
+  let root =
+    std::env::temp_dir().join(format!("lambda-budget-{}", std::process::id()));
+  fs::create_dir_all(&root).unwrap();
+  let path = root.join("index.json");
+  for (label, length) in [("a\n", 5), ("ab\n", 6), ("abc\n", 7)] {
+    let result = publish(&path, 6, |writer| {
+      serde_json::to_writer(writer, label)?;
+      return Ok(());
+    });
+    if length <= 6 {
+      result.unwrap();
+      assert_eq!(fs::metadata(&path).unwrap().len(), length);
+    } else {
+      assert!(result.unwrap_err().to_string().contains("reader limit"));
+      assert_eq!(
+        fs::read(&path).unwrap(),
+        serde_json::to_vec("ab\n").unwrap()
+      );
+    }
+  }
+  fs::remove_dir_all(root).unwrap();
 }
 
 /// Simulate a full disk after a prefix has reached the temporary file.
@@ -452,10 +537,13 @@ fn full_disk_cannot_replace_a_complete_file() {
     std::env::temp_dir().join(format!("lambda-full-{}", std::process::id()));
   fs::create_dir_all(&root).unwrap();
   let index = root.join("index.json");
-  publish(&index, |writer| writer.write_all(b"previous checkpoint")).unwrap();
+  publish(&index, crate::session::INDEX_BYTES, |writer| {
+    writer.write_all(b"previous checkpoint")
+  })
+  .unwrap();
   let segment = root.join("1.lps");
   for path in [&index, &segment] {
-    let error = publish(path, |writer| {
+    let error = publish(path, crate::session::INDEX_BYTES, |writer| {
       writer.write_all(b"prefix")?;
       writer.flush()?;
       return Err(io::Error::from(io::ErrorKind::StorageFull));

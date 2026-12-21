@@ -34,7 +34,7 @@ use crate::{
 
 pub(crate) const INDEX_LIMIT: usize = 65_536;
 pub(crate) const INDEX_BYTES: u64 = 16 * 1024 * 1024;
-const TRACE_BYTES: u64 = 128 * 1024 * 1024;
+pub(crate) const TRACE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// One finalized capture relative to the session directory.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

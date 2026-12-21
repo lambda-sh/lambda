@@ -9,7 +9,6 @@ use std::{
   fs,
   io::{
     self,
-    Write,
   },
   path::Path,
   sync::mpsc::{
@@ -340,7 +339,9 @@ impl Catalog {
         });
       }
     }
-    trace::publish(&path, |output| output.write_all(&bytes))?;
+    trace::publish(&path, crate::segment::MAX_BYTES, |output| {
+      output.write_all(&bytes)
+    })?;
     self.bytes += bytes.len() as u64;
     self.written += header.count as u64;
     self.entries.push(entry);

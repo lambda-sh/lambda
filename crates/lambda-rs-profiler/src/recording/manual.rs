@@ -141,7 +141,7 @@ impl ManualConfig {
         "max_events must be positive and fit in addressable memory",
       ));
     }
-    return Ok(());
+    return trace::check_dictionary(&self.metrics);
   }
 }
 

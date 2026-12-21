@@ -36,7 +36,7 @@ use crate::{
 pub const SUMMARY_VERSION: u32 = 1;
 
 /// A summary is a bounded overview, separate from detailed captures.
-const MAXIMUM_SUMMARY_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAXIMUM_SUMMARY_BYTES: u64 = 16 * 1024 * 1024;
 
 /// An invalid measurement or an unreadable summary.
 #[derive(Debug)]
