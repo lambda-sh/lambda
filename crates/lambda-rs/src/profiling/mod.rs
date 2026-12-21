@@ -1,7 +1,39 @@
-//! Optional application measurements and manual recording controls.
+//! Record engine work and application measurements on one timeline.
 //!
-//! Enable `profiling-core` to record. Without it, probes skip all arguments
-//! and explicit controls report [`ProfilerError::Unavailable`].
+//! # Attach a profiler to an application
+//!
+//! Enable `profiling` on `lambda-rs` for standard instrumentation. Attach
+//! the handle before building the runtime so the renderer can negotiate
+//! supported pass timestamps. The runtime owns launch recordings and
+//! finalizes them on exit. Keep a clone to inspect live snapshots.
+//!
+//! ```no_run
+//! use lambda::{
+//!   profiling::{ProfilerBuilder, ProfilerError},
+//!   runtimes::ApplicationRuntimeBuilder,
+//! };
+//!
+//! # fn configure(builder: ApplicationRuntimeBuilder) -> Result<(), ProfilerError> {
+//! let profiler = ProfilerBuilder::from_env().build()?;
+//! let runtime = builder.with_profiler(profiler.clone()).build();
+//! lambda::runtime::start_runtime(runtime);
+//! # return Ok(());
+//! # }
+//! ```
+//!
+//! Set `LAMBDA_PROFILE=automatic` to retain a hitch and its surroundings.
+//! The default trigger is 50 ms with five seconds of history and a
+//! two-second tail, subject to capacity and session boundaries. Use
+//! `continuous` to write segments throughout the run, or `rolling` to save
+//! recent events with [`Profiler::save_recent`]. Unset the variable or use
+//! `off` to keep the attached profiler idle. `LAMBDA_PROFILE_DIR` overrides
+//! the local session root, which defaults to `.cache/lambda/profiles/`.
+//!
+//! # Record an operation without a window
+//!
+//! [`ProfilerBuilder::new`] uses manual control and ignores launch settings.
+//! This example needs only `profiling-core`. Without it, probes skip their
+//! arguments and explicit controls report [`ProfilerError::Unavailable`].
 //!
 //! ```no_run
 //! use lambda::profiling::{self, CounterAggregation, ProfilerBuilder};
@@ -20,6 +52,13 @@
 //! # return Ok(());
 //! # }
 //! ```
+//!
+//! Wait for completion outside the update, render and audio callbacks.
+//! With `profiling-core`, use `Profiler::snapshot` for live readings and
+//! `SessionReader::open(directory)` to inspect the saved session. Match
+//! session identifiers and intervals before comparing values. A missing
+//! measurement may indicate unavailable hardware or expired history.
+//! Check coverage and dropped counts before interpreting a spike.
 
 #[cfg(feature = "profiling-core")]
 mod active;
