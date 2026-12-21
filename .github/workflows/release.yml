@@ -231,20 +231,9 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Install jq
-        if: ${{ runner.os != 'Windows' }}
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            sudo apt-get update && sudo apt-get install -y jq
-          else
-            brew update && brew install jq
-          fi
-
-      - name: Install jq (Windows)
-        if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
-        run: choco install jq -y
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Build binaries
         shell: bash
@@ -259,7 +248,7 @@ jobs:
             --exclude lambda-demos-minimal \
             --exclude lambda-demos-render \
             --release \
-            --bins
+            --bins --message-format=json-render-diagnostics > release-build.jsonl
 
       - name: Stage files
         id: stage
@@ -268,37 +257,7 @@ jobs:
           set -euo pipefail
           VERSION='${{ needs.prepare_version.outputs.version }}'
           OUTDIR="stage/lambda-${VERSION}-${{ matrix.os_slug }}"
-          mkdir -p "${OUTDIR}/bin"
-          # List workspace binary targets
-          bins=$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[].targets[] | select(.kind[]=="bin") | .name' | sort -u)
-          for b in $bins; do
-            if [[ "${{ runner.os }}" == "Windows" ]]; then
-              src="target/release/${b}.exe"
-            else
-              src="target/release/${b}"
-            fi
-            if [[ -f "$src" ]]; then
-              cp "$src" "${OUTDIR}/bin/"
-            fi
-          done
-          # Include example 'minimal' if present
-          if [[ -f target/release/examples/minimal ]]; then
-            mkdir -p "${OUTDIR}/examples"
-            cp target/release/examples/minimal "${OUTDIR}/examples/"
-          elif [[ -f target/release/examples/minimal.exe ]]; then
-            mkdir -p "${OUTDIR}/examples"
-            cp target/release/examples/minimal.exe "${OUTDIR}/examples/"
-          fi
-          # Include assets if present
-          if [[ -d crates/lambda-rs/assets ]]; then
-            mkdir -p "${OUTDIR}/assets"
-            cp -R crates/lambda-rs/assets/* "${OUTDIR}/assets/" || true
-          fi
-          # Top-level docs
-          for f in LICENSE LICENSE.md README.md README; do
-            [[ -f "$f" ]] && cp "$f" "${OUTDIR}/" || true
-          done
-          echo "${VERSION}" > "${OUTDIR}/VERSION"
+          python scripts/stage_release.py "${OUTDIR}" "${VERSION}" < release-build.jsonl
 
       - name: Package (tar.gz)
         if: ${{ matrix.archive == 'tar.gz' }}
