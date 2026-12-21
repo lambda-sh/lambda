@@ -141,6 +141,16 @@ fn frozen_history_survives_a_wrap_and_preserves_only_real_gaps() {
     serde_json::from_slice(&fs::read(directory.join("summary.json")).unwrap())
       .unwrap();
   assert_eq!(summary["gaps"], json!(gaps));
+  // The sampled queue maximum survives the final drain. Repeated history
+  // eviction must never make its peak exceed the configured three slots.
+  let buffers = &summary["buffers"];
+  assert_eq!(buffers["queue_capacity"], 64);
+  assert_eq!(buffers["queue_peaks"].as_array().unwrap().len(), 1);
+  assert!((1..=64).contains(&buffers["queue_peaks"][0].as_u64().unwrap()));
+  assert_eq!(buffers["detail_capacity"], 3);
+  assert_eq!(buffers["detail_peak"], 3);
+  assert!(buffers["queue_bytes"].as_u64().unwrap() > 0);
+  assert!(buffers["detail_bytes"].as_u64().unwrap() > 0);
   let history = lambda_profiler::SessionReader::open(&directory).unwrap();
   let captures = &history.index().captures;
   assert_eq!(captures.len(), 2);

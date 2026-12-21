@@ -251,6 +251,7 @@ mod tests {
   fn stalled_reader_does_not_pin_history_or_mix_intervals() {
     let snapshots = Snapshots::default();
     let mut summary = Summary {
+      buffers: None,
       version: SUMMARY_VERSION,
       session: SessionId(5),
       elapsed_ns: 0,

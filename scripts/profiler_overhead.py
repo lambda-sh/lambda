@@ -60,11 +60,33 @@ def compare(control, candidate, frames=FRAMES):
     return result
 
 
+def verify_buffers(summary):
+    """Check observed buffer pressure independently of process memory."""
+    settings = summary["metadata"]
+    buffers = summary.get("buffers") or {}
+    peaks = buffers.get("queue_peaks")
+    capacity = buffers.get("queue_capacity")
+    if (type(capacity) is not int or capacity != settings.get("capacity")
+            or not isinstance(peaks, list) or len(peaks) != settings.get("threads")
+            or not any(peaks)
+            or any(type(value) is not int or not 0 <= value <= capacity for value in peaks)):
+        raise ValueError("missing or invalid producer queue occupancy")
+    detail = buffers.get("detail_capacity")
+    peak = buffers.get("detail_peak")
+    if (type(detail) is not int or type(peak) is not int
+            or not 0 < peak <= detail <= settings.get("max_events", 0)):
+        raise ValueError("missing or invalid detail occupancy")
+    for field in ("queue_bytes", "detail_bytes"):
+        if type(buffers.get(field)) is not int or buffers[field] <= 0:
+            raise ValueError(f"missing or invalid recorder storage {field}")
+
+
 def verify_recording(summary, scene, mode, frames=FRAMES):
     """Reject fast runs with missing probes, partial coverage or lost samples."""
     if summary["gaps"]:
         lost = sum(gap["count"] for gap in summary["gaps"])
         raise ValueError(f"lost {lost} events in {scene} {mode}")
+    verify_buffers(summary)
     settings = summary["metadata"]
     threshold = 50_000_000 if mode == "automatic" else None
     if (settings["mode"] != mode or settings["threshold_ns"] != threshold
@@ -240,6 +262,7 @@ def measure(root, executable, scene, mode, label, frames):
             result["captures"] = summary["capture_count"]
             result["publications"] = summary["last_publication"]["sequence"]
         result.update(session=summary["session"], lost_events=0,
+                      buffers=summary["buffers"],
                       process_bytes=summary["process_memory"]["reading"]["bytes"])
         settings = summary["metadata"]
         limits = {key: settings[key] for key in (

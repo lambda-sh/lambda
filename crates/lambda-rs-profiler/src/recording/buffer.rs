@@ -43,6 +43,38 @@ impl Ring {
     });
   }
 
+  /// Count the fixed ring cells after validating the combined layout.
+  pub(super) fn bytes(threads: usize, capacity: usize) -> u64 {
+    return (threads * capacity * size_of::<Entry>()) as u64;
+  }
+
+  /// Sample once per drain after removing its first event. Remaining ready
+  /// cells form a contiguous prefix because there is only one writer.
+  /// Probe beyond the previous peak first, then search only on growth.
+  /// No producer-side counter, synchronization or clock read is needed.
+  pub(super) fn sample(&self, cursor: usize, peak: usize) -> usize {
+    let capacity = self.0.len();
+    let ready = |offset: usize| {
+      self.0[(cursor + offset) % capacity]
+        .ready
+        .load(Ordering::Acquire)
+    };
+    if peak == capacity || (peak > 0 && !ready(peak - 1)) {
+      return peak;
+    }
+    let mut lower = peak + 1;
+    let mut upper = capacity;
+    while lower < upper {
+      let middle = lower + (upper - lower) / 2;
+      if ready(middle - 1) {
+        lower = middle + 1;
+      } else {
+        upper = middle;
+      }
+    }
+    return lower;
+  }
+
   /// Reserve the complete ring or reject an unrepresentable allocation.
   pub(super) fn new(capacity: usize) -> Result<Self, RecorderError> {
     let mut entries = Vec::new();
@@ -191,4 +223,41 @@ fn pass_labels_follow_ring_ownership() {
   }
   drop(ring);
   assert_eq!(Arc::strong_count(&label), 1);
+}
+
+/// A full queue can wrap around the backing array. Its sampled peak must
+/// survive the subsequent drain, even if that producer slot is reused.
+#[test]
+fn occupancy_survives_wrap_and_drain() {
+  use super::{
+    Event,
+    Payload,
+  };
+  let ring = Ring::new(5).unwrap();
+  let marker = || {
+    Observation::Named(
+      ThreadId(1),
+      Event {
+        stream: Stream::Application,
+        metric: "test.tick",
+        time: Timestamp(1),
+        frame: None,
+        payload: Payload::Marker,
+      },
+    )
+  };
+  let (mut write, mut read) = (0, 0);
+  // SAFETY: One thread exercises both endpoints with independent cursors.
+  unsafe {
+    for count in [1, 2, 3, 4, 5] {
+      for _ in 0..count {
+        assert!(ring.push(&mut write, marker()));
+      }
+      assert!(ring.pop(&mut read).is_some());
+      assert_eq!(ring.sample(read, 0), count);
+      assert_eq!(ring.sample(read, count - 1), count);
+      assert_eq!(ring.sample(read, 5), 5);
+      while ring.pop(&mut read).is_some() {}
+    }
+  }
 }

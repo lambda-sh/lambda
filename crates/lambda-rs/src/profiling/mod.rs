@@ -139,6 +139,7 @@ pub use snapshot::{
   ProcessMemory,
   ProcessMemoryStatus,
   ProfileSnapshot,
+  ProfilerBuffers,
   ScopeStatistics,
   SnapshotWindow,
   StreamInterval,

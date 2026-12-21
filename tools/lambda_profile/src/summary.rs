@@ -106,7 +106,7 @@ impl<'a> Report<'a> {
     return json!({
       "version": 1, "session": summary.session,
       "elapsed_ns": summary.elapsed_ns,
-      "metadata": summary.metadata,
+      "metadata": summary.metadata, "buffers": summary.buffers,
       "frames": {
         "count": summary.frames.count(), "peak": summary.frames.peak(),
         "p50": self.median.map(percentile), "p99": self.tail.map(percentile)
@@ -215,6 +215,19 @@ impl<'a> Report<'a> {
           writeln!(output, "  {reason} {count}")?;
         }
       }
+    }
+    if let Some(buffers) = &summary.buffers {
+      writeln!(
+        output,
+        "Recorder queues sampled peak {}/{} entries per slot, {} reserved bytes",
+        buffers.queue_peaks.iter().max().copied().unwrap_or_default(),
+        buffers.queue_capacity, buffers.queue_bytes,
+      )?;
+      writeln!(
+        output,
+        "Recorder detail peak {}/{} entries, {} reserved bytes",
+        buffers.detail_peak, buffers.detail_capacity, buffers.detail_bytes,
+      )?;
     }
     write_memory(summary, output)?;
     for range in &summary.coverage {

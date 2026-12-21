@@ -89,6 +89,10 @@ impl Continuous {
     let session = summary.session;
     let directory = root.join(session.0.to_string());
     let capacity = max_events.min(MAX_RECORDS);
+    if let Some(buffers) = &mut summary.buffers {
+      buffers.detail_capacity = capacity;
+      buffers.detail_bytes = (capacity * size_of::<SegmentRecord>()) as u64;
+    }
     let (sender, receiver) = sync_channel::<Batch>(WAITING);
     let writer = spawn_worker("lambda-segments", heap, move || {
       let mut catalog = Catalog {
@@ -164,6 +168,12 @@ impl Continuous {
       self.records.reserve_exact(self.capacity);
     }
     self.records.push(record);
+    if let Some(buffers) = &mut summary.buffers {
+      buffers.detail_peak = buffers.detail_peak.max(self.records.len());
+      buffers.detail_bytes = buffers
+        .detail_bytes
+        .max((self.records.capacity() * size_of::<SegmentRecord>()) as u64);
+    }
     if self.records.len() < self.capacity {
       return None;
     }

@@ -507,6 +507,7 @@ impl ManualSession {
       })
       .map(|metric| metric.id);
     let mut summary = Summary {
+      buffers: None,
       metadata: Some(metadata),
       frames: crate::FrameHistory::default(),
       last_publication: None,
@@ -569,6 +570,18 @@ impl ManualSession {
       })
       .transpose()?
       .unzip();
+    let mut buffers = crate::RecorderBuffers {
+      queue_capacity: config.capacity,
+      queue_peaks: vec![0; config.threads],
+      queue_bytes: super::buffer::Ring::bytes(config.threads, config.capacity),
+      detail_capacity: config.max_events,
+      detail_peak: 0,
+      detail_bytes: (events.capacity() * size_of::<(ThreadId, Event)>()) as u64,
+    };
+    if let Some(history) = &history {
+      history.measure(&mut buffers);
+    }
+    summary.buffers = Some(buffers);
     #[cfg(feature = "segments")]
     let continuous = if config.continuous {
       Some(super::continuous::Continuous::prepare(
@@ -1101,7 +1114,36 @@ impl Capture {
   }
 }
 
+impl Capture {
+  /// Capture memory and occupancy before publishing live or final statistics.
+  fn measure_detail(&mut self) {
+    let Some(buffers) = &mut self.summary.buffers else {
+      return;
+    };
+    if let Some(history) = &self.history {
+      history.measure(buffers);
+    } else if self.summary.continuous.is_none() {
+      buffers.detail_peak = self.events.len() + self.passes.len();
+      buffers.detail_bytes = (self.events.capacity()
+        * size_of::<(ThreadId, Event)>()) as u64
+        + (self.passes.capacity() * size_of::<GpuPass>()) as u64;
+    }
+  }
+}
+
 impl Sink for Capture {
+  fn sample_queue(
+    &mut self,
+    index: usize,
+    ring: &super::buffer::Ring,
+    cursor: usize,
+  ) {
+    if let Some(buffers) = &mut self.summary.buffers {
+      let peak = &mut buffers.queue_peaks[index];
+      *peak = ring.sample(cursor, *peak);
+    }
+  }
+
   fn observe(&mut self, observation: Observation) {
     let (thread, event) = match observation {
       Observation::Hitch(hitch) => {
@@ -1238,6 +1280,7 @@ impl Sink for Capture {
     self.sample_process();
     self.drain_samples();
     let pending = self.collect(false);
+    self.measure_detail();
     if let Some(history) = &mut self.history {
       history.poll(
         self
@@ -1290,6 +1333,7 @@ impl Sink for Capture {
       }
       std::thread::sleep(Duration::from_millis(1));
     }
+    self.measure_detail();
     self
       .passes
       .sort_unstable_by_key(|pass| (pass.submission, pass.pass, pass.draw));

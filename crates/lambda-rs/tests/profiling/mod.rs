@@ -307,6 +307,11 @@ mod active {
     assert!(final_view.sequence() > held.sequence());
     assert_eq!(final_view.session_id(), held.session_id());
     assert_eq!(summary["session"], final_view.session_id());
+    let buffers = final_view.buffers().unwrap();
+    assert!(buffers.queue_peaks[0] > 0);
+    assert!(buffers.detail_peak > 0);
+    let reopened = profiling::SessionReader::open(&directory).unwrap();
+    assert_eq!(reopened.snapshot().buffers().unwrap(), buffers);
     let interval = final_view.interval_ns(SnapshotWindow::Cumulative);
     assert_eq!(summary["elapsed_ns"], interval.end);
     let coverage = final_view

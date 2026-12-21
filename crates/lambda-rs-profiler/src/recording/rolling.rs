@@ -250,6 +250,7 @@ pub(super) struct History {
   automatic: Automatic,
   entries: VecDeque<Entry>,
   next_ordinal: u64,
+  peak: usize,
   limit: usize,
   duration_ns: u64,
   floor: u64,
@@ -262,6 +263,14 @@ pub(super) struct History {
 }
 
 impl History {
+  /// Report actual retained entry storage, excluding separate frozen saves.
+  pub(super) fn measure(&self, buffers: &mut crate::RecorderBuffers) {
+    buffers.detail_capacity = self.limit;
+    buffers.detail_peak = self.peak;
+    buffers.detail_bytes =
+      (self.entries.capacity() * size_of::<Entry>()) as u64;
+  }
+
   /// Allocate the rolling queue once before recording.
   pub(super) fn prepare(
     config: HistoryLimits,
@@ -288,6 +297,7 @@ impl History {
         publisher,
         entries,
         next_ordinal: 0,
+        peak: 0,
         limit,
         duration_ns: config.duration.as_nanos() as u64,
         floor: 0,
@@ -369,6 +379,7 @@ impl History {
     }
     if time >= self.floor {
       self.entries.push_back(entry);
+      self.peak = self.peak.max(self.entries.len());
     }
   }
 

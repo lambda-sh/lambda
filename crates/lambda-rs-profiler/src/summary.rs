@@ -214,9 +214,30 @@ pub struct SessionMetadata {
   pub tail_ns: Option<u64>,
 }
 
+/// Occupancy and reserved storage of the recorder's primary buffers.
+/// Byte counts exclude referenced labels, writer jobs and device memory.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RecorderBuffers {
+  /// Entries per producer ring.
+  pub queue_capacity: usize,
+  /// Highest sampled occupancy per slot, including reuse across workers.
+  pub queue_peaks: Vec<usize>,
+  /// Reserved storage for all ring cells, including idle slots.
+  pub queue_bytes: u64,
+  /// Maximum records in manual detail, rolling history or one active batch.
+  pub detail_capacity: usize,
+  /// Largest number of records held in that buffer.
+  pub detail_peak: usize,
+  /// Peak storage reserved for that buffer's entries.
+  pub detail_bytes: u64,
+}
+
 /// Session metadata and cumulative measurements independent of event storage.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Summary {
+  /// Absent when reopening recordings made before buffer accounting.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub buffers: Option<RecorderBuffers>,
   /// Format revision of this summary.
   pub version: u32,
   /// Recording that owns every local identifier.
@@ -331,6 +352,29 @@ impl Summary {
       return Err(SummaryError::Invalid(
         "invalid session settings or publication".into(),
       ));
+    }
+    if let Some(buffers) = &self.buffers {
+      if buffers.queue_peaks.is_empty()
+        || buffers.queue_peaks.len() > 4096
+        || buffers.queue_capacity == 0
+        || buffers.queue_bytes == 0
+        || buffers.detail_bytes == 0
+        || buffers.detail_capacity == 0
+        || buffers.detail_peak > buffers.detail_capacity
+        || buffers
+          .queue_peaks
+          .iter()
+          .any(|&peak| peak > buffers.queue_capacity)
+        || self.metadata.as_ref().is_none_or(|settings| {
+          settings.capacity != buffers.queue_capacity
+            || settings.threads != buffers.queue_peaks.len()
+            || settings.max_events < buffers.detail_capacity
+        })
+      {
+        return Err(SummaryError::Invalid(
+          "invalid recorder buffer statistics".into(),
+        ));
+      }
     }
     if self
       .process_memory

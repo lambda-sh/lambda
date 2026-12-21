@@ -303,7 +303,44 @@ impl AllocationStacks<'_> {
   }
 }
 
+/// High-water marks and reserved bytes for the primary recorder buffers.
+///
+/// Queue peaks are sampled on the consumer. Byte counts cover fixed ring
+/// cells and the active detail store, excluding labels, frozen copies, queued
+/// writes, allocator overhead and device storage. They overlap process memory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProfilerBuffers<'a> {
+  /// Maximum records in each producer queue.
+  pub queue_capacity: usize,
+  /// Highest observed occupancy of each slot, including slot reuse.
+  pub queue_peaks: &'a [usize],
+  /// Storage for all producer queues, including unused slots.
+  pub queue_bytes: u64,
+  /// Record limit for manual detail, rolling history or one active segment.
+  pub detail_capacity: usize,
+  /// Most records held in the active detail store.
+  pub detail_peak: usize,
+  /// Largest reservation for active detail records.
+  pub detail_bytes: u64,
+}
+
 impl ProfileSnapshot {
+  /// Inspect recorder pressure without polling or borrowing producer queues.
+  ///
+  /// # Returns
+  /// Cumulative statistics or None for recordings without buffer accounting.
+  pub fn buffers(&self) -> Option<ProfilerBuffers<'_>> {
+    let buffers = self.0.summary.buffers.as_ref()?;
+    return Some(ProfilerBuffers {
+      queue_capacity: buffers.queue_capacity,
+      queue_peaks: &buffers.queue_peaks,
+      queue_bytes: buffers.queue_bytes,
+      detail_capacity: buffers.detail_capacity,
+      detail_peak: buffers.detail_peak,
+      detail_bytes: buffers.detail_bytes,
+    });
+  }
+
   /// Read allocation stack observations for the session.
   ///
   /// # Returns

@@ -78,6 +78,7 @@ pub use summary::{
   DrawTotals,
   GpuTotals,
   Recent,
+  RecorderBuffers,
   SessionMetadata,
   Summary,
   SummaryError,

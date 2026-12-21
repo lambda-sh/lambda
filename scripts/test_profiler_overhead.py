@@ -23,7 +23,12 @@ def recording():
         "gaps": [], "elapsed_ns": 40_000_000,
         "metadata": {
             "mode": "rolling", "detail": [], "threshold_ns": None,
+            "threads": 2, "capacity": 64, "max_events": 512,
             "streams": ["application", "resources", "runtime"],
+        },
+        "buffers": {
+            "queue_capacity": 64, "queue_peaks": [64, 0], "queue_bytes": 8192,
+            "detail_capacity": 256, "detail_peak": 100, "detail_bytes": 20480,
         },
         "process_memory": {"interval_ns": 10**9, "reading": {"status": "sampled", "bytes": 1024}},
         "coverage": [
@@ -37,6 +42,19 @@ def recording():
 
 class OverheadTests(unittest.TestCase):
     """Keep invalid evidence separate from advisory timing results."""
+
+    def test_buffer_evidence_is_required_and_bounded(self):
+        """Accept a full sampled queue without loss and reject impossible peaks."""
+        budget.verify_buffers(recording())
+        for field, value in [
+            ("queue_peaks", []), ("queue_peaks", [0, 0]), ("queue_peaks", [2, 65]),
+            ("queue_capacity", 65), ("detail_peak", 257), ("detail_capacity", 513),
+            ("queue_bytes", 0), ("detail_bytes", None),
+        ]:
+            example = recording()
+            example["buffers"][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                budget.verify_buffers(example)
 
     def test_short_preflight_uses_nearest_rank(self):
         """The renderer rounds fractional ranks up for the 64-frame check."""

@@ -373,6 +373,9 @@ impl Drop for Producer {
 trait Sink: Send + 'static {
   fn observe(&mut self, observation: Observation);
 
+  /// Sample the ring once per nonempty drain, before dispatching the first record.
+  fn sample_queue(&mut self, _index: usize, _ring: &Ring, _cursor: usize) {}
+
   fn poll(&mut self) {}
 
   fn finish(self)
@@ -545,18 +548,23 @@ fn consume(shared: &Shared, cursors: &mut [usize], mut sink: impl Sink) {
     let stopping = shared.stopping.load(Ordering::SeqCst);
     let mut pending = false;
     let mut progress = false;
-    for (slot, cursor) in shared.slots.iter().zip(cursors.iter_mut()) {
+    for (index, (slot, cursor)) in
+      shared.slots.iter().zip(cursors.iter_mut()).enumerate()
+    {
       let state = slot.state.load(Ordering::SeqCst);
       if state == FREE || state == REGISTERING {
         continue;
       }
       pending |= state == WRITING;
       let thread = ThreadId(slot.thread.load(Ordering::Relaxed));
-      for _ in 0..shared.capacity {
+      for position in 0..shared.capacity {
         // SAFETY: This worker owns the sole read cursor for this slot.
         let Some(event) = (unsafe { slot.ring.pop(cursor) }) else {
           break;
         };
+        if position == 0 {
+          sink.sample_queue(index, &slot.ring, *cursor);
+        }
         progress = true;
         sink.observe(event);
       }
