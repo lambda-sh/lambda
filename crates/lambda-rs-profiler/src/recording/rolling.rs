@@ -555,7 +555,7 @@ fn write_window(
     range.start_ns.0 = range.start_ns.0.max(start);
     return range.start_ns < range.end_ns;
   });
-  passes.sort_unstable_by_key(|pass| (pass.submission, pass.pass));
+  passes.sort_unstable_by_key(|pass| (pass.submission, pass.pass, pass.draw));
   let number = directory
     .file_name()
     .and_then(|name| name.to_str())

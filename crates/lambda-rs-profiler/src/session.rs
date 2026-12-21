@@ -2,7 +2,10 @@
 //! bounded metadata. Individual captures are decoded on demand.
 
 use std::{
-  collections::BTreeSet,
+  collections::{
+    BTreeMap,
+    BTreeSet,
+  },
   fmt,
   fs::File,
   io::{
@@ -453,7 +456,7 @@ impl SessionReader {
       draws: Vec::new(),
     };
     let mut seen = BTreeSet::new();
-    let mut device = BTreeSet::new();
+    let mut device = BTreeMap::new();
     for entry in index.captures.iter().filter(|entry| entry.includes(frame)) {
       let Some(trace) = Self::read_trace(root, session, entry)? else {
         continue;
@@ -472,21 +475,26 @@ impl SessionReader {
           detail.events.push(event.clone());
         }
       }
-      for (key, results) in [
-        ("gpu_passes", &mut detail.passes),
-        ("gpu_draws", &mut detail.draws),
-      ] {
+      // Completion order can differ across captures. The same key used by
+      // range export restores submission order and removes overlaps.
+      for key in ["gpu_passes", "gpu_draws"] {
         for pass in trace["lambda"][key].as_array().into_iter().flatten() {
-          if pass["frame"] == frame.0
-            && device.insert((
+          if pass["frame"] == frame.0 {
+            let identity = (
               pass["submission"].as_u64(),
               pass["pass"].as_u64(),
               pass["draw"].as_u64(),
-            ))
-          {
-            results.push(pass.clone());
+            );
+            device.entry(identity).or_insert_with(|| pass.clone());
           }
         }
+      }
+    }
+    for ((_, _, draw), result) in device {
+      if draw.is_some() {
+        detail.draws.push(result);
+      } else {
+        detail.passes.push(result);
       }
     }
     detail.events.sort_by(|left, right| {

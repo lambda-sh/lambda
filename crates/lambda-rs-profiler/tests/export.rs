@@ -39,7 +39,7 @@ fn reader_only_clips_legacy_timestamps_and_deduplicates_windows() {
   });
   let trace = json!({
     "lambda": {"version": 1, "session": 73, "time_unit": "ns",
-               "gpu_draws":draws},
+               "gpu_draws": [draws[1], draws[0]]},
     "traceEvents": [scope, marker, marker]
   });
   let mut entries = Vec::new();
@@ -55,6 +55,11 @@ fn reader_only_clips_legacy_timestamps_and_deduplicates_windows() {
   let index = json!({"version": 1, "session": 73, "captures": entries});
   fs::write(root.join("index.json"), index.to_string()).unwrap();
   let reader = SessionReader::open(&root).unwrap();
+  // The UI and export must agree even if late results arrived in reverse.
+  let frame = reader
+    .frame(lambda_profiler::SessionId(73), lambda_profiler::FrameId(1))
+    .unwrap();
+  assert_eq!(frame.draws, draws);
   let mut bytes = Vec::new();
   reader
     .export_trace(1_000_250..1_000_750, &mut bytes)

@@ -1162,7 +1162,7 @@ impl Sink for Capture {
     }
     self
       .passes
-      .sort_unstable_by_key(|pass| (pass.submission, pass.pass));
+      .sort_unstable_by_key(|pass| (pass.submission, pass.pass, pass.draw));
     self.summary.counters = self.dictionary.counters();
     self.summary.elapsed_ns = self
       .stopped

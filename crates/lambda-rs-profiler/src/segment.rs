@@ -434,7 +434,10 @@ impl Segment {
         SegmentRecord::Device(pass) => passes.push(pass.trace_value()),
       }
     }
-    return json!({"traceEvents":events,"lambda":{"gpu_passes":passes,"gpu_draws":draws}});
+    return json!({
+      "traceEvents": events,
+      "lambda": {"gpu_passes": passes, "gpu_draws": draws}
+    });
   }
 }
 

@@ -206,6 +206,7 @@ fn headless_profiler_draws() {
     let missed = if active && overflow { 4 } else { 0 };
     assert_eq!(live.dropped(ProfileStream::Gpu), missed);
     assert_eq!(saved.dropped(ProfileStream::Gpu), missed);
+    let mut ordered = frame.draws.iter();
     for (index, label) in ["geometry", "lighting"].into_iter().enumerate() {
       let totals = live.gpu_pass(label, window).unwrap();
       assert_eq!(Some(totals), saved.gpu_pass(label, window));
@@ -241,11 +242,9 @@ fn headless_profiler_draws() {
         let sample = live.gpu_draw(label, number as u32, window).unwrap();
         assert_eq!(saved.gpu_draw(label, number as u32, window), Some(sample));
         assert_eq!((sample.measured, sample.missing), (1, 0));
-        let record = frame
-          .draws
-          .iter()
-          .find(|draw| draw.label == label && draw.draw == number as u64)
-          .unwrap();
+        let record = ordered.next().unwrap();
+        assert_eq!(record.label, label);
+        assert_eq!(record.draw, number as u64);
         assert_eq!(record.submission, 1);
         assert_eq!(record.pass, index as u64 + 1);
         assert_eq!(record.duration_ns, Some(sample.total_ns));

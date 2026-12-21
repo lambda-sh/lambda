@@ -120,7 +120,7 @@ pub(crate) fn pending() -> usize {
 }
 
 /// Translate the negotiated capability before handing the submission to
-/// the worker. Pool exhaustion and delayed maps affect only pass results.
+/// the worker. Pool exhaustion and delayed maps do not change support.
 #[cfg(feature = "profiling-gpu-detail")]
 fn draw_support(graphics: &Gpu) -> lambda_profiler::DrawSupport {
   use lambda_platform::wgpu::gpu::DrawTimestampSupport;
