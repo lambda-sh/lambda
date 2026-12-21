@@ -378,7 +378,11 @@ impl ProfilerBuilder {
   /// Validate settings without starting a session or touching the filesystem.
   ///
   /// # Returns
-  /// A handle that can start successive manual recordings.
+  /// A reusable handle for the selected capture mode. In manual mode,
+  /// call [`Profiler::start`] to begin recording. An attached runtime starts
+  /// rolling, automatic and continuous recordings at launch unless the
+  /// application has already started one with this handle.
+  /// [`CaptureMode::Off`] keeps probes idle and rejects explicit starts.
   ///
   /// # Errors
   /// Reports missing build support, duplicate names or invalid settings.

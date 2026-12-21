@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-21T22:02:25Z"
-version: "0.1.54"
+last_updated: "2026-12-21T23:11:50Z"
+version: "0.1.55"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c9986cdfab58786876e22d411a8c2bf69c09f4a5"
+repo_commit: "904415caf56853b99577d2ccbb4b2c40c1d0eaa7"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
@@ -169,17 +169,19 @@ Usage examples
 
 ### Profiling
 
-Enable `profiling-core` to start a manual recording and use timed scopes,
-counters, and markers. The `profiling` bundle includes `profiling-core`,
-`profiling-runtime`, `profiling-render`, `profiling-gpu`, `profiling-physics`,
-`profiling-audio`, `profiling-resources`, and `profiling-continuous`.
-The `profiling-all` bundle
-includes `profiling`,
-`profiling-runtime-detail`,
-`profiling-render-detail`, `profiling-gpu-detail`, `profiling-render-errors`,
-`profiling-physics-detail`, `profiling-audio-detail`, `profiling-allocator`,
-`profiling-allocations`, `profiling-allocation-scopes`,
-`profiling-allocation-stacks`, and `profiling-heap-baseline`.
+Choose a bundle for broad coverage or select individual probes.
+
+- `profiling-all` includes `profiling`, `profiling-runtime-detail`,
+  `profiling-render-detail`, `profiling-gpu-detail`, `profiling-render-errors`,
+  `profiling-physics-detail`, `profiling-audio-detail`, `profiling-allocator`,
+  `profiling-allocations`, `profiling-allocation-scopes`,
+  `profiling-allocation-stacks`, and `profiling-heap-baseline`.
+- `profiling` includes `profiling-core`, `profiling-runtime`, `profiling-render`,
+  `profiling-gpu`, `profiling-physics`, `profiling-audio`, `profiling-resources`,
+  and `profiling-continuous`.
+- `profiling-core` alone supports manual recording with application scopes,
+  counters, and markers.
+
 Compiled-out probes skip argument evaluation. When no session is active,
 compiled probes check a shared flag and skip thread-local lookups, clock
 reads, and argument evaluation. During recording, probes check thread
@@ -193,14 +195,13 @@ Use `ProfilerBuilder::new()` for manual control independent of the
 environment. Call `ProfilerBuilder::from_env()` to read `LAMBDA_PROFILE`
 and `LAMBDA_PROFILE_DIR` once. Explicit builder calls override both
 settings before validation. The environment defaults to `off`, which
-keeps capture disabled and skips device queries. Choose `manual` to
+skips device queries and rejects explicit calls to `start()`. Choose `manual` to
 prepare the profiler and call `start()` when the workload begins.
 Choose `rolling` to start recent history when an attached application
 runtime launches. Choose `automatic` with `profiling-runtime` to save
 hitches during play. Choose `continuous` with `profiling-continuous`
 to retain detail throughout a run. The builder rejects unavailable modes
-and empty paths.
-An unset directory uses `.cache/lambda/profiles`.
+and empty paths. An unset directory uses `.cache/lambda/profiles`.
 
 Try the [hitch example](../crates/lambda-rs/examples/profile_hitch.rs)
 with a visible window. Update 721 simulates an 80 ms asset load. The game
@@ -852,6 +853,8 @@ for the complete feature relationships.
 
 | Feature                       | Purpose                                                                                             | Expected runtime cost                                      |
 | ----------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `profiling-all`               | Combine `profiling`, `profiling-render-errors`, all detail features, and all allocator features.    | Selected constituent costs only.                           |
+| `profiling`                   | Combine standard probes, resource tracking, and continuous recording support.                       | Selected constituent costs only.                           |
 | `profiling-core`              | Capture controls, application probes, snapshots, short traces. Enables `lambda-rs-profiler/record`. | Per-event recording and background aggregation.            |
 | `profiling-runtime`           | Frame intervals, waits, component phases.                                                           | Clock reads and events per phase.                          |
 | `profiling-runtime-detail`    | Individual dispatches and operations.                                                               | Additional timings per operation.                          |
@@ -871,8 +874,6 @@ for the complete feature relationships.
 | `profiling-allocation-stacks` | Collect selected stacks via `profile-stack-capture`.                                                | Filtering and potentially expensive stack walks.           |
 | `profiling-heap-baseline`     | Optional live byte totals from startup.                                                             | Accounting on every operation, including between sessions. |
 | `profiling-continuous`        | Enable `lambda-rs-profiler/segments` for continuous recording.                                      | Queue memory and sustained background disk writes.         |
-| `profiling`                   | Combine standard probes, resource tracking, and continuous recording support.                       | Selected constituent costs only.                           |
-| `profiling-all`               | Compose `profiling`, all detail features, and all allocator features.                               | Selected constituent costs only.                           |
 
 #### Manual scope measurements
 
@@ -989,17 +990,17 @@ waits. Repeat on each newly supported system.
 
 | Feature                       | Purpose                                               | Expected runtime cost                     |
 | ----------------------------- | ----------------------------------------------------- | ----------------------------------------- |
+| `profile-probes`              | Compose available platform probes.                    | Selected constituent costs only.          |
 | `profile-render-errors`       | Check for backend errors during a render phase.       | Three error scopes per checked phase.     |
 | `profile-gpu-timestamps`      | Measure pass durations with optional queries.         | Pooled queries and asynchronous readback. |
 | `profile-gpu-draw-timestamps` | Write and resolve in-pass timestamp pairs.            | Query sets and 128 KiB of buffers.        |
 | `profile-process-memory`      | Process memory measurement.                           | Platform calls at the sample interval.    |
 | `profile-stack-capture`       | Bounded platform stack walker.                        | Work proportional to sampled stack depth. |
-| `profile-probes`              | Compose available platform probes.                    | Selected constituent costs only.          |
 
 ## lambda-rs-profiler
 
 The shared crate reads summaries without linking the engine or starting
-a recorder. Both recording features default to **off in debug and release**.
+a recorder. All three features default to **off in debug and release**.
 Enabling `record` compiles the recorder. Creating it reserves one fixed
 buffer and per-stream loss counters for each configured thread slot.
 The consumer runs on one background thread. A full buffer rejects events
@@ -1014,8 +1015,8 @@ callbacks before opening
 
 | Feature      | Purpose                                            | Expected runtime cost                        |
 | ------------ | -------------------------------------------------- | -------------------------------------------- |
-| `record`     | Collect events from registered threads.            | Fixed buffers, atomics, and a worker thread. |
 | `record-all` | Combine `record` and `segments`.                   | Selected constituent costs only.             |
+| `record`     | Collect events from registered threads.            | Fixed buffers, atomics, and a worker thread. |
 | `segments`   | Extend `record` with the binary writer.            | Encoding, queue memory, and disk writes.     |
 
 Continuous mode uses a second worker and at most six batches of record
@@ -1026,6 +1027,10 @@ and Adler-32 checksum. Open one with `Segment::open` or read the session
 through `SessionReader` without enabling any recorder features.
 
 ## Changelog
+
+- 0.1.55 (2026-12-21) — List profiler bundles before individual probes,
+  include render error tracking in `profiling-all`, and clarify how
+  capture modes affect startup.
 
 - 0.1.54 (2026-12-21) — Include input mapping, startup validation, and the
   costs of axis queries and frame cleanup alongside profiling.
