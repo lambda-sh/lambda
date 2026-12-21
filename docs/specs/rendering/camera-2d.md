@@ -3,13 +3,13 @@ title: "Camera Interface and 2D Orthographic Camera"
 document_id: "rendering-camera-2d-2026-12-20"
 status: "living"
 created: "2026-12-20T21:24:46Z"
-last_updated: "2026-12-21T00:57:14Z"
-version: "0.4.0"
+last_updated: "2026-12-21T02:29:00Z"
+version: "0.4.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "edbfad605aa58cb5d48aa5f866b3de9b13d3a0a1"
+repo_commit: "a1ab5d389207da0fa51073f7040999f140bda445"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "camera", "2d"]
@@ -93,6 +93,9 @@ perspective views used in the demos. This covers the first part of
   without a scene registry or a public culling API.
 - **3D behavior.** A public 3D camera, look-at construction, orbit and fly
   movement, and the two-camera example in #83 belong to a later revision.
+- **Render outcome reporting.** The runtime currently logs rendering
+  errors without reporting a per-component submission outcome. General
+  rendering feedback belongs to [issue #238](https://github.com/lambda-sh/lambda/issues/238).
 
 Camera registration, automatic following, automatic revision-based
 uniform synchronization ([#227](https://github.com/lambda-sh/lambda/issues/227)),
@@ -375,9 +378,9 @@ The component coordinates input and rendering in three steps.
    Store the world point for a marker, or store the selected object's
    handle if the marker should follow a moving object.
 3. In `on_render`, call `binding.upload` for the updated view and use its
-   viewport for the draw. If the application prepares the next view
-   before processing clicks on the displayed image, keep the camera
-   that produced that image available for picking.
+   viewport for the draw. Retain a camera snapshot for picking against
+   the rendered image. The demo advances this snapshot when the upload
+   succeeds, subject to the [render outcome limitation](#update-timing).
 
 The application owns the hit test. With `lambda-rs/physics-2d` enabled,
 it can pass the world point to
@@ -419,8 +422,21 @@ cached values and rebuild them on demand. Both strategies MUST give the
 same observable result. Deferring changes until a frame boundary would
 make picking depend on runtime scheduling. Previously returned matrices
 and uploaded uniforms keep their old values until the caller replaces
-them. The next draw reflects the change when the component uploads the
-updated transform.
+them. A subsequent successful draw reflects the updated transform.
+
+The interactive demo tracks the last uploaded and pending views. During
+a pose or zoom edit, an upload failure preserves the previous picking
+snapshot. A resize invalidates picking until its replacement upload
+succeeds. However,
+`RenderContext::render` executes the returned commands after
+`on_render` and currently logs failures without reporting an outcome
+to the component. A successful upload followed by a failed or skipped
+surface frame can leave the previous image visible while the picking
+snapshot contains the new view. Correct synchronization across such
+failures requires the general runtime feedback tracked in
+[#238](https://github.com/lambda-sh/lambda/issues/238). The current
+demo verifies alignment during successful rendering and upload failure
+recovery.
 
 #### Matrices
 
@@ -749,6 +765,10 @@ a device.
   scales. Failed updates preserve the prior matrices and picks.
 - **Allocations.** Expect zero camera allocations during construction,
   updates, matrix reads, and 10,000 point conversions.
+- **Frame timing.** The demo callback tests verify that input uses the
+  previous uploaded view until the next upload succeeds. They cover
+  failed uploads and recovery. Failed frame submission after successful
+  upload requires the runtime outcome reporting tracked in #238.
 - **Camera binding.** On a supported GPU, construct two bindings and
   upload different views using concrete and trait-object calls. Verify
   their group handles are distinct, the layout uses no dynamic offsets,
@@ -833,7 +853,10 @@ for its viewport should use those pixel dimensions directly.
   simulation units and apply the camera once per scene pass. Use the
   public `CameraBinding` to upload and bind the common view-projection
   uniform. The shared demo `SceneCamera` retains its two-unit fitting
-  policy. A full-screen
+  policy and stores only the viewport of its last successful upload.
+  The input mapping display reuses that helper. The rectangle drawing
+  helper accepts the caller's camera layout and relies on the render
+  pass's viewport and scissor setup. A full-screen
   post-processing pass samples the rendered image directly to avoid
   transforming it twice.
 - Route `immediates`, `uniform_buffer_triangle`, `textured_cube`, and
@@ -846,6 +869,9 @@ for its viewport should use those pixel dimensions directly.
   and audio-only examples have no scene to project.
 
 ## Changelog
+
+- 2026-12-21 (v0.4.1) — Document the simplified demo camera ownership and
+  the render outcome limitation tracked in #238.
 
 - 2026-12-21 (v0.4.0) — Promote the reusable camera uniform and bind group
   to the public `CameraBinding` API and describe submission ordering.
