@@ -5,7 +5,6 @@
 use lambda::render::{
   bind::BindGroupLayout,
   camera::{
-    Camera,
     Camera2D,
     Camera2DBuilder,
     Camera2DError,
@@ -36,8 +35,8 @@ pub fn fitted_camera(viewport: &Viewport) -> Result<Camera2D, Camera2DError> {
 pub struct SceneCamera {
   /// Uniform shared across all draws in the scene pass.
   binding: CameraBinding,
-  /// Last view successfully uploaded, absent until the first draw.
-  uploaded: Option<Camera2D>,
+  /// Viewport of the last successfully uploaded fixed view.
+  uploaded: Option<Viewport>,
 }
 
 impl SceneCamera {
@@ -86,7 +85,7 @@ impl SceneCamera {
       return None;
     }
 
-    if self.uploaded.as_ref().map(Camera::viewport) != Some(&viewport) {
+    if self.uploaded.as_ref() != Some(&viewport) {
       let camera = match fitted_camera(&viewport) {
         Ok(camera) => camera,
         Err(error) => {
@@ -98,17 +97,19 @@ impl SceneCamera {
         lambda::logging::error!("Failed to upload the camera: {}", error);
         return None;
       }
-      self.uploaded = Some(camera);
+      self.uploaded = Some(viewport.clone());
     }
 
-    let camera = self.uploaded.as_ref()?;
-    return Some((camera.viewport().clone(), self.binding.bind(set)));
+    return Some((viewport, self.binding.bind(set)));
   }
 }
 
 #[cfg(test)]
 mod tests {
-  use lambda::render::viewport::ViewportBuilder;
+  use lambda::render::{
+    camera::Camera,
+    viewport::ViewportBuilder,
+  };
 
   use super::*;
 

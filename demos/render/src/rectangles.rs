@@ -3,10 +3,7 @@
 #![allow(clippy::needless_return)]
 
 use lambda::render::{
-  camera::{
-    Camera,
-    CameraBinding,
-  },
+  bind::BindGroupLayout,
   command::RenderCommand,
   pipeline::{
     CullingMode,
@@ -51,32 +48,30 @@ void main() {
 const FRAGMENT: &str =
   include_str!("../../../crates/lambda-rs/assets/shaders/triangles.frag");
 
-/// Draws colored rectangles in one pass using a shared camera.
+/// Draws colored rectangles in one pass with a caller-supplied camera.
 pub struct Rectangles {
   /// Render pass targeting the window.
   pass: ResourceId,
   /// Pipeline that generates six vertices for each rectangle.
   pipeline: ResourceId,
-  /// Reusable camera matrix at set zero.
-  binding: CameraBinding,
 }
 
 impl Rectangles {
-  /// Creates the camera uniform and rectangle pipeline on attachment.
+  /// Creates the rectangle pass and pipeline on attachment.
   ///
   /// # Arguments
   /// - `context`: Render context owning the pass and pipeline.
+  /// - `camera_layout`: Camera uniform layout at set zero.
   ///
   /// # Returns
   /// Resources for drawing the demo scene.
   ///
-  /// # Errors
-  /// Returns the error from creating the camera binding.
-  ///
   /// # Panics
   /// Shader compilation or pipeline creation may panic on device failure.
-  pub fn new(context: &mut RenderContext) -> Result<Self, &'static str> {
-    let binding = CameraBinding::new(context)?;
+  pub fn new(
+    context: &mut RenderContext,
+    camera_layout: &BindGroupLayout,
+  ) -> Self {
     let mut shaders = ShaderBuilder::new();
     let mut compile = |source: &str, kind| {
       return shaders.build(VirtualShader::Source {
@@ -98,7 +93,7 @@ impl Rectangles {
       );
     let pipeline = RenderPipelineBuilder::new()
       .with_culling(CullingMode::None)
-      .with_layouts(&[binding.layout()])
+      .with_layouts(&[camera_layout])
       .with_immediate_data(32)
       .build(
         context.gpu(),
@@ -109,30 +104,10 @@ impl Rectangles {
         Some(&fragment),
       );
 
-    return Ok(Self {
+    return Self {
       pass: context.attach_render_pass(pass),
       pipeline: context.attach_pipeline(pipeline),
-      binding,
-    });
-  }
-
-  /// Updates the uniform once when the view changes.
-  ///
-  /// # Arguments
-  /// - `context`: Render context owning the binding.
-  /// - `camera`: View to use for subsequent draws.
-  ///
-  /// # Returns
-  /// Success when the view is ready to draw.
-  ///
-  /// # Errors
-  /// Propagates the uniform write error.
-  pub fn upload(
-    &self,
-    context: &RenderContext,
-    camera: &impl Camera,
-  ) -> Result<(), &'static str> {
-    return self.binding.upload(context, camera);
+    };
   }
 
   /// Starts a pass using the uploaded view and matching scissor.
@@ -141,21 +116,17 @@ impl Rectangles {
   /// - `viewport`: Rectangle supplied by the uploaded camera.
   ///
   /// # Returns
-  /// Commands to extend with rectangles and finish with `EndRenderPass`.
+  /// Commands to start the pass. Bind the camera at set zero before
+  /// appending rectangles and finish with `EndRenderPass`.
   pub fn begin(&self, viewport: &Viewport) -> Vec<RenderCommand> {
     return vec![
       RenderCommand::BeginRenderPass {
         render_pass: self.pass,
         viewport: viewport.clone(),
       },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
       RenderCommand::SetPipeline {
         pipeline: self.pipeline,
       },
-      self.binding.bind(0),
     ];
   }
 

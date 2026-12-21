@@ -1,19 +1,12 @@
 //! Project the selection counter and horizontal track in world units.
 
-use lambda::{
-  logging,
-  render::{
-    camera::{
-      Camera,
-      Camera2D,
-    },
-    command::RenderCommand,
-    viewport::ViewportBuilder,
-    RenderContext,
-  },
+use lambda::render::{
+  command::RenderCommand,
+  viewport::ViewportBuilder,
+  RenderContext,
 };
 use lambda_demos_render::{
-  camera::fitted_camera,
+  camera::SceneCamera,
   rectangles::Rectangles,
 };
 
@@ -21,8 +14,8 @@ use lambda_demos_render::{
 pub(super) struct Display {
   /// Shared pass resources for all the indicators.
   rectangles: Rectangles,
-  /// Most recent camera whose matrix reached the uniform buffer.
-  camera: Option<Camera2D>,
+  /// Fits and uploads a fixed scene view on resize.
+  camera: SceneCamera,
 }
 
 impl Display {
@@ -40,10 +33,9 @@ impl Display {
   /// # Panics
   /// May panic if shader compilation or pipeline creation fails.
   pub(super) fn new(context: &mut RenderContext) -> Result<Self, &'static str> {
-    return Ok(Self {
-      rectangles: Rectangles::new(context)?,
-      camera: None,
-    });
+    let camera = SceneCamera::new(context)?;
+    let rectangles = Rectangles::new(context, camera.layout());
+    return Ok(Self { rectangles, camera });
   }
 
   /// Builds the track, marker and selection counter render commands.
@@ -65,27 +57,15 @@ impl Display {
     selections: u32,
     held: bool,
   ) -> Vec<RenderCommand> {
-    if width == 0 || height == 0 {
-      return Vec::new();
-    }
-
     let viewport = ViewportBuilder::new().build(width, height);
-    if self.camera.as_ref().map(Camera::viewport) != Some(&viewport) {
-      let camera = match fitted_camera(&viewport) {
-        Ok(camera) => camera,
-        Err(error) => {
-          logging::error!("Cannot frame input display: {}", error);
-          return Vec::new();
-        }
-      };
-      if let Err(error) = self.rectangles.upload(context, &camera) {
-        logging::error!("Cannot upload input camera: {}", error);
-        return Vec::new();
-      }
-      self.camera = Some(camera);
-    }
+    let Some((viewport, bind_camera)) =
+      self.camera.prepare(context, viewport, 0)
+    else {
+      return Vec::new();
+    };
 
     let mut commands = self.rectangles.begin(&viewport);
+    commands.push(bind_camera);
     let accent = if held {
       [1.0, 0.55, 0.08]
     } else {

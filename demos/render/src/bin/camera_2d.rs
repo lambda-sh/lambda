@@ -23,6 +23,7 @@ use lambda::{
       Camera2D,
       Camera2DBuilder,
       Camera2DError,
+      CameraBinding,
     },
     command::RenderCommand,
     viewport::{
@@ -163,8 +164,8 @@ struct CameraDemo {
   controls: Vec<VirtualKey>,
   /// Last press in world units, retained through camera edits.
   selection: Option<[f32; 2]>,
-  /// Drawing resources available after attachment.
-  rectangles: Option<Rectangles>,
+  /// Rectangle pass and its camera uniform, available after attachment.
+  graphics: Option<(Rectangles, CameraBinding)>,
 }
 
 impl Component<ComponentResult, String> for CameraDemo {
@@ -177,7 +178,9 @@ impl Component<ComponentResult, String> for CameraDemo {
       .views
       .resize(width, height)
       .map_err(|error| error.to_string())?;
-    self.rectangles = Some(Rectangles::new(context)?);
+    let binding = CameraBinding::new(context)?;
+    let rectangles = Rectangles::new(context, binding.layout());
+    self.graphics = Some((rectangles, binding));
     return Ok(ComponentResult::Success);
   }
 
@@ -185,7 +188,7 @@ impl Component<ComponentResult, String> for CameraDemo {
     &mut self,
     _context: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
-    self.rectangles = None;
+    self.graphics = None;
     return Ok(ComponentResult::Success);
   }
 
@@ -248,20 +251,21 @@ impl Component<ComponentResult, String> for CameraDemo {
   }
 
   fn on_render(&mut self, context: &mut RenderContext) -> Vec<RenderCommand> {
-    let Some(rectangles) = &self.rectangles else {
+    let Some((rectangles, binding)) = &self.graphics else {
       return Vec::new();
     };
-    let camera =
-      match self.views.prepare(|next| rectangles.upload(context, next)) {
-        Ok(Some(camera)) => camera,
-        Ok(None) => return Vec::new(),
-        Err(error) => {
-          logging::error!("Skipped camera draw: {}", error);
-          return Vec::new();
-        }
-      };
+    let camera = match self.views.prepare(|next| binding.upload(context, next))
+    {
+      Ok(Some(camera)) => camera,
+      Ok(None) => return Vec::new(),
+      Err(error) => {
+        logging::error!("Skipped camera draw: {}", error);
+        return Vec::new();
+      }
+    };
 
     let mut commands = rectangles.begin(camera.viewport());
+    commands.push(binding.bind(0));
     let mut draw = |center, radius, color| {
       rectangles.add(&mut commands, center, radius, color);
     };
