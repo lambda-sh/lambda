@@ -10,7 +10,10 @@ use std::{
     Arc,
     OnceLock,
   },
-  time::Instant,
+  time::{
+    Duration,
+    Instant,
+  },
 };
 
 use lambda_profiler::{
@@ -122,12 +125,30 @@ fn mixed(root: &Path) {
     ..marker
   }));
 
+  // Four single-record batches can fill the queue before the writer
+  // starts. Wait for one committed host segment so the late device result
+  // has a free slot regardless of how the operating system schedules it.
+  let first = root.join(session.id().0.to_string()).join("segments/1.lps");
+  let started = Instant::now();
+  while !first.is_file() {
+    assert!(
+      started.elapsed() < Duration::from_secs(5),
+      "timed out waiting for the first host segment at {}",
+      first.display()
+    );
+    std::thread::sleep(Duration::from_millis(1));
+  }
+
   identity.set(session.id()).unwrap();
   drop(writer);
   let path = session.stop().wait().unwrap();
 
   let reader = SessionReader::open(&path).unwrap();
   assert_eq!(reader.index().captures.len(), 5);
+  let statistics = reader.summary().continuous.unwrap();
+  assert_eq!((statistics.written, statistics.dropped), (5, 0));
+  assert_eq!(statistics.unsaved, 0);
+  assert!(reader.summary().gaps.is_empty());
 
   let frame = reader.frame(*identity.get().unwrap(), FrameId(7)).unwrap();
   assert_eq!(frame.events.len(), 4);
@@ -140,6 +161,7 @@ fn mixed(root: &Path) {
   assert_eq!(link["lambda"]["presentation"], 2);
   assert_eq!(frame.events[0]["name"], "update");
   assert_eq!(frame.events[0]["lambda"]["component"], 3);
+  assert_eq!(frame.passes.len(), 1);
   assert_eq!(frame.passes[0]["duration_ns"], 77);
 
   let mut scopes = 0;
