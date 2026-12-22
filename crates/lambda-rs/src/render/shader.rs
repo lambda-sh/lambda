@@ -95,6 +95,44 @@ impl Shader {
 mod tests {
   use super::*;
 
+  /// Verify a matching pair of explicitly flat integer shader varyings.
+  ///
+  /// # Panics
+  /// Fails if either stage cannot be compiled or loses its entry point.
+  #[test]
+  fn integer_interface_preserves_stage_and_entry_point() {
+    let mut builder = ShaderBuilder::new();
+    for (kind, source) in [
+      (
+        ShaderKind::Vertex,
+        r#"#version 450
+        layout(location = 0) flat out int index;
+        void main() {
+          index = 1;
+          gl_Position = vec4(0, 0, 0, 1);
+        }"#,
+      ),
+      (
+        ShaderKind::Fragment,
+        r#"#version 450
+        layout(location = 0) flat in int index;
+        layout(location = 0) out vec4 color;
+        void main() { color = vec4(float(index)); }"#,
+      ),
+    ] {
+      let shader = builder.build(VirtualShader::Source {
+        source: source.into(),
+        kind,
+        name: "flat-index".into(),
+        entry_point: "main".into(),
+      });
+
+      assert_eq!(shader.virtual_shader().kind(), kind);
+      assert_eq!(shader.virtual_shader().entry_point(), "main");
+      assert!(!shader.binary().is_empty());
+    }
+  }
+
   /// Compiles a minimal inline shader and verifies the compiled SPIR‑V is
   /// accessible via both borrowing and owned accessors.
   #[test]

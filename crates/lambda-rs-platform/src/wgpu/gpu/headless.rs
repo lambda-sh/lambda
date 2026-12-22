@@ -25,8 +25,31 @@ struct Vertex {
 }
 "#;
 
+/// Verify OpenGL on a host that provides the required rendering features.
+///
+/// # Panics
+/// Fails if the adapter is missing, a different backend is selected, or
+/// the rendered pixels differ from the reference.
+#[cfg(feature = "wgpu-with-gl")]
+#[test]
+#[ignore = "requires a native OpenGL adapter with immediate data support"]
+fn gl_render_readback() {
+  let instance = InstanceBuilder::new().with_backends(Backends::GL).build();
+  let graphics = GpuBuilder::new().build(&instance, None).unwrap();
+  let adapter = graphics.adapter().get_info();
+
+  eprintln!("OpenGL adapter: {adapter:?}");
+  assert_eq!(adapter.backend, wgpu::Backend::Gl);
+  verify_draws(graphics, false);
+}
+
 /// Require a real submission and bounded readback even on pass-only devices.
 /// Standard runners explicitly select this test and require its output.
+///
+/// # Panics
+/// Fails if the selected adapter or the required drawing support is absent,
+/// or the reference draw or timestamp checks fail.
+#[cfg(feature = "profile-gpu-draw-timestamps")]
 #[test]
 #[ignore = "requires the headless runner's graphics adapter"]
 fn headless_draw_clock() {
@@ -45,8 +68,6 @@ fn headless_draw_clock() {
     .unwrap();
   let adapter = graphics.adapter().get_info();
   let capable = graphics.draw_timestamps() == DrawTimestampSupport::Available;
-  let device = graphics.device();
-  let queue = graphics.queue();
   eprintln!(
     "adapter={:?} name={} type={:?} driver={} {} period={} draw={:?}",
     adapter.backend,
@@ -54,7 +75,7 @@ fn headless_draw_clock() {
     adapter.device_type,
     adapter.driver,
     adapter.driver_info,
-    queue.get_timestamp_period(),
+    graphics.queue().get_timestamp_period(),
     graphics.draw_timestamps()
   );
   if std::env::var("LAMBDA_REQUIRE_SOFTWARE_DRAWS").as_deref() == Ok("1") {
@@ -65,6 +86,20 @@ fn headless_draw_clock() {
     );
   }
 
+  verify_draws(graphics, capable);
+}
+
+/// Compare the three color channels of a submitted draw to a white row.
+///
+/// # Arguments
+/// - `graphics` - Device and queue for the selected backend.
+/// - `capable` - Whether to also capture and verify per-draw timestamps.
+///
+/// # Panics
+/// Fails on a submission, pixel, or timestamp mismatch.
+fn verify_draws(graphics: Gpu, capable: bool) {
+  let device = graphics.device();
+  let queue = graphics.queue();
   let texture = device.create_texture(&wgpu::TextureDescriptor {
     label: None,
     size: wgpu::Extent3d {
@@ -183,41 +218,46 @@ fn headless_draw_clock() {
   drop(data);
   staging.unmap();
 
-  // Repeat the same workload through the instrumented pass. Clear first
-  // so an omitted draw cannot accidentally reuse the reference pixel.
-  let mut commands = crate::wgpu::command::CommandEncoder::new(&graphics, None);
-  commands.enable_pass_timestamps(&graphics);
-  commands.enable_draw_timestamps();
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
   {
-    let mut pass = commands.begin_render_pass_raw(wgpu::RenderPassDescriptor {
-      color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-        view: &view,
-        resolve_target: None,
-        depth_slice: None,
-        ops: wgpu::Operations {
-          load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-          store: wgpu::StoreOp::Store,
-        },
-      })],
-      ..Default::default()
-    });
-    pass.raw.set_pipeline(&pipeline);
-    for draw in 0..3 {
-      pass.draw(0..3, draw..draw + 1);
+    // Repeat the same workload through the instrumented pass. Clear first
+    // so an omitted draw cannot accidentally reuse the reference pixel.
+    let mut commands =
+      crate::wgpu::command::CommandEncoder::new(&graphics, None);
+    commands.enable_pass_timestamps(&graphics);
+    commands.enable_draw_timestamps();
+    {
+      let mut pass =
+        commands.begin_render_pass_raw(wgpu::RenderPassDescriptor {
+          color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+              load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+              store: wgpu::StoreOp::Store,
+            },
+          })],
+          ..Default::default()
+        });
+      pass.raw.set_pipeline(&pipeline);
+      for draw in 0..3 {
+        pass.draw(0..3, draw..draw + 1);
+      }
     }
+    let readback = commands.resolve_pass_timestamps();
+    graphics.submit([commands.finish()]);
+    if let Some(mut batch) = readback {
+      let _passes = super::timestamp_tests::completed(&mut batch);
+      assert_eq!(batch.draw_count(0), if capable { 3 } else { 0 });
+      let mut results = [None; crate::wgpu::timestamps::DRAWS];
+      batch.read_draws(&mut results);
+      assert_eq!(results.iter().flatten().count(), pairs.len());
+    } else {
+      assert!(!capable);
+    }
+    verify_pixels(device, queue, &texture, &staging);
   }
-  let readback = commands.resolve_pass_timestamps();
-  graphics.submit([commands.finish()]);
-  if let Some(mut batch) = readback {
-    let _passes = super::timestamp_tests::completed(&mut batch);
-    assert_eq!(batch.draw_count(0), if capable { 3 } else { 0 });
-    let mut results = [None; crate::wgpu::timestamps::DRAWS];
-    batch.read_draws(&mut results);
-    assert_eq!(results.iter().flatten().count(), pairs.len());
-  } else {
-    assert!(!capable);
-  }
-  verify_pixels(device, queue, &texture, &staging);
   eprintln!("headless pixels=white ticks={pairs:?}");
 }
 

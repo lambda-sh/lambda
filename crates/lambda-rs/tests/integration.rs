@@ -8,6 +8,7 @@
 // with the engine's style guidelines.
 
 mod camera_2d;
+mod window_public;
 
 #[cfg(feature = "input-mapping")]
 mod input_public;

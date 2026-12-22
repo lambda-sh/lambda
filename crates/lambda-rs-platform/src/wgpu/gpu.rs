@@ -547,7 +547,10 @@ impl Gpu {
   }
 }
 
-#[cfg(all(test, feature = "profile-gpu-draw-timestamps"))]
+#[cfg(all(
+  test,
+  any(feature = "profile-gpu-draw-timestamps", feature = "wgpu-with-gl")
+))]
 mod headless;
 
 #[cfg(all(test, feature = "profile-gpu-timestamps"))]

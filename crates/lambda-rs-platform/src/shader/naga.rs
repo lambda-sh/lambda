@@ -119,3 +119,42 @@ fn shader_kind_to_stage(kind: ShaderKind) -> ShaderStage {
     ShaderKind::Compute => ShaderStage::Compute,
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// Every stage must compile the same source from a file and from memory.
+  ///
+  /// # Panics
+  /// Fails on a missing fixture, a compiler error, or a different SPIR-V
+  /// header or instruction stream between the two input paths.
+  #[test]
+  fn all_stages_emit_spirv_1_5_from_both_sources() {
+    let mut compiler = ShaderCompilerBuilder::new().build();
+    for (name, kind) in [
+      ("triangle.vert", ShaderKind::Vertex),
+      ("triangle.frag", ShaderKind::Fragment),
+      ("empty.comp", ShaderKind::Compute),
+    ] {
+      let path =
+        format!("{}/assets/shaders/{name}", env!("CARGO_MANIFEST_DIR"));
+      let source = std::fs::read_to_string(&path).unwrap();
+      let file = compiler.compile_into_binary(&VirtualShader::File {
+        name: name.into(),
+        entry_point: "main".into(),
+        kind,
+        path,
+      });
+      let inline = compiler.compile_into_binary(&VirtualShader::Source {
+        name: name.into(),
+        entry_point: "main".into(),
+        kind,
+        source,
+      });
+
+      assert!(file.starts_with(&[0x0723_0203, 0x0001_0500]), "{name}");
+      assert_eq!(file, inline, "{name}");
+    }
+  }
+}
