@@ -1518,13 +1518,13 @@ impl Capture {
   /// Reports invalid measurements, worker failure or an unavailable file.
   /// Continuous errors retain the last successfully saved interval.
   fn publish(mut self) -> Outcome {
-    let (manual, captures, error) = match self.retention {
+    let (manual, captures, error, tracks) = match self.retention {
       Retention::Manual(mut detail) => {
         detail
           .passes
           .sort_unstable_by_key(|pass| (pass.submission, pass.pass, pass.draw));
         trace::reconcile(&mut self.summary, &detail.events)?;
-        (Some(detail), Vec::new(), None)
+        (Some(detail), Vec::new(), None, Vec::new())
       }
       Retention::History(mut history) => {
         history.poll(
@@ -1539,7 +1539,7 @@ impl Capture {
           },
         );
         let catalog = history.finish(&mut self.summary)?;
-        (None, catalog.entries, catalog.error)
+        (None, catalog.entries, catalog.error, Vec::new())
       }
       #[cfg(feature = "segments")]
       Retention::Continuous(writer) => {
@@ -1550,7 +1550,7 @@ impl Capture {
         for gap in catalog.losses.into_values() {
           super::loss::record(&mut self.summary.gaps, gap);
         }
-        (None, catalog.entries, catalog.error)
+        (None, catalog.entries, catalog.error, catalog.counter_tracks)
       }
     };
 
@@ -1587,7 +1587,7 @@ impl Capture {
     let last_saved =
       captures.last().map(|entry| (entry.start_ns, entry.end_ns));
     let publication =
-      trace::save_summary(&self.directory, &self.summary, captures);
+      trace::save_summary(&self.directory, &self.summary, captures, &tracks);
     if self.summary.continuous.is_some() {
       let failure = |cause| SessionError::Continuous {
         cause: Box::new(cause),

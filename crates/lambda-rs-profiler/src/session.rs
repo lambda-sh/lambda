@@ -34,6 +34,11 @@ use crate::{
   Summary,
 };
 
+/// Latest sample for each producer and metric in one segment. A missing
+/// metric preserves the name of a producer without counters.
+pub(crate) type SegmentTracks =
+  Vec<(crate::ThreadId, Option<crate::MetricId>, crate::Timestamp)>;
+
 pub(crate) const INDEX_LIMIT: usize = 65_536;
 pub(crate) const INDEX_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const TRACE_BYTES: u64 = 128 * 1024 * 1024;
@@ -224,6 +229,8 @@ pub struct SessionReader {
   summary: Summary,
   /// Validated capture locations used for selective reads.
   index: SessionIndex,
+  /// Latest counter times per segment, empty on older recordings.
+  counter_tracks: Vec<SegmentTracks>,
 }
 
 impl SessionReader {
@@ -247,12 +254,16 @@ impl SessionReader {
       Summary::read(file).map_err(|error| ReadError::new(&path, error))?;
 
     let path = root.join("index.json");
+    let mut counter_tracks = Vec::new();
     let index = if let Some(data) = bytes(&path, INDEX_BYTES)? {
-      /// Read only the format revision before decoding the full index.
+      /// Read the revision and optional lookup without changing the public index.
       #[derive(Deserialize)]
       struct Version {
         /// On-disk revision used to reject incompatible index layouts.
         version: u32,
+        /// Optional bounded lookup added to finalized continuous sessions.
+        #[serde(default)]
+        counter_tracks: Vec<SegmentTracks>,
       }
       let header: Version = serde_json::from_slice(&data)
         .map_err(|error| ReadError::new(&path, error))?;
@@ -287,6 +298,30 @@ impl SessionReader {
         ));
       }
 
+      counter_tracks = header.counter_tracks;
+      if !counter_tracks.is_empty() {
+        let counters: BTreeSet<_> = summary
+          .metrics
+          .iter()
+          .filter(|metric| metric.kind == crate::MetricKind::Counter)
+          .map(|metric| metric.id)
+          .collect();
+        if summary.continuous.is_none()
+          || counter_tracks.len() != index.captures.len()
+          || counter_tracks.iter().map(Vec::len).sum::<usize>() > INDEX_LIMIT
+          || counter_tracks.iter().zip(&index.captures).any(
+            |(tracks, entry)| {
+              tracks.is_empty()
+                || tracks.iter().any(|(_, metric, time)| {
+                  metric.is_some_and(|key| !counters.contains(&key))
+                    || !(entry.start_ns..entry.end_ns).contains(&time.0)
+                })
+            },
+          )
+        {
+          return Err(ReadError::new(&path, "invalid segment counter lookup"));
+        }
+      }
       index
     } else if summary.metadata.is_none() {
       let mut captures = Vec::new();
@@ -314,7 +349,49 @@ impl SessionReader {
       root,
       summary,
       index,
+      counter_tracks,
     });
+  }
+
+  /// Select earlier segments supplying counter carry and producer names.
+  ///
+  /// A late worker can place an older measurement in a later segment.
+  /// Break equal-time ties in file order as the sequential reader does.
+  ///
+  /// # Arguments
+  /// - `range` - Half-open export range in session nanoseconds.
+  ///
+  /// # Returns
+  /// Required zero-based file positions, or `None` for a legacy scan.
+  pub(crate) fn preceding_segments(
+    &self,
+    range: &std::ops::Range<u64>,
+  ) -> Option<BTreeSet<usize>> {
+    if self.counter_tracks.is_empty() || range.start == 0 {
+      return None;
+    }
+    let mut producers = BTreeMap::new();
+    let mut latest = BTreeMap::new();
+    for (position, tracks) in self.counter_tracks.iter().enumerate() {
+      let entry = &self.index.captures[position];
+      if entry.start_ns >= range.end {
+        continue;
+      }
+      for &(thread, metric, time) in tracks {
+        producers.insert(thread, position);
+        if let Some(metric) = metric {
+          if entry.end_ns <= range.start {
+            let sample =
+              latest.entry((thread, metric)).or_insert((time, position));
+            *sample = (*sample).max((time, position));
+          }
+        }
+      }
+    }
+
+    let mut selected: BTreeSet<_> = producers.into_values().collect();
+    selected.extend(latest.into_values().map(|(_, position)| position));
+    return Some(selected);
   }
 
   /// Read aggregate history even when detail has expired.

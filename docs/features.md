@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-21T23:11:50Z"
-version: "0.1.55"
+last_updated: "2026-12-22T03:03:30Z"
+version: "0.1.56"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "904415caf56853b99577d2ccbb4b2c40c1d0eaa7"
+repo_commit: "dbe5047ab8b2379a885e0c099f81ea43b615a0b9"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
@@ -1026,7 +1026,16 @@ dictionary, session identity, time and frame bounds, ordered measurements,
 and Adler-32 checksum. Open one with `Segment::open` or read the session
 through `SessionReader` without enabling any recorder features.
 
+The segment writer also indexes the latest counter times for each thread
+and metric. It retains up to 65,536 lookup entries across the session.
+This costs memory and work on the writer thread and reduces the number
+of segment files decoded for a narrow export. Readers scan older segments
+when a recording lacks this lookup or exceeds the entry budget.
+
 ## Changelog
+
+- 0.1.56 (2026-12-22) — Document bounded counter indexing costs for continuous
+  sessions and the fallback for older recordings.
 
 - 0.1.55 (2026-12-21) — List profiler bundles before individual probes,
   include render error tracking in `profiling-all`, and clarify how

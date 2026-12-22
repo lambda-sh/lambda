@@ -64,6 +64,10 @@ struct Batch {
 pub(super) struct Catalog {
   /// Index entries for segments published successfully.
   pub(super) entries: Vec<CaptureEntry>,
+  /// Per-segment counter lookup, omitted when its bounded budget fills.
+  pub(super) counter_tracks: Vec<crate::session::SegmentTracks>,
+  /// Number of indexed producer and counter entries across all segments.
+  track_count: usize,
   /// Write failure reported when the worker finishes, if any.
   pub(super) error: Option<SessionError>,
   /// Unwritten ranges grouped by producer and stream key.
@@ -151,6 +155,7 @@ impl Continuous {
                   &directory,
                   session,
                   catalog.entries.clone(),
+                  &[],
                 )
                 .err();
               }
@@ -358,15 +363,23 @@ impl Catalog {
 
     let mut required = BTreeSet::new();
     let mut producers = BTreeSet::new();
+    let mut latest = BTreeMap::new();
     for record in &batch.records {
       producers.insert(record.origin().0);
-      if let SegmentRecord::Host(_, event) = record {
+      if let SegmentRecord::Host(thread, event) = record {
         let definition = definitions
           .get(&event.metric)
           .ok_or(SessionError::Invalid("unknown segment metric"))?;
         let valid = match (event.payload, definition.kind) {
           (Payload::Marker | Payload::Queue { .. }, MetricKind::Marker) => true,
-          (Payload::Counter(value), MetricKind::Counter) => value.is_finite(),
+          (Payload::Counter(value), MetricKind::Counter) => {
+            if self.track_count <= INDEX_LIMIT {
+              let time =
+                latest.entry((*thread, event.metric)).or_insert(event.time);
+              *time = (*time).max(event.time);
+            }
+            value.is_finite()
+          }
           (Payload::Scope { start, .. }, MetricKind::Scope) => {
             start <= event.time
           }
@@ -442,6 +455,24 @@ impl Catalog {
 
     self.bytes += bytes.len() as u64;
     self.written += header.count as u64;
+    if self.track_count <= INDEX_LIMIT {
+      let mut tracks = Vec::new();
+      let mut producers: BTreeSet<_> = header.threads.keys().copied().collect();
+      for ((thread, metric), time) in latest {
+        producers.remove(&thread);
+        tracks.push((thread, Some(metric), time));
+      }
+      for thread in producers {
+        tracks.push((thread, None, crate::Timestamp(entry.start_ns)));
+      }
+      self.track_count += tracks.len();
+      if self.track_count <= INDEX_LIMIT {
+        self.counter_tracks.push(tracks);
+      } else {
+        // Keep the entire version-one file inventory on large recordings.
+        self.counter_tracks.clear();
+      }
+    }
     self.entries.push(entry);
     return Ok(());
   }

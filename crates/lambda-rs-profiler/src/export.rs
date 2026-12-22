@@ -233,13 +233,29 @@ impl SessionReader {
     let mut windows = Vec::new();
     let mut segmented = false;
 
-    for entry in &self.index().captures {
+    let preceding = self.preceding_segments(&range);
+    for (position, entry) in self.index().captures.iter().enumerate() {
       if entry.start_ns >= range.end
         || (entry.end_ns <= range.start && !counters)
       {
         continue;
       }
       let overlap = entry.end_ns > range.start;
+      if !overlap
+        && preceding
+          .as_ref()
+          .is_some_and(|needed| !needed.contains(&position))
+      {
+        // A missing file can break carry even without a newer counter.
+        let path = self.root.join(&entry.path);
+        if !path
+          .try_exists()
+          .map_err(|error| ReadError::new(&path, error))?
+        {
+          window.missing.push(entry.start_ns..entry.end_ns);
+        }
+        continue;
+      }
       let Some(trace) = (if entry.complete {
         self.trace(entry)?
       } else {

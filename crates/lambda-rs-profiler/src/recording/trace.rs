@@ -217,7 +217,7 @@ pub(super) fn save(
     events,
     passes,
   );
-  save_summary(root, &summary, vec![entry])?;
+  save_summary(root, &summary, vec![entry], &[])?;
   return Ok(directory);
 }
 
@@ -227,6 +227,7 @@ pub(super) fn save(
 /// - `root` - Parent directory containing the session.
 /// - `summary` - Final aggregate data to publish.
 /// - `captures` - Completed detail files in the session index.
+/// - `counter_tracks` - Optional counter lookup for finalized segments.
 ///
 /// # Returns
 /// The session directory after publishing the index and summary.
@@ -237,6 +238,7 @@ pub(super) fn save_summary(
   root: &Path,
   summary: &Summary,
   captures: Vec<crate::CaptureEntry>,
+  counter_tracks: &[crate::session::SegmentTracks],
 ) -> Result<PathBuf, SessionError> {
   let directory = root.join(summary.session.0.to_string());
   fs::create_dir_all(&directory).map_err(|cause| SessionError::Storage {
@@ -246,7 +248,7 @@ pub(super) fn save_summary(
   if directory.join("summary.json").exists() {
     return Err(SessionError::Invalid("session summary already exists"));
   }
-  save_index(&directory, summary.session, captures)?;
+  save_index(&directory, summary.session, captures, counter_tracks)?;
   publish(
     &directory.join("summary.json"),
     crate::summary::MAXIMUM_SUMMARY_BYTES,
@@ -264,6 +266,7 @@ pub(super) fn save_summary(
 /// - `directory` - Session directory containing all referenced captures.
 /// - `session` - Owner of the index and its captures.
 /// - `captures` - Completed entries to include in the index.
+/// - `counter_tracks` - Optional counter lookup in segment order.
 ///
 /// # Returns
 /// Success after publishing the index.
@@ -274,7 +277,19 @@ pub(super) fn save_index(
   directory: &Path,
   session: crate::SessionId,
   captures: Vec<crate::CaptureEntry>,
+  counter_tracks: &[crate::session::SegmentTracks],
 ) -> Result<(), SessionError> {
+  /// Add the optional lookup without changing the public inventory type.
+  #[derive(serde::Serialize)]
+  struct StoredIndex<'a> {
+    /// Original version-one fields consumed by every reader.
+    #[serde(flatten)]
+    index: crate::SessionIndex,
+    /// Empty at checkpoints, for short captures or after budget exhaustion.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    counter_tracks: &'a [crate::session::SegmentTracks],
+  }
+
   let index = crate::SessionIndex {
     version: 1,
     session,
@@ -284,10 +299,42 @@ pub(super) fn save_index(
     &directory.join("index.json"),
     crate::session::INDEX_BYTES,
     |writer| {
-      serde_json::to_writer(writer, &index)?;
+      serde_json::to_writer(
+        writer,
+        &StoredIndex {
+          index,
+          counter_tracks,
+        },
+      )?;
       return Ok(());
     },
   );
+}
+
+/// Even the longest segment paths and widest numeric fields must leave
+/// room for the full lookup budget within the version-one index limit.
+#[test]
+fn full_segment_lookup_fits_the_index_limit() {
+  let entry = crate::CaptureEntry {
+    path: "segments/65536.lps".into(),
+    start_ns: u64::MAX - 1,
+    end_ns: u64::MAX,
+    first_frame: Some(crate::FrameId(u64::MAX)),
+    last_frame: Some(crate::FrameId(u64::MAX)),
+    complete: true,
+    gpu_pending: false,
+  };
+  let track = vec![(
+    ThreadId(u32::MAX),
+    Some(crate::MetricId(u32::MAX)),
+    Timestamp(u64::MAX - 1),
+  )];
+  let per_segment = serde_json::to_vec(&entry).unwrap().len()
+    + serde_json::to_vec(&track).unwrap().len()
+    + 2;
+  // Reserve a full KiB for the header, field names and outer containers.
+  let maximum = 1024 + per_segment * crate::session::INDEX_LIMIT;
+  assert!(maximum as u64 <= crate::session::INDEX_BYTES);
 }
 
 /// Write one trace to a new directory without replacing an older save.

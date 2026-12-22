@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-21T21:58:59Z"
-version: "0.1.18"
+last_updated: "2026-12-22T03:03:30Z"
+version: "0.1.19"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "9348aec76d9f38ad928229bd8b2b7e30e3db6cde"
+repo_commit: "dbe5047ab8b2379a885e0c099f81ea43b615a0b9"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -805,7 +805,17 @@ control. The following files serve distinct access patterns.
   1/512 of the lower endpoint, below the 0.2% limit. Merge compatible
   bins without rounding a previous estimate again.
 - **Session index.** Completed captures and segments with relative locations,
-  time and frame ranges, and completion state.
+  time and frame ranges, and completion state. A finalized continuous
+  index MAY include `counter_tracks` in segment order. Each entry stores
+  the producer, metric and latest sample time in nanoseconds. A producer
+  without counters uses a null metric and the segment start to retain its
+  thread name. The writer omits the lookup above 65,536 entries so the
+  inventory still fits within 16 MiB. Readers MUST accept older indexes
+  and scan earlier segments when the lookup is absent. Reject mismatched
+  segment counts, invalid metric references and times outside the segment.
+  For indexed exports, select preceding samples by time, breaking ties by
+  file order. Check for missing files even when skipping their payloads.
+  Verify the integrity of each segment used for the export.
 - **Short capture.** Chrome Trace Event JSON with `traceEvents` and versioned
   Lambda metadata preserving frame links, stream status, and gaps.
 - **Continuous segment.** Independently recoverable binary records with
@@ -1556,6 +1566,9 @@ Run global allocator and environment cases in separate processes.
   collision delivery. No callback locks, allocations, or stack walks.
 - **Seven-second export across two segments.** Match a direct capture including
   overlapping scopes, counter carry, late GPU results, and boundary events.
+- **Narrow export with a counter lookup.** Compare a late range with the
+  same session using a legacy index. Skip unrelated segment payloads,
+  preserve out-of-order samples, and suppress carry across missing files.
 - **Disk full, truncated segment, corrupt lengths, unknown version.** Recover
   intact records, locate the failure, and preserve visible gaps without
   blocking producers.
@@ -1638,6 +1651,9 @@ unit MUST prevent a silent comparison with an older baseline. Document any
 required migration before changing a persisted format.
 
 ## Changelog
+
+- 2026-12-22 (v0.1.19) — Define optional counter lookup for continuous exports,
+  its size limit, and compatibility with earlier indexes.
 
 - 2026-12-21 (v0.1.18) — Specify worker registration, presentation links,
   retention, storage budgets, draw comparison and buffer measurements.
