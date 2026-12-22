@@ -132,11 +132,15 @@ macro_rules! lambda_profile_scope {
   }};
 }
 
-/// Return an inert scope guard without evaluating the label.
+/// Type-check the label and return an inert guard without evaluating it.
 #[cfg(not(feature = "profiling-core"))]
 #[macro_export]
 macro_rules! lambda_profile_scope {
   ($label:expr $(,)?) => {{
+    // Probe-only bindings must count as used even in compiled-out builds.
+    if false {
+      let _: &'static str = $label;
+    }
     $crate::profiling::ScopeGuard::inactive()
   }};
 }
@@ -156,11 +160,16 @@ macro_rules! lambda_profile_counter {
   }};
 }
 
-/// Skip the label and value when recording support is compiled out.
+/// Type-check the label and numeric sample without evaluating either.
 #[cfg(not(feature = "profiling-core"))]
 #[macro_export]
 macro_rules! lambda_profile_counter {
-  ($label:expr, $value:expr $(,)?) => {{}};
+  ($label:expr, $value:expr $(,)?) => {{
+    if false {
+      let _: &'static str = $label;
+      let _ = ($value) as f64;
+    }
+  }};
 }
 
 /// Mark an instant on the recording timeline.
@@ -177,9 +186,13 @@ macro_rules! lambda_profile_marker {
   }};
 }
 
-/// Skip the label when recording support is compiled out.
+/// Type-check the marker label without evaluating it.
 #[cfg(not(feature = "profiling-core"))]
 #[macro_export]
 macro_rules! lambda_profile_marker {
-  ($label:expr $(,)?) => {{}};
+  ($label:expr $(,)?) => {{
+    if false {
+      let _: &'static str = $label;
+    }
+  }};
 }

@@ -127,34 +127,38 @@ fn frame_limit_detaches_each_component_once() {
   }
 }
 
-/// Each argument increments the same counter. A disabled macro must skip
-/// both its label and its value, even when the application defines neither
-/// the recorder dependency nor any corresponding features.
+/// Check that each probe argument counts as a use in downstream builds.
+/// The four locals belong to separate arguments so erasing any one of
+/// them fails compilation. Disabled probes must skip all four increments.
 ///
 /// # Arguments
 /// - `evaluations` - Shared counter incremented by each evaluated probe
 ///   argument.
+#[deny(unused_variables)]
 fn observe(evaluations: &Cell<u32>) {
+  let scope_name = "downstream.update";
+  let counter_name = "downstream.count";
+  let sample = 7_u32;
+  let marker_name = "downstream.done";
+
   let _scope = profiling::scope!({
     evaluations.set(evaluations.get() + 1);
-    "downstream.update"
+    scope_name
   });
   profiling::counter!(
     {
       evaluations.set(evaluations.get() + 1);
-      "downstream.count"
+      counter_name
     },
     {
       evaluations.set(evaluations.get() + 1);
-      7_u32
+      sample
     }
   );
   profiling::marker!({
     evaluations.set(evaluations.get() + 1);
-    "downstream.done"
+    marker_name
   });
-  // Keep the parameter used even when all three macros are inert.
-  let _ = evaluations;
 }
 
 /// Optionally pin the expected build so an accidentally disabled feature
