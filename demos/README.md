@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-22T19:50:11Z"
-version: "0.4.2"
+last_updated: "2026-12-22T20:22:28Z"
+version: "0.4.3"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "294c72e0baf5648c1f8a95ed52e36bd6fbcf62e1"
+repo_commit: "12e288ae1713b2f60da124659759634b5f366185"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -161,6 +161,8 @@ The verifier also accepts earlier captures with `minimal.*` probe names.
 
 - Add `--fail-first-update` to both the capture and verification commands
   to check that rendering skips the failed update and resumes on frame two.
+  The demo saves the session and exits with status 1 for the intentional
+  failure. Run the verifier separately using the printed session directory.
 - Add `--two-components` to the capture to check shutdown listener order.
   For individual event, attach and detach scopes, enable
   `lambda-rs/profiling-runtime-detail` and pass `--runtime-detail`.
@@ -169,12 +171,13 @@ The verifier also accepts earlier captures with `minimal.*` probe names.
   to close the window manually. Invalid arguments fail before launch.
 
 The [runtime profiling guide](../docs/features.md#profiling) covers the
-recording options. Run the display-dependent test to verify that one and
-two components each detach exactly once after a bounded run.
+recording options. Run the display-dependent tests to check that each
+component detaches once and a failure on the final update reaches the
+caller after the demo saves the trace.
 
 ```sh
 cargo test -p lambda-demos-profiler --features lambda-rs/profiling-runtime-detail \
-  --test profiling frame_limit_detaches_each_component_once -- --ignored --exact
+  --test profiling -- --ignored --test-threads=1
 ```
 
 ### Camera resources
@@ -326,6 +329,8 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.3 (2026-12-22) — Explain the profiler demo's failure exit status
+  and how to verify capture publication during shutdown.
 - 0.4.2 (2026-12-22) — Restore interactive rendering and physics launches
   and document how to check them through normal window closure.
 - 0.4.1 (2026-12-22) — Use native profiling for ordinary demos and separate

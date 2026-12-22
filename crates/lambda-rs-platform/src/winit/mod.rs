@@ -285,14 +285,24 @@ impl<E: 'static + std::fmt::Debug> Loop<E> {
     self.run_forever_with_policy(EventLoopPolicy::Poll, callback);
   }
 
-  /// Uses the winit event loop to run forever with the provided control-flow
-  /// policy.
+  /// Run the event loop with the requested control-flow policy.
+  ///
+  /// # Arguments
+  /// - `policy` - Wake policy applied before dispatching each event.
+  /// - `callback` - Handles events synchronously and may borrow caller state
+  ///   for the duration of the loop.
+  ///
+  /// # Returns
+  /// Returns after the event loop exits and releases the callback.
+  ///
+  /// # Panics
+  /// If the platform reports an event loop error.
   pub fn run_forever_with_policy<Callback>(
     self,
     policy: EventLoopPolicy,
     mut callback: Callback,
   ) where
-    Callback: 'static + FnMut(Event<E>, &EventLoopWindowTarget<E>),
+    Callback: FnMut(Event<E>, &EventLoopWindowTarget<E>),
   {
     let frame_interval = match policy {
       EventLoopPolicy::WaitUntil { target_fps } => {

@@ -935,8 +935,9 @@ impl ApplicationRuntime {
   /// `Ok(())` after the event loop returns normally.
   ///
   /// # Errors
-  /// Returns a diagnostic if input subscription validation or render context
-  /// initialization fails.
+  /// Returns a diagnostic if input validation or renderer setup fails.
+  /// After teardown, returns the first component error, even if later
+  /// updates succeeded.
   ///
   /// # Panics
   /// Native window or event loop creation may panic when the platform
@@ -1004,13 +1005,27 @@ impl ApplicationRuntime {
     let mut current_frame = Instant::now();
     let mut cursor = CursorPosition::default();
 
-    let mut runtime_result: Box<Result<(), String>> = Box::new(Ok(()));
+    let mut first_failure = None;
+    let failure = &mut first_failure;
 
     #[cfg(feature = "profiling-runtime")]
     drop(startup);
     event_loop.run_forever_with_policy(
       event_loop_policy,
       move |event, target| {
+        // The last update can request shutdown before the loop delivers
+        // another user event. Save the cause before queuing its notification.
+        let mut report_error = |message: String| {
+          logging::error!("{}", message);
+          failure.get_or_insert_with(|| message.clone());
+          if !target.exiting() {
+            publisher.publish_event(Events::Runtime {
+              event: RuntimeEvent::ComponentPanic { message },
+              issued_at: Instant::now(),
+            });
+          }
+        };
+
         let shutdown = || {
           if target.exiting() {
             return None;
@@ -1193,13 +1208,7 @@ impl ApplicationRuntime {
                   Err(error) => active_render_context.report_error(error),
                 }
               },
-              |error| {
-                logging::error!("{}", error);
-                publisher.publish_event(Events::Runtime {
-                  event: RuntimeEvent::ComponentPanic { message: error },
-                  issued_at: Instant::now(),
-                });
-              },
+              &mut report_error,
             );
 
             // An update or attachment may itself have queued transfers.
@@ -1263,11 +1272,7 @@ impl ApplicationRuntime {
                   let attach_result = component
                     .on_attach(active_render_context.as_mut().unwrap());
                   if let Err(error) = attach_result {
-                    logging::error!("{}", error);
-                    publisher.publish_event(Events::Runtime {
-                      event: RuntimeEvent::ComponentPanic { message: error },
-                      issued_at: Instant::now(),
-                    });
+                    report_error(error);
                   } else {
                     attached.push(index);
                   }
@@ -1276,8 +1281,8 @@ impl ApplicationRuntime {
               }
               RuntimeEvent::Shutdown => shutdown(),
               RuntimeEvent::ComponentPanic { message } => {
-                *runtime_result = Err(message);
-                None
+                failure.get_or_insert(message);
+                return;
               }
             },
             _ => None,
@@ -1312,12 +1317,9 @@ impl ApplicationRuntime {
                 if let Err(error) =
                   component_stack[index].on_detach(&mut context)
                 {
-                  // The loop cannot deliver another event. Continue cleanup.
-                  logging::error!(
-                    "Failed to detach component {}: {}",
-                    index,
-                    error
-                  );
+                  report_error(format!(
+                    "Failed to detach component {index}: {error}"
+                  ));
                 }
               }
               context.destroy();
@@ -1347,19 +1349,16 @@ impl ApplicationRuntime {
             &event,
             &listener_index,
             &mut component_stack,
-            |error| {
-              logging::error!("{}", error);
-              publisher.publish_event(Events::Runtime {
-                event: RuntimeEvent::ComponentPanic { message: error },
-                issued_at: Instant::now(),
-              });
-            },
+            report_error,
           );
         }
       },
     );
 
-    return Ok(());
+    return match first_failure {
+      Some(message) => Err(message),
+      None => Ok(()),
+    };
   }
 }
 

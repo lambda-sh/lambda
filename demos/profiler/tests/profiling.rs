@@ -9,40 +9,83 @@ use lambda::profiling::{
   ProfilerError,
 };
 
-/// Exercise the real event loop on the child process's main thread. A
-/// frame limit dispatches shutdown directly, without a queued user event.
+/// Run the event loop on a child process's main thread and open its trace.
+///
+/// # Arguments
+/// - `scenario` - Unique name for the temporary recording directory.
+/// - `arguments` - Frame limit and component options for the demo.
+///
+/// # Returns
+/// The process output and the finalized capture, including on runtime error.
+///
+/// # Panics
+/// If the demo cannot launch or publish a readable trace.
+#[allow(clippy::needless_return)]
+fn capture_run(
+  scenario: &str,
+  arguments: &[&str],
+) -> (std::process::Output, serde_json::Value) {
+  let root = std::env::temp_dir()
+    .join(format!("lambda-shutdown-{}-{scenario}", std::process::id()));
+  std::fs::create_dir(&root).unwrap();
+  let output = std::process::Command::new(env!("CARGO_BIN_EXE_profiler"))
+    .current_dir(&root)
+    .args(["--capture", "--runtime-detail"])
+    .args(arguments)
+    .output()
+    .unwrap();
+
+  let session = std::str::from_utf8(&output.stdout)
+    .unwrap()
+    .lines()
+    .find_map(|line| line.strip_prefix("Saved session "))
+    .unwrap_or_else(|| panic!("missing capture: {output:?}"));
+  let trace = serde_json::from_reader(
+    std::fs::File::open(root.join(session).join("trace.json")).unwrap(),
+  )
+  .unwrap();
+
+  std::fs::remove_dir_all(root).unwrap();
+  return (output, trace);
+}
+
+/// The final update can fail too late for a queued error event. The demo
+/// must still report the failure after detaching both components and saving.
+#[test]
+#[ignore = "requires a display, GPU and lambda-rs/profiling-runtime-detail"]
+fn final_update_failure_survives_shutdown() {
+  let (output, trace) = capture_run(
+    "failure",
+    &["--frames", "1", "--two-components", "--fail-first-update"],
+  );
+  assert_eq!(output.status.code(), Some(1), "{output:?}");
+  assert!(String::from_utf8_lossy(&output.stderr)
+    .contains("intentional first update failure"));
+  assert_eq!(trace["lambda"]["gaps"], serde_json::json!([]));
+  let events = trace["traceEvents"].as_array().unwrap();
+  assert!(events
+    .iter()
+    .any(|event| event["name"] == "profiler.update_failed"));
+  let detached: Vec<_> = events
+    .iter()
+    .filter(|event| event["name"] == "runtime.component.detach")
+    .map(|event| event["lambda"]["component"].as_u64().unwrap())
+    .collect();
+  assert_eq!(detached, [1, 2]);
+}
+
+/// A frame limit dispatches shutdown directly, without a queued user event.
 /// Detachment must follow listener delivery even for an unsubscribed
 /// component. Run with the engine's profiling-runtime-detail feature.
 #[test]
 #[ignore = "requires a display, GPU and lambda-rs/profiling-runtime-detail"]
 fn frame_limit_detaches_each_component_once() {
-  for count in [1, 2] {
-    let root = std::env::temp_dir()
-      .join(format!("lambda-shutdown-{}-{count}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    let mut command =
-      std::process::Command::new(env!("CARGO_BIN_EXE_profiler"));
-    command.current_dir(&root).args([
-      "--capture",
-      "--runtime-detail",
-      "--frames",
-      "2",
-    ]);
-    if count == 2 {
-      command.arg("--two-components");
-    }
-    let output = command.output().unwrap();
+  for (count, arguments) in [
+    (1, &["--frames", "2"][..]),
+    (2, &["--frames", "2", "--two-components"][..]),
+  ] {
+    let (output, trace) = capture_run(&count.to_string(), arguments);
     assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let session = stdout
-      .lines()
-      .find_map(|line| line.strip_prefix("Saved session "))
-      .expect("the runtime must publish the capture before returning");
-    let trace: serde_json::Value = serde_json::from_reader(
-      std::fs::File::open(root.join(session).join("trace.json")).unwrap(),
-    )
-    .unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 
     let events = trace["traceEvents"].as_array().unwrap();
     let names: Vec<_> = events

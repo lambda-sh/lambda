@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-22T20:13:52Z"
-version: "0.1.61"
+last_updated: "2026-12-22T20:22:28Z"
+version: "0.1.62"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "a546b60a6540675c3e08202237a2b942a0187f8d"
+repo_commit: "12e288ae1713b2f60da124659759634b5f366185"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
@@ -432,6 +432,8 @@ To check a manual capture, run the [profiler demo](../demos/README.md#profiler-d
 for six updates. Set `session` to the directory printed after `Saved session`
 before running the verifier. Omit `--frames N` to close the window manually.
 Append `--fail-first-update` to both commands to verify the error path.
+The demo then exits with status 1 after saving the session. The verifier
+should still succeed.
 For a control run, use `--smoke` and leave `LAMBDA_PROFILE` unset.
 
 ```sh
@@ -1014,6 +1016,8 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.62 (2026-12-22) — Clarify the expected exit status when testing
+  a failed component update.
 - 0.1.61 (2026-12-22) — Remove historical profiler measurements and retain
   the benchmark instructions and advisory targets.
 - 0.1.60 (2026-12-22) — Use interactive window closure for rendering and
