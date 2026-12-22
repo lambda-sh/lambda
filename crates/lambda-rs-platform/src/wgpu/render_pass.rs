@@ -56,7 +56,7 @@ impl Default for ColorOperations {
 pub enum DepthLoadOp {
   /// Load the existing contents of the depth attachment.
   Load,
-  /// Clear the depth attachment to the provided value in [0,1].
+  /// Clear the depth attachment to the provided value in `[0, 1]`.
   Clear(f32),
 }
 

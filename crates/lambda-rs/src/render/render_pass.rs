@@ -87,7 +87,7 @@ impl ColorOperations {
 pub enum DepthLoadOp {
   /// Load existing depth.
   Load,
-  /// Clear to the provided depth value in [0,1].
+  /// Clear to the provided depth value in `[0, 1]`.
   Clear(f64),
 }
 

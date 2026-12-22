@@ -1,7 +1,7 @@
 //! Presentation surface render targets.
 //!
 //! A surface render target acquires a frame from a swapchain-like surface and
-//! presents it after encoding completes. This is the on-screen rendering path.
+//! presents it through the configuring queue after successful submission.
 
 use lambda_platform::wgpu as platform;
 

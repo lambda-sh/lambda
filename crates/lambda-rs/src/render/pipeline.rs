@@ -4,8 +4,7 @@
 //! - Define how vertex data flows into the vertex shader (buffer layouts and
 //!   attributes) and how fragments are produced (optional fragment stage and
 //!   color target).
-//! - Compose a pipeline layout from bind group layouts and optional push
-//!   constant ranges.
+//! - Compose a pipeline layout from bind group layouts and immediate data.
 //!
 //! Usage
 //! - Accumulate vertex buffers and `VertexAttribute` lists matching shader
@@ -14,15 +13,33 @@
 //! - Supply a vertex shader and optional fragment shader compiled to SPIR‑V.
 //!
 //! Example
-//! ```rust,ignore
-//! // Single vertex buffer with position/color; one immediate data range for the vertex stage
-//! use lambda::render::pipeline::{RenderPipelineBuilder, CullingMode};
-//! let pipeline = RenderPipelineBuilder::new()
-//!   .with_buffer(vertex_buffer, attributes)
-//!   .with_immediate_data(64)
-//!   .with_layouts(&[&globals_bgl])
-//!   .with_culling(CullingMode::Back)
-//!   .build(&mut render_context, &render_pass, &vs, Some(&fs));
+//! ```rust
+//! use lambda::render::{
+//!   pipeline::{CullingMode, RenderPipelineBuilder},
+//!   render_pass::RenderPass,
+//!   shader::Shader,
+//!   RenderContext,
+//! };
+//!
+//! fn attach(
+//!   context: &mut RenderContext,
+//!   pass: &RenderPass,
+//!   vertex: &Shader,
+//!   fragment: &Shader,
+//! ) {
+//!   let pipeline = RenderPipelineBuilder::new()
+//!     .with_immediate_data(64)
+//!     .with_culling(CullingMode::Back)
+//!     .build(
+//!       context.gpu(),
+//!       context.surface_format(),
+//!       context.depth_format(),
+//!       pass,
+//!       vertex,
+//!       Some(fragment),
+//!     );
+//!   context.attach_pipeline(pipeline);
+//! }
 //! ```
 
 use std::rc::Rc;

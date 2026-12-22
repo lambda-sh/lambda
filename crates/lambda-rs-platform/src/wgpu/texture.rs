@@ -107,7 +107,7 @@ impl FilterMode {
   }
 }
 
-/// Texture addressing mode when sampling outside the [0,1] range.
+/// Texture addressing mode when sampling outside the `[0, 1]` range.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum AddressMode {
   ClampToEdge,

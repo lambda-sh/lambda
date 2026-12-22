@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-22T20:22:28Z"
-version: "0.4.3"
+last_updated: "2026-12-22T21:46:00Z"
+version: "0.4.4"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "29.0.0"
+wgpu_version: "31.0.1"
 shader_backend_default: "naga"
-winit_version: "0.29.15"
-repo_commit: "12e288ae1713b2f60da124659759634b5f366185"
+winit_version: "0.30.13"
+repo_commit: "c65ec6aac41ba32aae2e43a0377c62886a910a65"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -163,6 +163,10 @@ The verifier also accepts earlier captures with `minimal.*` probe names.
   to check that rendering skips the failed update and resumes on frame two.
   The demo saves the session and exits with status 1 for the intentional
   failure. Run the verifier separately using the printed session directory.
+- Pass `--two-components --fail-attach --frames 1` to exercise a failed
+  startup. The simulation rejects attachment. The observer still attaches
+  and detaches once. The process reports the error without running an
+  update or draw and exits with a failure status.
 - Add `--two-components` to the capture to check shutdown listener order.
   For individual event, attach and detach scopes, enable
   `lambda-rs/profiling-runtime-detail` and pass `--runtime-detail`.
@@ -172,8 +176,10 @@ The verifier also accepts earlier captures with `minimal.*` probe names.
 
 The [runtime profiling guide](../docs/features.md#profiling) covers the
 recording options. Run the display-dependent tests to check that each
-component detaches once and a failure on the final update reaches the
-caller after the demo saves the trace.
+successfully attached component detaches once. The tests also check that
+attachment and final update errors reach the caller after trace publication.
+See the [window lifecycle guide](../docs/rendering.md#runtime-and-window)
+for the startup sequence.
 
 ```sh
 cargo test -p lambda-demos-profiler --features lambda-rs/profiling-runtime-detail \
@@ -328,6 +334,9 @@ windows visible so the benchmark can verify every presentation.
 - `cargo build -p <demo-package>` MUST build the selected demo crate.
 
 ## Changelog
+
+- 0.4.4 (2026-12-22) — Document the partial attachment check and link
+  the window lifecycle guide.
 
 - 0.4.3 (2026-12-22) — Explain the profiler demo's failure exit status
   and how to verify capture publication during shutdown.

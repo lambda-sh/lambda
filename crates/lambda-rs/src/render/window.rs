@@ -1,8 +1,28 @@
 //! Window construction and handle wrapper for rendering applications.
 //!
-//! This module wraps a `winit` window with sizing metadata and provides a
-//! builder used by runtimes to create a window before constructing a
-//! `RenderContext`.
+//! Configure a [`WindowBuilder`] before entering the event loop. Create
+//! the window on first resume and then build a
+//! [`RenderContext`](super::RenderContext) if the window needs a renderer.
+//!
+//! ```rust,no_run
+//! use lambda::render::window::{
+//!   run_window_loop, WindowBuilder, WindowLoopEvent,
+//! };
+//!
+//! fn main() -> Result<(), String> {
+//!   return run_window_loop(
+//!     |context| WindowBuilder::new().build(context),
+//!     |window, context, event| {
+//!       match event {
+//!         WindowLoopEvent::Resumed => window.redraw(),
+//!         WindowLoopEvent::CloseRequested => context.exit(),
+//!         _ => {}
+//!       }
+//!       return Ok(());
+//!     },
+//!   );
+//! }
+//! ```
 
 use lambda_platform::winit::{
   winit_exports::{
