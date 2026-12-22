@@ -3,13 +3,13 @@ title: "Physics 2D: Collision Events"
 document_id: "physics-collision-events-2d-2026-04-01"
 status: "draft"
 created: "2026-04-01T00:00:00Z"
-last_updated: "2026-04-01T00:00:00Z"
-version: "0.2.0"
+last_updated: "2026-12-22T04:18:39Z"
+version: "0.3.0"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "28.0.0"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "7273183d923e78273b77b7f924bc8d6abc734cb9"
+winit_version: "0.29.15"
+repo_commit: "1a11b513c9dcd746086827cc7fc879f88457d415"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "physics", "2d", "collision-events", "fixed-timestep"]
@@ -24,8 +24,8 @@ fixed timestep, drains `PhysicsWorld2D::collision_events()` after each step,
 and changes the ball tint while contact with the floor is active.
 
 The tutorial focuses on the gameplay-facing side of the API. The rendering
-path stays intentionally small and only exists to make the collision state
-visible without adding UI or text rendering.
+path uses a shared orthographic camera to make collision state visible
+while preserving world coordinates and body proportions through resizes.
 
 ## Table of Contents
 
@@ -87,12 +87,77 @@ demos.
 
 ### Step 2 — Define Constants, Shaders, and Uniforms <a name="step-2"></a>
 
-Create `demos/physics/src/bin/physics_collision_events_2d.rs` and start with
-the constants that define the scene and the small shader pair used to draw it.
-The demo only needs a floor, a ball, and one uniform block with translation,
-rotation, and tint.
+Set up `physics_collision_events_2d.rs` with its imports, world constants,
+window request, object uniform, and camera. The shader applies the per-body
+rotation and translation in world coordinates, then the camera at set 1,
+binding 0. Set 0, binding 0 stays dedicated to the body’s transform and tint.
 
 ```rust
+use std::ops::Range;
+
+use lambda::{
+  component::Component,
+  events::{
+    EventMask,
+    Key,
+    VirtualKey,
+    WindowEvent,
+  },
+  physics::{
+    Collider2DBuilder,
+    CollisionEvent,
+    CollisionEventKind,
+    PhysicsWorld2D,
+    PhysicsWorld2DBuilder,
+    RigidBody2D,
+    RigidBody2DBuilder,
+    RigidBodyType,
+  },
+  render::{
+    bind::{
+      BindGroupBuilder,
+      BindGroupLayoutBuilder,
+      BindingVisibility,
+    },
+    buffer::{
+      Buffer,
+      BufferBuilder,
+      Properties,
+      Usage,
+    },
+    command::RenderCommand,
+    mesh::{
+      Mesh,
+      MeshBuilder,
+    },
+    pipeline::{
+      CullingMode,
+      RenderPipelineBuilder,
+    },
+    render_pass::RenderPassBuilder,
+    shader::{
+      Shader,
+      ShaderBuilder,
+      ShaderKind,
+      VirtualShader,
+    },
+    vertex::{
+      ColorFormat,
+      VertexAttribute,
+      VertexBuilder,
+      VertexElement,
+    },
+    viewport::ViewportBuilder,
+    ResourceId,
+  },
+  runtime::start_runtime,
+  runtimes::{
+    application::ComponentResult,
+    ApplicationRuntimeBuilder,
+  },
+};
+use lambda_demos_physics::camera::SceneCamera;
+
 const WINDOW_WIDTH: u32 = 1200;
 const WINDOW_HEIGHT: u32 = 600;
 
@@ -103,9 +168,57 @@ const FLOOR_Y: f32 = -0.82;
 const BALL_RADIUS: f32 = 0.08;
 const BALL_START_Y: f32 = 0.42;
 const BALL_LAUNCH_IMPULSE_Y: f32 = 1.45;
+
+const VERTEX_SHADER_SOURCE: &str = r#"
+#version 450
+layout(set = 1, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
+
+layout (location = 0) in vec3 vertex_position;
+layout (location = 1) in vec3 vertex_normal;
+layout (location = 2) in vec3 vertex_color;
+
+layout (location = 0) out vec3 frag_color;
+
+layout (set = 0, binding = 0) uniform ContactDemoGlobals {
+  vec4 offset_rotation;
+  vec4 tint;
+} globals;
+
+void main() {
+  float radians = globals.offset_rotation.z;
+  float cosine = cos(radians);
+  float sine = sin(radians);
+
+  mat2 rotation = mat2(
+    cosine, -sine,
+    sine, cosine
+  );
+
+  vec2 rotated = rotation * vertex_position.xy;
+  vec2 translated = rotated + globals.offset_rotation.xy;
+
+  gl_Position = camera.view_projection * vec4(translated, vertex_position.z, 1.0);
+  frag_color = vertex_color * globals.tint.xyz;
+}
+
+"#;
+
+const FRAGMENT_SHADER_SOURCE: &str = r#"
+#version 450
+
+layout (location = 0) in vec3 frag_color;
+layout (location = 0) out vec4 fragment_color;
+
+void main() {
+  fragment_color = vec4(frag_color, 1.0);
+}
+
+"#;
 ```
 
-Use a uniform type that matches the shader contract:
+The `ContactDemoUniform` mirrors the object block at set 0.
 
 ```rust
 #[repr(C)]
@@ -118,27 +231,19 @@ struct ContactDemoUniform {
 unsafe impl lambda::pod::PlainOldData for ContactDemoUniform {}
 ```
 
-The vertex shader should rotate and translate the mesh in clip space, and the
-fragment shader should output the tinted color. The real demo uses inline GLSL
-strings named `VERTEX_SHADER_SOURCE` and `FRAGMENT_SHADER_SOURCE`.
-
-After this step, the file has the immutable scene dimensions and the minimal
-GPU contract needed to draw collision state.
+The shaders use the separate view-projection matrix to fit geometry to the
+physical viewport while retaining simulation units and collision state.
 
 ### Step 3 — Add Render and Gameplay State <a name="step-3"></a>
 
-Define the render record for each body and the main component state. The key
-idea is to keep collision-derived state explicit. The tutorial is about
-responding to event transitions, so `ball_contact_active` should live alongside
-the physics handles rather than being recomputed from positions.
+Keep the floor and ball body handles and collision-derived state alongside the
+per-body render records. The render records hold geometry ranges and GPU
+resources; contact tint is derived when requested using the `tint` helper.
 
 ```rust
 struct RenderBody {
   body: RigidBody2D,
   vertices: Range<u32>,
-  tint_idle: [f32; 4],
-  tint_contact: [f32; 4],
-  highlights_contact: bool,
   uniform_buffer: Buffer,
   bind_group_id: ResourceId,
 }
@@ -159,88 +264,160 @@ pub struct CollisionEvents2DDemo {
   render_pass_id: Option<ResourceId>,
   bodies: Vec<RenderBody>,
 
+  /// Orthographic scene view shared by the entire pass.
+  camera: Option<SceneCamera>,
+  /// Current physical surface width, including zero during suspension.
   width: u32,
+  /// Current physical surface height, including zero during suspension.
   height: u32,
 }
 ```
 
-This step separates the three responsibilities in the demo:
-- `physics_world`, body handles, and impulse state drive simulation.
-- `ball_contact_active` stores gameplay state derived from events.
-- `bodies`, shaders, and pipeline handles support rendering.
+`ball_contact_active` records the event transition. The `camera` field holds
+the scene’s view independently of the physics state and the render records.
 
 ### Step 4 — Add Geometry and Event Helpers <a name="step-4"></a>
 
-Add small helpers for mesh construction and collision-event handling. The demo
-uses one combined mesh, so helper functions keep the geometry code small and
-make the tutorial easier to follow.
-
-Build triangles with these helpers:
-
-```rust
-fn push_vertex(mesh_builder: MeshBuilder, x: f32, y: f32) -> MeshBuilder {
-  return mesh_builder.with_vertex(
-    VertexBuilder::new()
-      .with_position([x, y, 0.0])
-      .with_normal([0.0, 0.0, 1.0])
-      .with_color([1.0, 1.0, 1.0])
-      .build(),
-  );
-}
-
-fn append_rectangle(
-  mesh_builder: MeshBuilder,
-  vertex_count: &mut u32,
-  half_width: f32,
-  half_height: f32,
-) -> (MeshBuilder, Range<u32>) { /* ... */ }
-
-fn append_circle(
-  mesh_builder: MeshBuilder,
-  vertex_count: &mut u32,
-  radius: f32,
-  segments: u32,
-) -> (MeshBuilder, Range<u32>) { /* ... */ }
-```
-
-Then add the event-specific helpers:
+Implement helpers for the combined floor and ball geometry and collision
+handling. The pair filter checks both event body orders. The tint helper uses
+the floor’s fixed color and selects the ball’s color from `ball_contact_active`.
+The event handler updates the gameplay state and logs transitions.
 
 ```rust
-fn is_ball_floor_event(&self, event: CollisionEvent) -> bool {
-  let is_direct_pair =
-    event.body_a == self.ball_body && event.body_b == self.floor_body;
-  let is_swapped_pair =
-    event.body_a == self.floor_body && event.body_b == self.ball_body;
+impl CollisionEvents2DDemo {
+  fn push_vertex(mesh_builder: MeshBuilder, x: f32, y: f32) -> MeshBuilder {
+    return mesh_builder.with_vertex(
+      VertexBuilder::new()
+        .with_position([x, y, 0.0])
+        .with_normal([0.0, 0.0, 1.0])
+        .with_color([1.0, 1.0, 1.0])
+        .build(),
+    );
+  }
 
-  return is_direct_pair || is_swapped_pair;
-}
+  fn append_rectangle(
+    mesh_builder: MeshBuilder,
+    vertex_count: &mut u32,
+    half_width: f32,
+    half_height: f32,
+  ) -> (MeshBuilder, Range<u32>) {
+    let start = *vertex_count;
 
-fn log_ball_floor_event(&mut self, event: CollisionEvent) {
-  match event.kind {
-    CollisionEventKind::Started => {
-      self.ball_contact_active = true;
-      // Print contact data when present.
+    let left = -half_width;
+    let right = half_width;
+    let bottom = -half_height;
+    let top = half_height;
+
+    let mesh_builder = Self::push_vertex(mesh_builder, left, bottom);
+    let mesh_builder = Self::push_vertex(mesh_builder, right, bottom);
+    let mesh_builder = Self::push_vertex(mesh_builder, right, top);
+
+    let mesh_builder = Self::push_vertex(mesh_builder, left, bottom);
+    let mesh_builder = Self::push_vertex(mesh_builder, right, top);
+    let mesh_builder = Self::push_vertex(mesh_builder, left, top);
+
+    *vertex_count += 6;
+    let end = *vertex_count;
+    return (mesh_builder, start..end);
+  }
+
+  fn append_circle(
+    mesh_builder: MeshBuilder,
+    vertex_count: &mut u32,
+    radius: f32,
+    segments: u32,
+  ) -> (MeshBuilder, Range<u32>) {
+    let start = *vertex_count;
+    let mut mesh_builder = mesh_builder;
+
+    for index in 0..segments {
+      let t0 = index as f32 / segments as f32;
+      let t1 = (index + 1) as f32 / segments as f32;
+
+      let angle0 = t0 * std::f32::consts::TAU;
+      let angle1 = t1 * std::f32::consts::TAU;
+
+      let x0 = angle0.cos() * radius;
+      let y0 = angle0.sin() * radius;
+      let x1 = angle1.cos() * radius;
+      let y1 = angle1.sin() * radius;
+
+      mesh_builder = Self::push_vertex(mesh_builder, 0.0, 0.0);
+      mesh_builder = Self::push_vertex(mesh_builder, x0, y0);
+      mesh_builder = Self::push_vertex(mesh_builder, x1, y1);
     }
-    CollisionEventKind::Ended => {
-      self.ball_contact_active = false;
-      println!("Collision Ended: ball left the floor");
+
+    *vertex_count += 3 * segments;
+    let end = *vertex_count;
+    return (mesh_builder, start..end);
+  }
+
+  fn is_ball_floor_event(&self, event: CollisionEvent) -> bool {
+    let is_direct_pair =
+      event.body_a == self.ball_body && event.body_b == self.floor_body;
+    let is_swapped_pair =
+      event.body_a == self.floor_body && event.body_b == self.ball_body;
+    return is_direct_pair || is_swapped_pair;
+  }
+
+  /// Chooses the color uploaded with the body's world transform.
+  ///
+  /// # Arguments
+  /// - `body`: The floor or the ball in this simulation.
+  ///
+  /// # Returns
+  /// A constant floor tint or the ball tint for the last contact event.
+  fn tint(&self, body: RigidBody2D) -> [f32; 4] {
+    if body == self.floor_body {
+      return [0.22, 0.22, 0.24, 1.0];
     }
+    if self.ball_contact_active {
+      return [0.95, 0.28, 0.22, 1.0];
+    }
+    return [0.22, 0.55, 0.95, 1.0];
+  }
+
+  fn log_ball_floor_event(&mut self, event: CollisionEvent) {
+    match event.kind {
+      CollisionEventKind::Started => {
+        self.ball_contact_active = true;
+
+        match (event.contact_point, event.normal, event.penetration) {
+          (Some(point), Some(normal), Some(penetration)) => {
+            println!(
+              "Collision Started: point=({:.3}, {:.3}) normal=({:.3}, {:.3}) penetration={:.4}",
+              point[0],
+              point[1],
+              normal[0],
+              normal[1],
+              penetration,
+            );
+          }
+          _ => {
+            println!("Collision Started: contact data unavailable");
+          }
+        }
+      }
+      CollisionEventKind::Ended => {
+        self.ball_contact_active = false;
+        println!("Collision Ended: ball left the floor");
+      }
+    }
+
+    return;
   }
 }
 ```
 
-The real implementation prints either a fully formatted `Started` message with
-contact point, normal, and penetration, or a fallback line when the contact
-payload is unavailable.
-
-After this step, the file has the local helpers that make the rest of the
-component implementation short and readable.
+The helper functions keep both shape construction and collision handling
+clear. `tint(body)` provides the same color selection during attachment and
+rendering.
 
 ### Step 5 — Build the Default Physics Scene <a name="step-5"></a>
 
-Implement `Default` for the component. This keeps `main()` small and makes the
-physics setup explicit in one place. The scene uses one static floor and one
-dynamic ball because a single body pair produces the cleanest event stream.
+Create a static floor and dynamic ball. Use their world positions and
+collider dimensions to set up the physics world, then compile the shader
+sources and initialize render resources and camera state.
 
 ```rust
 impl Default for CollisionEvents2DDemo {
@@ -275,50 +452,215 @@ impl Default for CollisionEvents2DDemo {
       .build(&mut physics_world, ball_body)
       .expect("Failed to create ball collider");
 
-    // Build the inline GLSL shaders here as well.
+    let mut shader_builder = ShaderBuilder::new();
+    let vertex_shader = shader_builder.build(VirtualShader::Source {
+      source: VERTEX_SHADER_SOURCE.to_string(),
+      kind: ShaderKind::Vertex,
+      entry_point: "main".to_string(),
+      name: "physics-collision-events-2d".to_string(),
+    });
+    let fragment_shader = shader_builder.build(VirtualShader::Source {
+      source: FRAGMENT_SHADER_SOURCE.to_string(),
+      kind: ShaderKind::Fragment,
+      entry_point: "main".to_string(),
+      name: "physics-collision-events-2d".to_string(),
+    });
+
+    return Self {
+      physics_world,
+      physics_accumulator_seconds: 0.0,
+      pending_launch_impulse: false,
+
+      ball_body,
+      floor_body,
+      ball_contact_active: false,
+
+      vertex_shader,
+      fragment_shader,
+      mesh: None,
+      render_pipeline_id: None,
+      render_pass_id: None,
+      bodies: Vec::new(),
+
+      camera: None,
+      width: 0,
+      height: 0,
+    };
   }
 }
 ```
 
-The demo also constructs the vertex and fragment shaders in `default()`, then
-initializes the remaining render fields to `None` or empty collections.
-
-After this step, the simulation is reproducible before any rendering code runs.
-The ball starts above the floor, settles into contact, and is ready to produce
-its first `Started` event.
+The ball begins above the floor and will settle into contact. The initial
+contact flag is false and the camera is initialized only when attaching GPU
+resources.
 
 ### Step 6 — Attach Resources and Process Events <a name="step-6"></a>
 
-Implement the component lifecycle and fixed-update loop. `on_attach()` should
-build the render pass, bind group layout, combined mesh, per-body uniform
-buffers, and render pipeline. The implementation uses one mesh for both bodies
-and stores the floor and ball vertex ranges separately.
-
-Create the two render entries like this:
+Attach the render resources. Read the physical surface size, create a camera,
+and build a combined mesh. The two render entries consist of a body handle
+and its vertex range. Give each entry an object uniform and bind group, and
+include both the body and camera layouts in the pipeline.
 
 ```rust
-let render_bodies = [
-  (
-    self.floor_body,
-    floor_vertices,
-    [0.22, 0.22, 0.24, 1.0],
-    [0.22, 0.22, 0.24, 1.0],
-    false,
-  ),
-  (
-    self.ball_body,
-    ball_vertices,
-    [0.22, 0.55, 0.95, 1.0],
-    [0.95, 0.28, 0.22, 1.0],
-    true,
-  ),
-];
+fn on_attach(
+  &mut self,
+  render_context: &mut lambda::render::RenderContext,
+) -> Result<ComponentResult, String> {
+  println!(
+    "Controls: wait for the ball to settle on the floor, then press Space to launch it."
+  );
+
+  (self.width, self.height) = render_context.surface_size();
+  let camera = SceneCamera::new(render_context)?;
+  let render_pass = RenderPassBuilder::new()
+    .with_label("physics-collision-events-2d-pass")
+    .build(
+      render_context.gpu(),
+      render_context.surface_format(),
+      render_context.depth_format(),
+    );
+
+  let layout = BindGroupLayoutBuilder::new()
+    .with_uniform(0, BindingVisibility::Vertex)
+    .build(render_context.gpu());
+
+  let attributes = vec![
+    VertexAttribute {
+      location: 0,
+      offset: 0,
+      element: VertexElement {
+        format: ColorFormat::Rgb32Sfloat,
+        offset: 0,
+      },
+    },
+    VertexAttribute {
+      location: 1,
+      offset: 0,
+      element: VertexElement {
+        format: ColorFormat::Rgb32Sfloat,
+        offset: 12,
+      },
+    },
+    VertexAttribute {
+      location: 2,
+      offset: 0,
+      element: VertexElement {
+        format: ColorFormat::Rgb32Sfloat,
+        offset: 24,
+      },
+    },
+  ];
+
+  let mut mesh_builder =
+    MeshBuilder::new().with_attributes(attributes.clone());
+  let mut vertex_count = 0_u32;
+
+  let (updated_mesh_builder, floor_vertices) = Self::append_rectangle(
+    mesh_builder,
+    &mut vertex_count,
+    FLOOR_HALF_WIDTH,
+    FLOOR_HALF_HEIGHT,
+  );
+  mesh_builder = updated_mesh_builder;
+
+  let (updated_mesh_builder, ball_vertices) =
+    Self::append_circle(mesh_builder, &mut vertex_count, BALL_RADIUS, 32);
+  mesh_builder = updated_mesh_builder;
+
+  let mesh = mesh_builder.build();
+
+  let render_bodies = [
+    (self.floor_body, floor_vertices),
+    (self.ball_body, ball_vertices),
+  ];
+
+  let mut bodies = Vec::with_capacity(render_bodies.len());
+
+  for (body, vertices) in render_bodies {
+    let position = body
+      .position(&self.physics_world)
+      .map_err(|error| error.to_string())?;
+    let rotation = body
+      .rotation(&self.physics_world)
+      .map_err(|error| error.to_string())?;
+
+    let initial_uniform = ContactDemoUniform {
+      offset_rotation: [position[0], position[1], rotation, 0.0],
+      tint: self.tint(body),
+    };
+
+    let uniform_buffer = BufferBuilder::new()
+      .with_length(std::mem::size_of::<ContactDemoUniform>())
+      .with_usage(Usage::UNIFORM)
+      .with_properties(Properties::CPU_VISIBLE)
+      .with_label("collision-events-demo-globals")
+      .build(render_context.gpu(), vec![initial_uniform])
+      .map_err(|error| error.to_string())?;
+
+    let bind_group = BindGroupBuilder::new()
+      .with_layout(&layout)
+      .with_uniform(0, &uniform_buffer, 0, None)
+      .build(render_context.gpu());
+
+    bodies.push(RenderBody {
+      body,
+      vertices,
+      uniform_buffer,
+      bind_group_id: render_context.attach_bind_group(bind_group),
+    });
+  }
+
+  let pipeline = RenderPipelineBuilder::new()
+    .with_label("physics-collision-events-2d-pipeline")
+    .with_culling(CullingMode::None)
+    .with_layouts(&[&layout, camera.layout()])
+    .with_buffer(
+      BufferBuilder::build_from_mesh(&mesh, render_context.gpu())
+        .map_err(|error| error.to_string())?,
+      mesh.attributes().to_vec(),
+    )
+    .build(
+      render_context.gpu(),
+      render_context.surface_format(),
+      render_context.depth_format(),
+      &render_pass,
+      &self.vertex_shader,
+      Some(&self.fragment_shader),
+    );
+
+  self.camera = Some(camera);
+  self.render_pass_id = Some(render_context.attach_render_pass(render_pass));
+  self.render_pipeline_id = Some(render_context.attach_pipeline(pipeline));
+  self.mesh = Some(mesh);
+  self.bodies = bodies;
+
+  return Ok(ComponentResult::Success);
+}
 ```
 
-Handle keyboard input in `on_keyboard_event()` and only arm the launch when
-the ball is already touching the floor:
+Initial per-body colors come from `tint(body)` and their transforms come from
+physics. Rendering retains a single camera and per-body resources.
+
+Subscribe to window and keyboard events. Only arm a launch on Space when the
+ball is already touching the floor.
 
 ```rust
+fn event_mask(&self) -> EventMask {
+  return EventMask::WINDOW | EventMask::KEYBOARD;
+}
+
+fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
+  match event {
+    WindowEvent::Resize { width, height } => {
+      self.width = *width;
+      self.height = *height;
+    }
+    WindowEvent::Close => {}
+  }
+
+  return Ok(());
+}
+
 fn on_keyboard_event(&mut self, event: &Key) -> Result<(), String> {
   let Key::Pressed { virtual_key, .. } = event else {
     return Ok(());
@@ -338,7 +680,8 @@ fn on_keyboard_event(&mut self, event: &Key) -> Result<(), String> {
 }
 ```
 
-Drive physics and collision events from `on_update()`:
+The resize updates physical dimensions and does not alter contact state.
+Drive the physics and event handling from a fixed-step loop.
 
 ```rust
 fn on_update(
@@ -357,11 +700,7 @@ fn on_update(
         .map_err(|error| error.to_string())?;
       self
         .ball_body
-        .apply_impulse(
-          &mut self.physics_world,
-          0.0,
-          BALL_LAUNCH_IMPULSE_Y,
-        )
+        .apply_impulse(&mut self.physics_world, 0.0, BALL_LAUNCH_IMPULSE_Y)
         .map_err(|error| error.to_string())?;
       self.pending_launch_impulse = false;
       println!("Launch impulse applied");
@@ -382,62 +721,111 @@ fn on_update(
 }
 ```
 
-Resetting the ball velocity before applying the launch impulse keeps the
-separation readable. Without that reset, the jump height depends on the exact
-velocity the solver produced while the ball was settling.
-
-After this step, the demo has its core behavior. The ball falls, emits a
-single `Started` event when contact begins, ignores `Space` until grounded,
-and emits `Ended` when the launch separates the pair.
+Resetting velocity before the launch impulse makes the separation readable.
+Drain collision events immediately after each world step and update contact
+state before the next render.
 
 ### Step 7 — Render the Bodies and Start the Runtime <a name="step-7"></a>
 
-Implement `on_render()` so each body reads its current transform from
-`PhysicsWorld2D`, writes a fresh `ContactDemoUniform`, and draws its vertex
-range. The ball is the only body that switches tint when
-`ball_contact_active` is true.
+Prepare the scene camera once using the physical viewport and camera set 1.
+Write a fresh `ContactDemoUniform` for each body using its world position,
+rotation and `tint(body.body)`. Bind the shared camera before the per-body
+set 0 groups and vertex ranges.
 
 ```rust
-let tint = if body.highlights_contact && self.ball_contact_active {
-  body.tint_contact
-} else {
-  body.tint_idle
-};
+fn on_render(
+  &mut self,
+  render_context: &mut lambda::render::RenderContext,
+) -> Vec<RenderCommand> {
+  let target = ViewportBuilder::new().build(self.width, self.height);
+  let Some((viewport, bind_camera)) =
+    self.camera.as_mut().and_then(|camera| {
+      return camera.prepare(render_context, target, 1);
+    })
+  else {
+    return Vec::new();
+  };
 
-let uniform = ContactDemoUniform {
-  offset_rotation: [position[0], position[1], rotation, 0.0],
-  tint,
-};
+  for body in self.bodies.iter() {
+    let position = body
+      .body
+      .position(&self.physics_world)
+      .expect("RigidBody2D position failed");
+    let rotation = body
+      .body
+      .rotation(&self.physics_world)
+      .expect("RigidBody2D rotation failed");
 
-body
-  .uniform_buffer
-  .write_value(render_context.gpu(), 0, &uniform);
+    let uniform = ContactDemoUniform {
+      offset_rotation: [position[0], position[1], rotation, 0.0],
+      tint: self.tint(body.body),
+    };
+
+    body
+      .uniform_buffer
+      .write_value(render_context.gpu(), 0, &uniform);
+  }
+
+  let render_pass = self.render_pass_id.expect("render pass missing");
+  let render_pipeline =
+    self.render_pipeline_id.expect("render pipeline missing");
+
+  let mut commands = vec![
+    RenderCommand::BeginRenderPass {
+      render_pass,
+      viewport,
+    },
+    RenderCommand::SetPipeline {
+      pipeline: render_pipeline,
+    },
+    bind_camera,
+    RenderCommand::BindVertexBuffer {
+      pipeline: render_pipeline,
+      buffer: 0,
+    },
+  ];
+
+  for body in self.bodies.iter() {
+    commands.push(RenderCommand::SetBindGroup {
+      set: 0,
+      group: body.bind_group_id,
+      dynamic_offsets: Vec::new(),
+    });
+    commands.push(RenderCommand::Draw {
+      vertices: body.vertices.clone(),
+      instances: 0..1,
+    });
+  }
+
+  commands.push(RenderCommand::EndRenderPass);
+  return commands;
+}
 ```
 
-Finish the file with a small `main()` that creates the runtime and window:
+The ball’s tint tracks collision events independently of viewport framing.
+When the viewport is unusable, skip the render pass and preserve the current
+simulation and contact state. Start the application runtime with the demo
+component.
 
 ```rust
 fn main() {
-  let runtime = ApplicationRuntimeBuilder::new(
-    "Physics: 2D Collision Events",
-  )
-  .with_window_configured_as(move |window_builder| {
-    return window_builder
-      .with_dimensions(WINDOW_WIDTH, WINDOW_HEIGHT)
-      .with_name("Physics: 2D Collision Events");
-  })
-  .with_component(move |runtime, demo: CollisionEvents2DDemo| {
-    return (runtime, demo);
-  })
-  .build();
+  let runtime = ApplicationRuntimeBuilder::new("Physics: 2D Collision Events")
+    .with_window_configured_as(move |window_builder| {
+      return window_builder
+        .with_dimensions(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .with_name("Physics: 2D Collision Events");
+    })
+    .with_component(move |runtime, demo: CollisionEvents2DDemo| {
+      return (runtime, demo);
+    })
+    .build();
 
   start_runtime(runtime);
 }
 ```
 
-After this step, the tutorial matches the checked-in demo. You can build and
-run the binary and observe the floor-ball collision events in the terminal and
-on screen.
+The application displays ball/floor geometry and emits the collision event
+messages described in Validation.
 
 ## Validation <a name="validation"></a>
 
@@ -466,6 +854,10 @@ Expected behavior:
   `Collision Ended: ball left the floor`.
 - When the ball lands again, a new `Collision Started:` line appears rather
   than one line every frame.
+- Resize the window while contact or flight is active, then minimize and
+  restore. The ball stays round, the floor proportional, and tint still
+  tracks event transitions.
+- Run `cargo test -p lambda-demos-physics --bin physics_collision_events_2d ball_tint_tracks_floor_contact_through_resize`.
 
 ## Notes <a name="notes"></a>
 
@@ -503,11 +895,13 @@ APIs.
 - Add a second collider to the ball body and confirm the demo still reacts to
   one body-pair event stream.
 - Change the launch impulse based on how long the ball has been grounded.
-- Extend the demo with a point query that highlights the ball when the mouse is
-  over it.
+- Extend the demo with a point query that highlights the ball when the mouse
+  is over it. Use the camera that drew the scene to convert physical pointer
+  coordinates to world coordinates before querying.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.3.0 (2026-12-22): Project collision geometry through the shared camera and derive tint from existing event state.
 - 0.2.0 (2026-04-01): Rewrite the tutorial to match the implemented
   `physics_collision_events_2d` demo and document the real build sequence.
 - 0.1.0 (2026-04-01): Initial tutorial for `physics_collision_events_2d`.

@@ -3,13 +3,13 @@ title: "Physics 2D: Falling Quad (Kinematic)"
 document_id: "physics-falling-quad-kinematic-2026-02-07"
 status: "draft"
 created: "2026-02-07T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.1.0"
+last_updated: "2026-12-22T04:18:39Z"
+version: "0.2.0"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "28.0.0"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "4b0c5abf6743788596177b3c10c3214db20ad6b1"
+winit_version: "0.29.15"
+repo_commit: "1a11b513c9dcd746086827cc7fc879f88457d415"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "physics", "2d", "fixed-timestep", "uniform-buffers"]
@@ -20,7 +20,8 @@ tags: ["tutorial", "physics", "2d", "fixed-timestep", "uniform-buffers"]
 This tutorial builds a minimal physics-enabled render demo that shows a single
 2D quad falling under gravity using a fixed-timestep update loop. The quad’s
 motion is integrated with simple kinematics and written to a uniform buffer as
-a 2D offset applied in the vertex shader.
+a world-space offset applied before orthographic projection in the vertex
+shader. A shared camera preserves the quad’s proportions across resizes.
 
 The physics world is stepped each tick to validate fixed timestep and sub-step
 behavior for an empty world. The demo does not define rigid bodies or collision
@@ -51,7 +52,7 @@ Reference implementation: `demos/physics/src/bin/physics_falling_quad.rs`.
 
 ## Goals <a name="goals"></a>
 
-- Create a new physics demos crate with physics enabled by default.
+- Use the physics demo crate with physics enabled by default.
 - Render a quad whose position is driven by a uniform offset.
 - Implement a fixed-timestep accumulator loop and integrate a falling motion
   using configured gravity and timestep values.
@@ -63,6 +64,9 @@ Reference implementation: `demos/physics/src/bin/physics_falling_quad.rs`.
 - The workspace builds: `cargo build --workspace`.
 - A machine capable of running the render demos (a compatible graphics adapter
   is required).
+
+- Complete [Basic Triangle](../../rendering/basics/basic-triangle.md) for
+  the shared camera and physical viewport setup.
 
 ## Requirements and Constraints <a name="requirements-and-constraints"></a>
 
@@ -76,40 +80,23 @@ Reference implementation: `demos/physics/src/bin/physics_falling_quad.rs`.
 
 ## Data Flow <a name="data-flow"></a>
 
-- CPU fixed ticks integrate `velocity_y` and `position_y`.
-- CPU writes the quad’s Y offset into a uniform buffer.
-- The vertex shader translates the quad by the uniform offset.
-
-ASCII diagram
-
 ```
-Frame time (variable)
-  │
-  ▼
-Accumulator (seconds)
-  │  while >= fixed_dt
-  ▼
-Fixed tick:
-  ├─ PhysicsWorld2D::step()  (empty world)
-  ├─ v += g * dt
-  └─ y += v * dt
-         │
-         ▼
-Uniform buffer write (offset.y)
-         │
-         ▼
-Vertex shader translation
+Variable frame duration → fixed timestep accumulator
+  → step empty PhysicsWorld2D → integrate velocity and position in world units
+  → clamp at floor and bounce
+
+on_render → prepare scene camera for physical viewport → write offset uniform
+  → local quad + world offset → camera view-projection → clip space
 ```
 
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Create a Physics Demos Crate <a name="step-1"></a>
 
-Create a new crate under `demos/physics/` and add it to the workspace. This
-crate isolates physics-oriented demos and defaults to having physics enabled so
-examples compile and run without extra feature flags.
+Use the existing `demos/physics/` crate in the workspace. It isolates
+physics-oriented demos and enables `physics-2d` by default.
 
-Create `demos/physics/Cargo.toml`:
+The relevant entries in `demos/physics/Cargo.toml` are:
 
 ```toml
 [package]
@@ -132,26 +119,70 @@ path = "src/bin/physics_falling_quad.rs"
 required-features = ["physics-2d"]
 ```
 
-Add `demos/physics` to the workspace members in the root `Cargo.toml`.
+The root `Cargo.toml` includes `demos/physics` in the workspace. The crate
+also exports the shared camera helper in `demos/physics/src/lib.rs`:
+
+```rust
+#[path = "../../shared/camera.rs"]
+pub mod camera;
+```
+
+This allows physics demos to share the fitted view with rendering demos.
 
 After this step, `cargo build -p lambda-demos-physics` SHOULD succeed.
 
 ### Step 2 — Runtime and Component Skeleton <a name="step-2"></a>
 
-Create `demos/physics/src/bin/physics_falling_quad.rs` with a minimal runtime
-and a `Component` that stores both physics and render state. The component owns
-an accumulator for fixed timestep stepping, the quad kinematics variables, and
-placeholders for GPU resources that will be initialized in `on_attach`.
+Create `demos/physics/src/bin/physics_falling_quad.rs`. Import physics and
+render APIs as well as the `SceneCamera` helper. Retain camera state and
+physical dimensions separately from world state and accumulated time.
 
 ```rust
 use lambda::{
   component::Component,
-  events::{EventMask, WindowEvent},
-  physics::{PhysicsWorld2D, PhysicsWorld2DBuilder},
+  events::{
+    EventMask,
+    WindowEvent,
+  },
+  physics::{
+    PhysicsWorld2D,
+    PhysicsWorld2DBuilder,
+  },
   render::{
-    buffer::Buffer,
-    mesh::Mesh,
-    shader::Shader,
+    bind::{
+      BindGroupBuilder,
+      BindGroupLayoutBuilder,
+      BindingVisibility,
+    },
+    buffer::{
+      Buffer,
+      BufferBuilder,
+      Properties,
+      Usage,
+    },
+    command::RenderCommand,
+    mesh::{
+      Mesh,
+      MeshBuilder,
+    },
+    pipeline::{
+      CullingMode,
+      RenderPipelineBuilder,
+    },
+    render_pass::RenderPassBuilder,
+    shader::{
+      Shader,
+      ShaderBuilder,
+      ShaderKind,
+      VirtualShader,
+    },
+    vertex::{
+      ColorFormat,
+      VertexAttribute,
+      VertexBuilder,
+      VertexElement,
+    },
+    viewport::ViewportBuilder,
     ResourceId,
   },
   runtime::start_runtime,
@@ -160,6 +191,7 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
 };
+use lambda_demos_physics::camera::SceneCamera;
 
 pub struct FallingQuadDemo {
   physics_world: PhysicsWorld2D,
@@ -169,15 +201,19 @@ pub struct FallingQuadDemo {
   floor_y: f32,
   restitution: f32,
 
-  vertex_shader: Option<Shader>,
-  fragment_shader: Option<Shader>,
+  vertex_shader: Shader,
+  fragment_shader: Shader,
   mesh: Option<Mesh>,
   render_pipeline_id: Option<ResourceId>,
   render_pass_id: Option<ResourceId>,
   bind_group_id: Option<ResourceId>,
   uniform_buffer: Option<Buffer>,
 
+  /// Orthographic scene view shared by the entire pass.
+  camera: Option<SceneCamera>,
+  /// Current physical surface width, including zero during suspension.
   width: u32,
+  /// Current physical surface height, including zero during suspension.
   height: u32,
 }
 
@@ -188,6 +224,20 @@ impl Default for FallingQuadDemo {
       .build()
       .expect("Failed to create PhysicsWorld2D");
 
+    let mut shader_builder = ShaderBuilder::new();
+    let vertex_shader = shader_builder.build(VirtualShader::Source {
+      source: VERTEX_SHADER_SOURCE.to_string(),
+      kind: ShaderKind::Vertex,
+      entry_point: "main".to_string(),
+      name: "physics-falling-quad".to_string(),
+    });
+    let fragment_shader = shader_builder.build(VirtualShader::Source {
+      source: FRAGMENT_SHADER_SOURCE.to_string(),
+      kind: ShaderKind::Fragment,
+      entry_point: "main".to_string(),
+      name: "physics-falling-quad".to_string(),
+    });
+
     return Self {
       physics_world,
       physics_accumulator_seconds: 0.0,
@@ -196,145 +246,63 @@ impl Default for FallingQuadDemo {
       floor_y: -0.8,
       restitution: 0.6,
 
-      vertex_shader: None,
-      fragment_shader: None,
+      vertex_shader,
+      fragment_shader,
       mesh: None,
       render_pipeline_id: None,
       render_pass_id: None,
       bind_group_id: None,
       uniform_buffer: None,
-
-      width: 1200,
-      height: 600,
+      camera: None,
+      width: 0,
+      height: 0,
     };
   }
 }
+```
 
-impl Component<ComponentResult, String> for FallingQuadDemo {
-  fn on_attach(
-    &mut self,
-    _render_context: &mut lambda::render::RenderContext,
-  ) -> Result<ComponentResult, String> {
-    return Ok(ComponentResult::Success);
-  }
+Initialize the empty physics world with gravity and a center height of 0.8
+world units. The default constructor compiles the shaders from Step 3.
+Physical dimensions start at zero and the camera is created on attachment.
 
-  fn on_detach(
-    &mut self,
-    _render_context: &mut lambda::render::RenderContext,
-  ) -> Result<ComponentResult, String> {
-    return Ok(ComponentResult::Success);
-  }
+Register the component with the application runtime.
 
-  fn event_mask(&self) -> EventMask {
-    return EventMask::WINDOW;
-  }
-
-  fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
-    if let WindowEvent::Resize { width, height } = event {
-      self.width = *width;
-      self.height = *height;
-    }
-
-    return Ok(());
-  }
-
-  fn on_update(
-    &mut self,
-    _last_frame: &std::time::Duration,
-  ) -> Result<ComponentResult, String> {
-    return Ok(ComponentResult::Success);
-  }
-
-  fn on_render(
-    &mut self,
-    _render_context: &mut lambda::render::RenderContext,
-  ) -> Vec<lambda::render::command::RenderCommand> {
-    return Vec::new();
-  }
-}
-
+```rust
 fn main() {
-  let runtime = ApplicationRuntimeBuilder::new("Physics: Falling Quad (Kinematic)")
-    .with_renderer_configured_as(|render_context_builder| {
-      return render_context_builder.with_render_timeout(1_000_000_000);
-    })
-    .with_window_configured_as(|window_builder| {
-      return window_builder
-        .with_dimensions(1200, 600)
-        .with_name("Physics Falling Quad");
-    })
-    .with_component(|runtime, demo: FallingQuadDemo| {
-      return (runtime, demo);
-    })
-    .build();
+  let runtime =
+    ApplicationRuntimeBuilder::new("Physics: Falling Quad (Kinematic)")
+      .with_renderer_configured_as(move |render_context_builder| {
+        return render_context_builder.with_render_timeout(1_000_000_000);
+      })
+      .with_window_configured_as(move |window_builder| {
+        return window_builder
+          .with_dimensions(1200, 600)
+          .with_name("Physics Falling Quad");
+      })
+      .with_component(move |runtime, demo: FallingQuadDemo| {
+        return (runtime, demo);
+      })
+      .build();
 
   start_runtime(runtime);
 }
 ```
 
-This step builds and starts the runtime. Rendering and motion are added in later
-steps.
+The runtime creates the window and calls the component hooks. World state
+stays independent of the requested logical window dimensions.
 
 ### Step 3 — Shaders and Uniform Contract <a name="step-3"></a>
 
-Define shader stages that render a colored quad and apply a translation from a
-uniform block at set 0, binding 0. The uniform contains a `vec4 offset` where
-`offset.xy` shifts the quad in clip space.
-
-```glsl
-// Vertex (GLSL 450)
-#version 450
-
-layout (location = 0) in vec3 vertex_position;
-layout (location = 1) in vec3 vertex_normal;
-layout (location = 2) in vec3 vertex_color;
-
-layout (location = 0) out vec3 frag_color;
-
-layout (set = 0, binding = 0) uniform QuadGlobals {
-  vec4 offset;
-} globals;
-
-void main() {
-  vec2 translated = vertex_position.xy + globals.offset.xy;
-  gl_Position = vec4(translated, vertex_position.z, 1.0);
-  frag_color = vertex_color;
-}
-```
-
-```glsl
-// Fragment (GLSL 450)
-#version 450
-
-layout (location = 0) in vec3 frag_color;
-layout (location = 0) out vec4 fragment_color;
-
-void main() {
-  fragment_color = vec4(frag_color, 1.0);
-}
-```
-
-Mirror the uniform block in Rust:
+Define the inline vertex and fragment shader constants. The quad’s local
+position is translated by the world-space offset in set 0, binding 0, then
+projected through the camera uniform at set 1, binding 0.
 
 ```rust
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct QuadGlobalsUniform {
-  pub offset: [f32; 4],
-}
-
-unsafe impl lambda::pod::PlainOldData for QuadGlobalsUniform {}
-```
-
-Embed the shader sources as `&str` constants and build `Shader` objects. The
-demo stores shader modules in component state so pipeline creation can borrow
-them during `on_attach`.
-
-```rust
-use lambda::render::shader::{ShaderBuilder, ShaderKind, VirtualShader};
-
 const VERTEX_SHADER_SOURCE: &str = r#"
 #version 450
+layout(set = 1, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
 
 layout (location = 0) in vec3 vertex_position;
 layout (location = 1) in vec3 vertex_normal;
@@ -348,7 +316,7 @@ layout (set = 0, binding = 0) uniform QuadGlobals {
 
 void main() {
   vec2 translated = vertex_position.xy + globals.offset.xy;
-  gl_Position = vec4(translated, vertex_position.z, 1.0);
+  gl_Position = camera.view_projection * vec4(translated, vertex_position.z, 1.0);
   frag_color = vertex_color;
 }
 
@@ -366,66 +334,39 @@ void main() {
 
 "#;
 
-fn build_shaders() -> (lambda::render::shader::Shader, lambda::render::shader::Shader) {
-  let mut shader_builder = ShaderBuilder::new();
-
-  let vertex_shader = shader_builder.build(VirtualShader::Source {
-    source: VERTEX_SHADER_SOURCE.to_string(),
-    kind: ShaderKind::Vertex,
-    entry_point: "main".to_string(),
-    name: "physics-falling-quad".to_string(),
-  });
-
-  let fragment_shader = shader_builder.build(VirtualShader::Source {
-    source: FRAGMENT_SHADER_SOURCE.to_string(),
-    kind: ShaderKind::Fragment,
-    entry_point: "main".to_string(),
-    name: "physics-falling-quad".to_string(),
-  });
-
-  return (vertex_shader, fragment_shader);
-}
+// ---------------------------- UNIFORM STRUCTURE ------------------------------
 ```
 
-Update `Default` to initialize `vertex_shader` and `fragment_shader`:
+Mirror the object uniform in Rust.
 
 ```rust
-let (vertex_shader, fragment_shader) = build_shaders();
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct QuadGlobalsUniform {
+  pub offset: [f32; 4],
+}
 
-return Self {
-  // ...
-  vertex_shader: Some(vertex_shader),
-  fragment_shader: Some(fragment_shader),
-  // ...
-};
+unsafe impl lambda::pod::PlainOldData for QuadGlobalsUniform {}
 ```
 
-This establishes a single, per-draw uniform and a stable shader contract that
-the pipeline will satisfy.
+The object uniform receives the simulated world offset. The shared camera
+layout provides the separate view-projection matrix. Together they match the
+shader interface.
 
 ### Step 4 — Quad Mesh and Render Pipeline <a name="step-4"></a>
 
-Build a quad mesh as two triangles and construct a render pipeline that binds
-the uniform at set 0. The pipeline uses three vertex attributes (position,
-normal, color) and disables culling to avoid winding issues during iteration.
+Create a centered quad mesh with the reference vertex attributes in
+`on_attach`. Initialize the camera from the physical target size. Build the
+object uniform and bind group at set 0, and include the camera layout at set 1
+when building the pipeline.
 
 ```rust
-use lambda::render::{
-  bind::{BindGroupBuilder, BindGroupLayoutBuilder, BindingVisibility},
-  buffer::{Buffer, BufferBuilder, Properties, Usage},
-  command::RenderCommand,
-  mesh::{Mesh, MeshBuilder},
-  pipeline::{CullingMode, RenderPipelineBuilder},
-  render_pass::RenderPassBuilder,
-  vertex::{ColorFormat, VertexAttribute, VertexBuilder, VertexElement},
-  viewport::ViewportBuilder,
-  ResourceId,
-};
-
 fn on_attach(
   &mut self,
   render_context: &mut lambda::render::RenderContext,
 ) -> Result<ComponentResult, String> {
+  (self.width, self.height) = render_context.surface_size();
+  let camera = SceneCamera::new(render_context)?;
   let render_pass = RenderPassBuilder::new()
     .with_label("physics-falling-quad-pass")
     .build(
@@ -471,7 +412,9 @@ fn on_attach(
   let mesh = vertices
     .iter()
     .copied()
-    .fold(MeshBuilder::new(), |builder, vertex| builder.with_vertex(vertex))
+    .fold(MeshBuilder::new(), |builder, vertex| {
+      return builder.with_vertex(vertex);
+    })
     .with_attributes(vec![
       VertexAttribute {
         location: 0,
@@ -521,13 +464,10 @@ fn on_attach(
     .with_uniform(0, &uniform_buffer, 0, None)
     .build(render_context.gpu());
 
-  let vertex_shader = self.vertex_shader.as_ref().expect("vertex shader missing");
-  let fragment_shader = self.fragment_shader.as_ref().expect("fragment shader missing");
-
   let pipeline = RenderPipelineBuilder::new()
     .with_label("physics-falling-quad-pipeline")
     .with_culling(CullingMode::None)
-    .with_layouts(&[&layout])
+    .with_layouts(&[&layout, camera.layout()])
     .with_buffer(
       BufferBuilder::build_from_mesh(&mesh, render_context.gpu())
         .map_err(|error| error.to_string())?,
@@ -538,10 +478,11 @@ fn on_attach(
       render_context.surface_format(),
       render_context.depth_format(),
       &render_pass,
-      vertex_shader,
-      Some(fragment_shader),
+      &self.vertex_shader,
+      Some(&self.fragment_shader),
     );
 
+  self.camera = Some(camera);
   self.render_pass_id = Some(render_context.attach_render_pass(render_pass));
   self.render_pipeline_id = Some(render_context.attach_pipeline(pipeline));
   self.mesh = Some(mesh);
@@ -550,60 +491,17 @@ fn on_attach(
 
   return Ok(ComponentResult::Success);
 }
-
-fn on_render(
-  &mut self,
-  render_context: &mut lambda::render::RenderContext,
-) -> Vec<RenderCommand> {
-  let viewport = ViewportBuilder::new().build(self.width, self.height);
-
-  let render_pass = self.render_pass_id.expect("render pass missing");
-  let render_pipeline = self.render_pipeline_id.expect("render pipeline missing");
-  let bind_group = self.bind_group_id.expect("bind group missing");
-
-  return vec![
-    RenderCommand::BeginRenderPass {
-      render_pass,
-      viewport: viewport.clone(),
-    },
-    RenderCommand::SetPipeline {
-      pipeline: render_pipeline,
-    },
-    RenderCommand::SetViewports {
-      start_at: 0,
-      viewports: vec![viewport.clone()],
-    },
-    RenderCommand::SetScissors {
-      start_at: 0,
-      viewports: vec![viewport.clone()],
-    },
-    RenderCommand::SetBindGroup {
-      set: 0,
-      group: bind_group,
-      dynamic_offsets: Vec::new(),
-    },
-    RenderCommand::BindVertexBuffer {
-      pipeline: render_pipeline,
-      buffer: 0,
-    },
-    RenderCommand::Draw {
-      vertices: 0..self.mesh.as_ref().unwrap().vertices().len() as u32,
-      instances: 0..1,
-    },
-    RenderCommand::EndRenderPass,
-  ];
-}
 ```
 
-After this step, `on_attach` constructs and attaches all GPU resources required
-to draw a static quad.
+The object uniform and camera binding are retained with the render resources.
+The cameras of other components have no effect on this scene. Implement
+`on_detach` as a successful no-op, as in the reference demo.
 
 ### Step 5 — Fixed-Timestep Update and Kinematics <a name="step-5"></a>
 
-Implement a fixed-timestep accumulator in `on_update` and integrate motion with
-gravity. The fixed tick reads gravity and timestep from `PhysicsWorld2D` and
-steps the physics world even though it is empty. The quad integration remains a
-separate, explicit kinematic path consistent with the current physics scope.
+Use a fixed timestep from the physics world to step the empty world and
+integrate velocity and position explicitly. Gravity and the manual bounce
+limit are in world units.
 
 ```rust
 fn on_update(
@@ -633,50 +531,114 @@ fn on_update(
 }
 ```
 
-This step produces deterministic falling motion independent of render frame
-rate. Rendering the updated position requires writing `quad_position_y` into the
-uniform buffer as described in Step 6.
+This motion is independent of render size and uses the configured timestep.
+The floor is a numerical center-height limit, not a rendered object or a
+collider in the physics world.
 
 ### Step 6 — Uniform Writes and Draw Commands <a name="step-6"></a>
 
-Write the updated quad offset into the uniform buffer each frame. This connects
-the fixed tick motion from Step 5 to the vertex shader translation.
-
-Insert the following block near the top of `on_render` (after viewport creation
-and before the command list is returned):
+Prepare the fitted scene camera at set 1 before updating the object uniform.
+Store the current world-space height in `QuadGlobalsUniform.offset`. If the
+viewport is empty or camera preparation fails, skip the render pass.
 
 ```rust
-if let Some(ref uniform_buffer) = self.uniform_buffer {
-  let value = QuadGlobalsUniform {
-    offset: [0.0, self.quad_position_y, 0.0, 0.0],
+fn on_render(
+  &mut self,
+  render_context: &mut lambda::render::RenderContext,
+) -> Vec<RenderCommand> {
+  let target = ViewportBuilder::new().build(self.width, self.height);
+  let Some((viewport, bind_camera)) =
+    self.camera.as_mut().and_then(|camera| {
+      return camera.prepare(render_context, target, 1);
+    })
+  else {
+    return Vec::new();
   };
-  uniform_buffer.write_value(render_context.gpu(), 0, &value);
+
+  if let Some(ref uniform_buffer) = self.uniform_buffer {
+    let value = QuadGlobalsUniform {
+      offset: [0.0, self.quad_position_y, 0.0, 0.0],
+    };
+    uniform_buffer.write_value(render_context.gpu(), 0, &value);
+  }
+
+  let render_pass = self.render_pass_id.expect("render pass missing");
+  let render_pipeline =
+    self.render_pipeline_id.expect("render pipeline missing");
+  let bind_group = self.bind_group_id.expect("bind group missing");
+
+  return vec![
+    RenderCommand::BeginRenderPass {
+      render_pass,
+      viewport,
+    },
+    RenderCommand::SetPipeline {
+      pipeline: render_pipeline,
+    },
+    bind_camera,
+    RenderCommand::SetBindGroup {
+      set: 0,
+      group: bind_group,
+      dynamic_offsets: Vec::new(),
+    },
+    RenderCommand::BindVertexBuffer {
+      pipeline: render_pipeline,
+      buffer: 0,
+    },
+    RenderCommand::Draw {
+      vertices: 0..self.mesh.as_ref().unwrap().vertices().len() as u32,
+      instances: 0..1,
+    },
+    RenderCommand::EndRenderPass,
+  ];
 }
 ```
 
-After this step, the quad’s motion is visible because the vertex shader reads
-the updated offset.
+The render pass binds the camera once and the object group at set 0. The
+quad’s translation follows the fixed tick state and the camera projects it
+into the physical viewport. The shader applies both operations.
 
 ### Step 7 — Resize Handling <a name="step-7"></a>
 
-Ensure `WindowEvent::Resize` updates `width` and `height` so the viewport and
-scissor match the current surface size.
+Subscribe to window events and record the resized physical dimensions,
+including zero.
 
-After this step, the quad remains visible and correctly scaled through window
-resizes.
+```rust
+fn event_mask(&self) -> EventMask {
+  return EventMask::WINDOW;
+}
+
+fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
+  match event {
+    WindowEvent::Resize { width, height } => {
+      self.width = *width;
+      self.height = *height;
+    }
+    WindowEvent::Close => {}
+  }
+
+  return Ok(());
+}
+```
+
+The next frame refits the camera and keeps the same world-space simulation
+bounds. The camera suspends the render pass on a zero-sized viewport.
 
 ## Validation <a name="validation"></a>
 
-- Build: `cargo build --workspace`
+- Build: `cargo build -p lambda-demos-physics --bin physics_falling_quad`
 - Run: `cargo run -p lambda-demos-physics --bin physics_falling_quad`
-- Expected behavior: a window opens and a small colored quad falls from the top
-  of the screen and bounces on a floor.
+- Test: `cargo test -p lambda-demos-physics --bin physics_falling_quad resize_preserves_floor_bounce`
+- Expect a square falling under gravity and bouncing at center height −0.8
+  world units. The floor is invisible. Resize the window to portrait and
+  landscape while it moves, then minimize/restore. The square stays
+  proportional and the bounce height and motion stay in world units.
 
 ## Notes <a name="notes"></a>
 
-- Coordinate system: The demo treats clip-space Y as “up” and integrates a
-  position directly in clip space. Gravity is set to a smaller magnitude than
-  real-world meters-per-second-squared to keep motion readable.
+- Coordinate system: The demo treats world-space Y as up and integrates motion
+  in world units. The camera projects into clip space for drawing. Gravity
+  is chosen to keep motion readable.
 - Backend: `PhysicsWorld2D` is enabled by `lambda-rs` feature `physics-2d`, which
   wires a platform backend (Rapier 0.32.0 in the current implementation).
 - Empty world stepping: `PhysicsWorld2D::step()` advances the backend pipeline
@@ -687,11 +649,12 @@ resizes.
 
 ## Conclusion <a name="conclusion"></a>
 
-This tutorial created a physics-oriented demo crate and implemented a falling
+This tutorial used the physics demo crate to implement a falling
 quad demo that uses a fixed-timestep accumulator loop. The implementation
 constructed a `PhysicsWorld2D` via its builder, stepped the physics world each
 tick, integrated kinematic motion using configured gravity and timestep values,
-and rendered motion by writing a uniform offset consumed by a vertex shader.
+and rendered motion by writing a world-space uniform offset consumed by
+the vertex shader and projected by the camera.
 
 ## Exercises <a name="exercises"></a>
 
@@ -709,9 +672,11 @@ and rendered motion by writing a uniform offset consumed by a vertex shader.
 - Exercise 6: Accumulator clamping
   - Add a maximum catch-up time per frame and document the behavior trade-off.
 - Exercise 7: Migration path
-  - Replace the kinematic integration with rigid bodies once a body API exists.
+  - Replace the kinematic integration with a rigid body using the
+    [Rigid Bodies](rigid-bodies-2d.md) tutorial.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.2.0 (2026-12-22): Render world-space kinematic motion through the shared camera and preserve the floor height on resize.
 - 0.1.0 (2026-02-07): Initial draft aligned with
   `demos/physics/src/bin/physics_falling_quad.rs`.
