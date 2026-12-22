@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-21T23:08:18Z"
-version: "0.1.22"
+last_updated: "2026-12-19T20:59:25Z"
+version: "0.1.21"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
+repo_commit: "0866429912b15e2385e83d0d7c1c8be22c7e671c"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input"]
@@ -19,8 +19,6 @@ tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input"]
 This document enumerates the primary Cargo features exposed by the workspace
 relevant to rendering, validation, audio, physics, and input. It defines
 defaults, relationships, and expected behavior in debug and release builds.
-See [Environment Variables](environment-variables.md) for environment settings
-read by Lambda's Rust crates.
 
 ## Table of Contents
 - [Overview](#overview)
@@ -196,8 +194,6 @@ Physics
   `rapier2d` directly via this crate.
 
 ## Changelog
-
-- 2026-12-21 (v0.1.22) — Link the environment variable catalog.
 - 0.1.21 (2026-12-19) — Document the available input features and the cost
   of axis queries and frame cleanup.
 - 0.1.20 (2026-12-19) — Limit the input section to core library features
