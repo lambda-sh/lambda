@@ -36,16 +36,7 @@ use super::Change;
 use crate::profiling::AllocationStackPolicy;
 
 thread_local! {
-  static MATCHES: Cell<bool> = const { Cell::new(false) };
   static IN_AUDIO: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Set the innermost scope match outside the allocator.
-///
-/// # Arguments
-/// - `matches` - Whether the active scope matches the configured stack filter.
-pub(in crate::profiling) fn select(matches: bool) {
-  let _ = MATCHES.try_with(|current| current.set(matches));
 }
 
 /// Restore the previous real-time exclusion across nested callbacks.
@@ -208,9 +199,10 @@ impl Store {
   /// # Arguments
   /// - `change` - Successful heap operation or skipped request to evaluate for
   ///   stack collection.
+  /// - `matches` - Whether the current lease matches the scope filter.
   #[inline]
-  pub(super) fn apply(&self, change: Change) {
-    self.observe(change, SUPPORTED, |trace, depth| {
+  pub(super) fn apply(&self, change: Change, matches: bool) {
+    self.observe(change, matches, SUPPORTED, |trace, depth| {
       trace.capture(depth).is_ok()
     });
   }
@@ -219,6 +211,7 @@ impl Store {
   ///
   /// # Arguments
   /// - `change` - Allocation outcome to test against the active policy.
+  /// - `matches` - Whether the current scope passes the name filter.
   /// - `supported` - Whether the platform provides a bounded stack walker.
   /// - `walk` - Captures addresses into a reserved trace up to the requested
   ///   depth and reports success.
@@ -226,6 +219,7 @@ impl Store {
   fn observe(
     &self,
     change: Change,
+    matches: bool,
     supported: bool,
     walk: impl FnOnce(&mut StackTrace, usize) -> bool,
   ) {
@@ -250,8 +244,7 @@ impl Store {
     }
     if bytes < self.minimum.load(Relaxed)
       || bytes > self.maximum.load(Relaxed)
-      || (self.filtered.load(Relaxed)
-        && !MATCHES.try_with(Cell::get).unwrap_or(false))
+      || (self.filtered.load(Relaxed) && !matches)
     {
       return;
     }
@@ -437,11 +430,11 @@ mod tests {
       let _outer = AudioGuard::enter();
       {
         let _inner = AudioGuard::enter();
-        store.observe(Change::Allocate(1), true, forbidden);
+        store.observe(Change::Allocate(1), false, true, forbidden);
       }
-      store.observe(Change::Replace(1, 2), true, forbidden);
+      store.observe(Change::Replace(1, 2), false, true, forbidden);
     }
-    store.observe(Change::Zeroed(2), false, forbidden);
+    store.observe(Change::Zeroed(2), false, false, forbidden);
     let mut output = None;
     publish(&mut output, policy, Some(&store), store.counts(), false);
     let report = output.unwrap();
@@ -471,7 +464,7 @@ mod tests {
       ..Default::default()
     }));
     if SUPPORTED {
-      store.observe(Change::Allocate(64), true, walk);
+      store.observe(Change::Allocate(64), false, true, walk);
       assert_eq!(calls.replace(0), 1);
     }
     store.reset(None);
@@ -483,7 +476,7 @@ mod tests {
         Change::Free(64),
         Change::Skipped,
       ] {
-        store.observe(change, true, walk);
+        store.observe(change, false, true, walk);
       }
     }
     assert_eq!(calls.get(), 0);
@@ -502,14 +495,14 @@ mod tests {
     store.reset(Some(policy));
     let forbidden =
       |_: &mut StackTrace, _: usize| -> bool { panic!("unexpected walk") };
-    store.observe(Change::Allocate(1), true, forbidden);
-    store.observe(Change::Allocate(2), true, |_, _| false);
-    store.observe(Change::Allocate(2), true, forbidden);
-    store.observe(Change::Allocate(2), true, forbidden);
+    store.observe(Change::Allocate(1), false, true, forbidden);
+    store.observe(Change::Allocate(2), false, true, |_, _| false);
+    store.observe(Change::Allocate(2), false, true, forbidden);
+    store.observe(Change::Allocate(2), false, true, forbidden);
     let counts = store.counts();
     assert_eq!((counts.eligible, counts.selected, counts.failed), (3, 2, 1));
     store.reset(None);
-    store.observe(Change::Allocate(2), true, forbidden);
+    store.observe(Change::Allocate(2), false, true, forbidden);
     assert_eq!(store.counts().eligible, 3);
   }
 }

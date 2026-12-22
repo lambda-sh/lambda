@@ -35,6 +35,30 @@ static OBSERVED: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(any(
+  feature = "profiling-allocation-scopes",
+  feature = "profiling-allocation-stacks"
+))]
+thread_local! {
+  // Heap lease, exclusive scope slot and stack filter match. No lazy allocation.
+  static ORIGIN: std::cell::Cell<(u64, usize, bool)> =
+    const { std::cell::Cell::new((0, 0, false)) };
+}
+
+/// Select the calling thread's attribution for one heap generation.
+///
+/// # Arguments
+/// - `ticket` - Generation owning the scope, or zero to clear selection.
+/// - `slot` - Exclusive scope slot, zero when unattributed.
+/// - `matches` - Whether the innermost scope passes the stack filter.
+#[cfg(any(
+  feature = "profiling-allocation-scopes",
+  feature = "profiling-allocation-stacks"
+))]
+pub(in crate::profiling) fn select(ticket: u64, slot: usize, matches: bool) {
+  let _ = ORIGIN.try_with(|origin| origin.set((ticket, slot, matches)));
+}
+
 /// Fixed storage outlives delayed requests and overlapping finalizers.
 struct Bank {
   /// Per-scope counters tied to this bank's recording.
@@ -138,10 +162,6 @@ impl Bank {
   /// - `change` - Heap operation contributing its request count and size
   ///   changes.
   fn apply(&self, change: Change) {
-    #[cfg(feature = "profiling-allocation-scopes")]
-    self.scopes.apply(change);
-    #[cfg(feature = "profiling-allocation-stacks")]
-    self.stacks.apply(change);
     #[cfg(any(
       feature = "profiling-allocation-scopes",
       feature = "profiling-allocation-stacks"
@@ -246,6 +266,20 @@ pub(super) fn finish(ticket: u64, change: Change) {
   let bank = &BANKS[ticket as usize % BANK_COUNT];
   bank.writers.fetch_add(1, SeqCst);
   if ACTIVE.load(SeqCst) == ticket && ticket != 0 {
+    #[cfg(any(
+      feature = "profiling-allocation-scopes",
+      feature = "profiling-allocation-stacks"
+    ))]
+    {
+      let (generation, _slot, _matches) =
+        ORIGIN.try_with(std::cell::Cell::get).unwrap_or_default();
+      #[cfg(feature = "profiling-allocation-scopes")]
+      bank
+        .scopes
+        .apply(change, if generation == ticket { _slot } else { 0 });
+      #[cfg(feature = "profiling-allocation-stacks")]
+      bank.stacks.apply(change, generation == ticket && _matches);
+    }
     bank.apply(change);
     bank.revision.fetch_add(1, SeqCst);
   }

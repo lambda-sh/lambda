@@ -2,7 +2,6 @@
 //! The allocator reads only a constant-initialized index and fixed counters.
 
 use std::{
-  cell::Cell,
   collections::HashMap,
   sync::{
     atomic::{
@@ -26,9 +25,6 @@ use super::Change;
 
 type Name = (Stream, &'static str);
 const UNKNOWN: usize = ALLOCATION_SCOPE_LIMIT + 1;
-thread_local! {
-  static CURRENT: Cell<usize> = const { Cell::new(0) };
-}
 
 /// Shared by registered producers. Each slot accepts a single label.
 pub(in crate::profiling) type Names = Arc<[NameSlot]>;
@@ -120,18 +116,8 @@ impl Registry {
       }
       index
     };
-    select(index);
     return index;
   }
-}
-
-/// Restore the parent slot on normal exit, early return or abandoned guards.
-///
-/// # Arguments
-/// - `index` - Previously selected attribution slot, including the unscoped or
-///   unknown slot.
-pub(in crate::profiling) fn select(index: usize) {
-  let _ = CURRENT.try_with(|current| current.set(index));
 }
 
 /// Allocation traffic charged to one scope, independent of later frees.
@@ -195,7 +181,8 @@ impl Slots {
   ///
   /// # Arguments
   /// - `change` - Allocator outcome to attribute to the current origin.
-  pub(super) fn apply(&self, change: Change) {
+  /// - `index` - Active slot or zero for an unattributed allocation.
+  pub(super) fn apply(&self, change: Change, index: usize) {
     if !self.enabled.load(Relaxed) {
       return;
     }
@@ -209,7 +196,6 @@ impl Slots {
         return;
       }
     };
-    let index = CURRENT.try_with(Cell::get).unwrap_or(UNKNOWN);
     let Some(value) = self.values.get(index) else {
       self.skip();
       return;

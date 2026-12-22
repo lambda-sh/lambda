@@ -683,6 +683,11 @@ impl Profiler {
       active::attach(
         &session,
         self,
+        #[cfg(any(
+          feature = "profiling-allocation-scopes",
+          feature = "profiling-allocation-stacks"
+        ))]
+        heap_ticket,
         #[cfg(feature = "profiling-allocation-scopes")]
         names,
         #[cfg(feature = "profiling-gpu")]

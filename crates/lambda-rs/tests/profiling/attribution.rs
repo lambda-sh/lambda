@@ -275,6 +275,70 @@ fn engine_step(root: &Path) {
   println!("verified physics origin without timings");
 }
 
+/// Keep a worker scope open across a restart that reuses its label slot.
+///
+/// # Arguments
+/// - `root` - Local directory shared by both sessions.
+///
+/// # Panics
+/// If registration or recording fails, or stale attribution survives.
+fn stale_worker(root: &Path) {
+  let builder = ProfilerBuilder::new()
+    .with_output_directory(root)
+    .with_streams(&[
+      ProfileStream::AllocationScopes,
+      #[cfg(feature = "profiling-allocation-stacks")]
+      ProfileStream::AllocationStacks,
+    ]);
+  #[cfg(feature = "profiling-allocation-stacks")]
+  let builder =
+    builder.with_allocation_stacks(profiling::AllocationStackPolicy {
+      every: 1,
+      scope: Some("old"),
+      ..Default::default()
+    });
+  let profiler = builder.build().unwrap();
+  let first = profiler.start().unwrap();
+  let barrier = Barrier::new(2);
+  let worker = profiler.clone();
+  std::thread::scope(|threads| {
+    threads.spawn(|| {
+      let _registration = worker.register_thread().unwrap();
+      let _old = profiling::scope!("old");
+      barrier.wait();
+      barrier.wait();
+
+      let request = layout(512);
+      // SAFETY: This nonzero block is released with the original layout.
+      unsafe {
+        let pointer = INSTALLED.alloc(request);
+        assert!(!pointer.is_null());
+        INSTALLED.dealloc(pointer, request);
+      }
+      barrier.wait();
+    });
+    barrier.wait();
+    first.stop().unwrap().wait().unwrap();
+    let second = profiler.start().unwrap();
+    drop(profiling::scope!("replacement"));
+    barrier.wait();
+    barrier.wait();
+    second.stop().unwrap().wait().unwrap();
+  });
+
+  let snapshot = profiler.snapshot().unwrap();
+  let mut groups = snapshot.allocation_scopes().unwrap().unwrap();
+  assert!(groups.all(|group| group.scope.is_none()));
+  assert!(snapshot
+    .allocation_scopes()
+    .unwrap()
+    .unwrap()
+    .any(|group| group.bytes >= 512));
+  #[cfg(feature = "profiling-allocation-stacks")]
+  assert_eq!(snapshot.allocation_stacks().unwrap().eligible, 0);
+  println!("verified stale worker attribution and filters");
+}
+
 /// Use distinct sessions so stale scope state cannot leak across selection.
 fn main() {
   let directory =
@@ -284,6 +348,7 @@ fn main() {
   #[cfg(feature = "profiling-allocations")]
   record(&directory, true, true);
   exhausted_registry(&directory);
+  stale_worker(&directory);
   #[cfg(all(feature = "profiling-physics", feature = "physics-2d"))]
   engine_step(&directory);
   fs::remove_dir_all(directory).unwrap();

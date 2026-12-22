@@ -206,6 +206,48 @@ mod active {
     fs::remove_dir_all(root).unwrap();
   }
 
+  /// A late guard must leave a replacement registration's first scope open.
+  #[test]
+  fn worker_guard_survives_reregistration() {
+    if run_isolated("worker_guard_survives_reregistration") {
+      return;
+    }
+    let root = std::env::temp_dir()
+      .join(format!("lambda-register-{}", std::process::id()));
+    let profiler = ProfilerBuilder::new()
+      .with_output_directory(&root)
+      .with_streams(&[ProfileStream::Application])
+      .build()
+      .unwrap();
+    let recording = profiler.start().unwrap();
+    std::thread::spawn(move || {
+      let first = profiler.register_thread().unwrap();
+      let stale = profiling::scope!("abandoned");
+      drop(first);
+
+      let _second = profiler.register_thread().unwrap();
+      let _outer = profiling::scope!("replacement");
+      drop(stale);
+      let _inner = profiling::scope!("child");
+    })
+    .join()
+    .unwrap();
+
+    let directory = recording.stop().unwrap().wait().unwrap();
+    let trace: Value = serde_json::from_reader(
+      File::open(directory.join("trace.json")).unwrap(),
+    )
+    .unwrap();
+    let events = trace["traceEvents"].as_array().unwrap();
+    let child = events
+      .iter()
+      .find(|event| event["name"] == "child")
+      .unwrap();
+    assert_eq!(child["lambda"]["parent"], 1);
+    assert!(!events.iter().any(|event| event["name"] == "abandoned"));
+    fs::remove_dir_all(root).unwrap();
+  }
+
   /// Detect accidental argument evaluation on a rejected probe.
   ///
   /// # Returns

@@ -282,8 +282,8 @@ pub(super) fn build(
 /// Scope numbers start at one, leaving zero for an inactive guard without
 /// carrying an extra tag across every instrumented call.
 pub(super) struct Token {
-  /// Recording that opened the scope, checked when the guard drops.
-  session: SessionId,
+  /// Producer registration that opened this scope, unique across sessions.
+  registration: u64,
   /// Nonzero scope identifier unique on its originating thread.
   scope: NonZeroU64,
 }
@@ -315,6 +315,12 @@ struct OpenScope {
 /// Registration may allocate, so it runs only outside application probes.
 #[derive(Clone)]
 pub(super) struct Workers {
+  /// Heap generation selected before admitting this session.
+  #[cfg(any(
+    feature = "profiling-allocation-scopes",
+    feature = "profiling-allocation-stacks"
+  ))]
+  heap_ticket: u64,
   /// Weak registration endpoint for the active recording.
   endpoint: lambda_profiler::recording::ThreadRegistrar,
   /// Shared allocation labels used by each worker's local registry.
@@ -324,6 +330,14 @@ pub(super) struct Workers {
 
 /// Thread-local recording state owned by one registered producer.
 struct State {
+  /// Heap generation selected before admitting this session.
+  #[cfg(any(
+    feature = "profiling-allocation-scopes",
+    feature = "profiling-allocation-stacks"
+  ))]
+  heap_ticket: u64,
+  /// Fresh identity for every installation, including reused workers.
+  registration: u64,
   /// Whether the thread joined as a worker rather than the recording owner.
   worker: bool,
   /// Local mapping from active scope labels to attribution slots.
@@ -385,6 +399,7 @@ thread_local! {
 /// # Arguments
 /// - `session` - Active recording to register on the calling thread.
 /// - `profiler` - Handle owning the selected streams and worker registrations.
+/// - `heap_ticket` - Generation for allocation labels and filters.
 /// - `names` - Optional allocation scope registry for builds with attribution.
 /// - `sender` - Optional endpoint for handing device submissions to the worker.
 ///
@@ -396,6 +411,11 @@ thread_local! {
 pub(super) fn attach(
   session: &ManualSession,
   profiler: &Profiler,
+  #[cfg(any(
+    feature = "profiling-allocation-scopes",
+    feature = "profiling-allocation-stacks"
+  ))]
+  heap_ticket: u64,
   #[cfg(feature = "profiling-allocation-scopes")] names: Option<
     super::allocator::scopes::Names,
   >,
@@ -403,6 +423,11 @@ pub(super) fn attach(
 ) -> Result<(), ProfilerError> {
   let workers = Workers {
     endpoint: session.registrar(),
+    #[cfg(any(
+      feature = "profiling-allocation-scopes",
+      feature = "profiling-allocation-stacks"
+    ))]
+    heap_ticket,
     #[cfg(feature = "profiling-allocation-scopes")]
     names,
   };
@@ -476,10 +501,11 @@ pub(super) fn release_worker(session: SessionId) {
       if let Some(mut state) = current.take() {
         state.abandon(0, state.now());
       }
-      #[cfg(feature = "profiling-allocation-scopes")]
-      super::allocator::scopes::select(0);
-      #[cfg(feature = "profiling-allocation-stacks")]
-      super::allocator::stacks::select(false);
+      #[cfg(any(
+        feature = "profiling-allocation-scopes",
+        feature = "profiling-allocation-stacks"
+      ))]
+      super::allocator::totals::select(0, 0, false);
     }
   });
 }
@@ -509,7 +535,28 @@ impl Workers {
       .register(name.name().unwrap_or("application"))
       .map_err(translate)?;
 
+    use std::sync::atomic::{
+      AtomicU64,
+      Ordering,
+    };
+    static NEXT_REGISTRATION: AtomicU64 = AtomicU64::new(1);
+    let registration = NEXT_REGISTRATION
+      .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        current.checked_add(1)
+      })
+      .map_err(|_| {
+        ProfilerError::Recording(
+          "producer registration identifiers exhausted".into(),
+        )
+      })?;
+
     CURRENT.replace(Some(State {
+      registration,
+      #[cfg(any(
+        feature = "profiling-allocation-scopes",
+        feature = "profiling-allocation-stacks"
+      ))]
+      heap_ticket: self.heap_ticket,
       worker: session.is_none(),
       #[cfg(feature = "profiling-allocation-scopes")]
       registry: self
@@ -560,10 +607,11 @@ pub(super) fn detach() {
     feature = "profiling-allocation-scopes"
   ))]
   super::allocator::totals::deactivate();
-  #[cfg(feature = "profiling-allocation-scopes")]
-  super::allocator::scopes::select(0);
-  #[cfg(feature = "profiling-allocation-stacks")]
-  super::allocator::stacks::select(false);
+  #[cfg(any(
+    feature = "profiling-allocation-scopes",
+    feature = "profiling-allocation-stacks"
+  ))]
+  super::allocator::totals::select(0, 0, false);
   if let Some(mut state) = CURRENT.take() {
     #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
     if state.owner.selection.enabled(Stream::Audio) {
@@ -799,27 +847,27 @@ impl State {
     return false;
   }
 
-  /// Compare names at scope boundaries, outside the allocator hook.
-  #[cfg(feature = "profiling-allocation-stacks")]
-  fn update_filter(&self) {
-    if let Some(label) =
-      self.owner.allocation_stacks.and_then(|policy| policy.scope)
-    {
-      super::allocator::stacks::select(
-        self.stack.last().is_some_and(|scope| scope.label == label),
-      );
-    }
-  }
-
-  /// Restore the previous exclusive origin without consulting the allocator.
+  /// Publish the active scope and filter together under the original lease.
   fn restore_origin(&self) {
-    #[cfg(feature = "profiling-allocation-stacks")]
-    self.update_filter();
-    #[cfg(feature = "profiling-allocation-scopes")]
-    if self.registry.is_some() {
-      super::allocator::scopes::select(
-        self.stack.last().map_or(0, |scope| scope.allocation_slot),
-      );
+    #[cfg(any(
+      feature = "profiling-allocation-scopes",
+      feature = "profiling-allocation-stacks"
+    ))]
+    if self.heap_ticket != 0 {
+      let current = self.stack.last();
+      #[cfg(feature = "profiling-allocation-scopes")]
+      let slot = current.map_or(0, |scope| scope.allocation_slot);
+      #[cfg(not(feature = "profiling-allocation-scopes"))]
+      let slot = 0;
+      #[cfg(feature = "profiling-allocation-stacks")]
+      let matches = self
+        .owner
+        .allocation_stacks
+        .and_then(|policy| policy.scope)
+        .is_some_and(|label| current.is_some_and(|scope| scope.label == label));
+      #[cfg(not(feature = "profiling-allocation-stacks"))]
+      let matches = false;
+      super::allocator::totals::select(self.heap_ticket, slot, matches);
     }
   }
 
@@ -860,12 +908,16 @@ impl State {
     let Some(identity) = NonZeroU64::new(self.next)
       .filter(|_| self.stack.len() < self.stack.capacity())
     else {
+      #[cfg(any(
+        feature = "profiling-allocation-scopes",
+        feature = "profiling-allocation-stacks"
+      ))]
+      super::allocator::totals::select(self.heap_ticket, usize::MAX, false);
       if timed {
         self.producer.report_loss(stream, start);
       }
       #[cfg(feature = "profiling-allocation-scopes")]
       if self.registry.is_some() {
-        super::allocator::scopes::select(usize::MAX);
         let time = self.now();
         self.producer.report_loss(Stream::AllocationScopes, time);
       }
@@ -876,7 +928,6 @@ impl State {
         .and_then(|policy| policy.scope)
         .is_some()
       {
-        super::allocator::stacks::select(false);
         let time = self.now();
         self.producer.report_loss(Stream::AllocationStacks, time);
       }
@@ -902,11 +953,10 @@ impl State {
       component,
       children: 0,
     });
-    #[cfg(feature = "profiling-allocation-stacks")]
-    self.update_filter();
+    self.restore_origin();
 
     return Some(Token {
-      session: self.session,
+      registration: self.registration,
       scope: identity,
     });
   }
@@ -986,7 +1036,7 @@ impl State {
 ///   stack.
 pub(super) fn exit(token: Token) {
   with_state(|state| {
-    if state.session == token.session {
+    if state.registration == token.registration {
       state.close(token);
     }
   });
