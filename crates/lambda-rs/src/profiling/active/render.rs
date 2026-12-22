@@ -61,7 +61,11 @@ fn active<T>(observe: impl FnOnce(&mut State) -> T) -> Option<T> {
     return None;
   }
   return with_state(|state| {
-    return state.owner.render.then(|| observe(state));
+    return state
+      .owner
+      .selection
+      .enabled(Stream::Render)
+      .then(|| observe(state));
   })
   .flatten();
 }
@@ -82,7 +86,12 @@ pub(crate) fn phase(name: &'static str) -> ScopeGuard {
       let component = state.stack.last().and_then(|scope| scope.component);
       #[cfg(feature = "profiling-render-detail")]
       let component = state.render_component.or(component);
-      state.open_selected(name, Stream::Render, component, state.owner.render)
+      state.open_selected(
+        name,
+        Stream::Render,
+        component,
+        state.owner.selection.enabled(Stream::Render),
+      )
     })
     .flatten(),
   );
@@ -128,7 +137,7 @@ pub(crate) fn component(
   index: usize,
 ) -> Option<Component> {
   let profiler = profiler?;
-  if !profiler.render_detail {
+  if !profiler.selection.detailed(Stream::Render) {
     return None;
   }
   return active(|state| {
@@ -186,7 +195,7 @@ fn detail(
 ) -> ScopeGuard {
   return ScopeGuard::from_token(
     active(|state| {
-      if !state.owner.render_detail {
+      if !state.owner.selection.detailed(Stream::Render) {
         return None;
       }
       let token = state.open_selected(

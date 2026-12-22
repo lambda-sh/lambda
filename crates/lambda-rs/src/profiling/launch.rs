@@ -367,7 +367,6 @@ impl ProfilerBuilder {
     self.validate_memory_settings()?;
     self.validate_capture_settings(mode)?;
     self.validate_detail_settings()?;
-    self.validate_streams()?;
 
     return Ok(mode);
   }
@@ -586,86 +585,6 @@ impl ProfilerBuilder {
     return Ok(());
   }
 
-  /// Check explicit stream selections against the compiled subsystems.
-  ///
-  /// # Returns
-  /// Success for the implicit defaults or a supported nonempty selection.
-  ///
-  /// # Errors
-  /// Reports an empty selection or the first unavailable stream.
-  fn validate_streams(&self) -> Result<(), ProfilerError> {
-    if let Some(selected) = &self.streams {
-      if selected.is_empty() {
-        return Err(ProfilerError::Invalid(
-          "select at least one profiling stream".into(),
-        ));
-      }
-
-      for stream in selected {
-        let missing = match stream {
-          ProfileStream::AllocationStacks
-            if !cfg!(feature = "profiling-allocation-stacks") =>
-          {
-            "profiling-allocation-stacks"
-          }
-          ProfileStream::AllocationScopes
-            if !cfg!(feature = "profiling-allocation-scopes") =>
-          {
-            "profiling-allocation-scopes"
-          }
-          ProfileStream::Allocations
-            if !cfg!(feature = "profiling-allocations") =>
-          {
-            "profiling-allocations"
-          }
-          ProfileStream::Resources
-            if !cfg!(feature = "profiling-resources") =>
-          {
-            "profiling-resources"
-          }
-          ProfileStream::Audio if !cfg!(feature = "profiling-audio") => {
-            "profiling-audio"
-          }
-          ProfileStream::Audio
-            if !cfg!(any(
-              feature = "audio-output-device",
-              feature = "audio-sound-buffer-wav",
-              feature = "audio-sound-buffer-vorbis",
-            )) =>
-          {
-            return Err(ProfilerError::Invalid(
-              "select an audio path with audio-output-device, \
-               audio-sound-buffer-wav or audio-sound-buffer-vorbis"
-                .into(),
-            ));
-          }
-          ProfileStream::Physics if !cfg!(feature = "physics-2d") => {
-            "physics-2d"
-          }
-          ProfileStream::Physics if !cfg!(feature = "profiling-physics") => {
-            "profiling-physics"
-          }
-          ProfileStream::Runtime if !cfg!(feature = "profiling-runtime") => {
-            "profiling-runtime"
-          }
-          ProfileStream::Render if !cfg!(feature = "profiling-render") => {
-            "profiling-render"
-          }
-          ProfileStream::Gpu if !cfg!(feature = "profiling-gpu") => {
-            "profiling-gpu"
-          }
-          _ => continue,
-        };
-
-        return Err(ProfilerError::Invalid(format!(
-          "enable the lambda-rs {missing} feature to record {stream:?}"
-        )));
-      }
-    }
-
-    return Ok(());
-  }
-
   /// With no list, availability is implicit. Heap streams still need opt-in.
   ///
   /// # Arguments
@@ -673,10 +592,218 @@ impl ProfilerBuilder {
   ///
   /// # Returns
   /// True when the selection is implicit or explicitly contains this stream.
-  pub(super) fn selected(&self, stream: ProfileStream) -> bool {
+  fn selected(&self, stream: ProfileStream) -> bool {
     return self
       .streams
       .as_ref()
       .is_none_or(|list| list.contains(&stream));
+  }
+}
+
+/// Runtime selection resolved after validating explicit requests. Bit positions
+/// are local to this process and never form part of the recording format.
+#[cfg(feature = "profiling-core")]
+#[derive(Clone, Copy, Default)]
+pub(super) struct Selection {
+  /// Enabled streams, including those that also supply detail.
+  enabled: u16,
+  /// Subset with detailed probes explicitly selected.
+  detail: u16,
+}
+
+#[cfg(feature = "profiling-core")]
+impl Selection {
+  /// Order used for metadata and published stream coverage.
+  const ORDER: [ProfileStream; 10] = [
+    ProfileStream::Application,
+    ProfileStream::Allocations,
+    ProfileStream::AllocationScopes,
+    ProfileStream::AllocationStacks,
+    ProfileStream::Resources,
+    ProfileStream::Audio,
+    ProfileStream::Physics,
+    ProfileStream::Render,
+    ProfileStream::Runtime,
+    ProfileStream::Gpu,
+  ];
+
+  /// Combine compiled capabilities with the validated launch policy.
+  ///
+  /// # Arguments
+  /// - `builder` - Checked capture settings and optional stream restrictions.
+  ///
+  /// # Returns
+  /// The effective standard and detailed measurements for every session.
+  ///
+  /// # Errors
+  /// Rejects empty lists and requests for unavailable engine features.
+  pub(super) fn resolve(
+    builder: &ProfilerBuilder,
+  ) -> Result<Self, ProfilerError> {
+    use ProfileStream::{
+      AllocationScopes,
+      AllocationStacks,
+      Allocations,
+      Audio,
+      Gpu,
+      Physics,
+      Render,
+      Resources,
+      Runtime,
+    };
+
+    let explicit = builder.streams.is_some();
+    if builder.streams.as_ref().is_some_and(Vec::is_empty) {
+      return Err(ProfilerError::Invalid(
+        "select at least one profiling stream".into(),
+      ));
+    }
+
+    let mut selection = Self::default();
+    for stream in Self::ORDER {
+      if !builder.selected(stream) {
+        continue;
+      }
+
+      let missing = match stream {
+        AllocationStacks if !cfg!(feature = "profiling-allocation-stacks") => {
+          Some("profiling-allocation-stacks")
+        }
+        AllocationScopes if !cfg!(feature = "profiling-allocation-scopes") => {
+          Some("profiling-allocation-scopes")
+        }
+        Allocations if !cfg!(feature = "profiling-allocations") => {
+          Some("profiling-allocations")
+        }
+        Resources if !cfg!(feature = "profiling-resources") => {
+          Some("profiling-resources")
+        }
+        Audio if !cfg!(feature = "profiling-audio") => Some("profiling-audio"),
+        Audio
+          if !cfg!(any(
+            feature = "audio-output-device",
+            feature = "audio-sound-buffer-wav",
+            feature = "audio-sound-buffer-vorbis",
+          )) =>
+        {
+          if explicit {
+            return Err(ProfilerError::Invalid(
+              "select an audio path with audio-output-device, \
+               audio-sound-buffer-wav or audio-sound-buffer-vorbis"
+                .into(),
+            ));
+          }
+          continue;
+        }
+        Physics if !cfg!(feature = "physics-2d") => Some("physics-2d"),
+        Physics if !cfg!(feature = "profiling-physics") => {
+          Some("profiling-physics")
+        }
+        Runtime if !cfg!(feature = "profiling-runtime") => {
+          Some("profiling-runtime")
+        }
+        Render if !cfg!(feature = "profiling-render") => {
+          Some("profiling-render")
+        }
+        Gpu if !cfg!(feature = "profiling-gpu") => Some("profiling-gpu"),
+        _ => None,
+      };
+      if let Some(missing) = missing {
+        if explicit {
+          return Err(ProfilerError::Invalid(format!(
+            "enable the lambda-rs {missing} feature to record {stream:?}"
+          )));
+        }
+        continue;
+      }
+
+      let selected = match stream {
+        AllocationScopes => explicit,
+        AllocationStacks => explicit || builder.allocation_stacks.is_some(),
+        Allocations => builder.allocation_totals.unwrap_or(explicit),
+        _ => true,
+      };
+      if selected {
+        let bit = 1 << super::snapshot::source(stream) as u8;
+        selection.enabled |= bit;
+        if builder.detail.contains(&stream) {
+          selection.detail |= bit;
+        }
+      }
+    }
+    return Ok(selection);
+  }
+
+  /// Test a prepared source without consulting launch settings.
+  ///
+  /// # Arguments
+  /// - `stream` - Recorder stream owning the probe.
+  ///
+  /// # Returns
+  /// True if the source is enabled, including detailed measurements.
+  #[inline]
+  pub(super) fn enabled(self, stream: lambda_profiler::Stream) -> bool {
+    return self.enabled & (1 << stream as u8) != 0;
+  }
+
+  /// Check for an explicit request to collect additional detail.
+  ///
+  /// # Arguments
+  /// - `stream` - Recorder stream owning the additional probe.
+  ///
+  /// # Returns
+  /// True only for enabled streams with detail selected.
+  #[inline]
+  pub(super) fn detailed(self, stream: lambda_profiler::Stream) -> bool {
+    return self.detail & (1 << stream as u8) != 0;
+  }
+
+  /// Produce the session dictionary in stable order during preparation.
+  ///
+  /// # Returns
+  /// Enabled streams followed by their selected subset with detail.
+  pub(super) fn metadata(
+    self,
+  ) -> (Vec<lambda_profiler::Stream>, Vec<lambda_profiler::Stream>) {
+    let enabled: Vec<_> = Self::ORDER
+      .into_iter()
+      .map(super::snapshot::source)
+      .filter(|stream| self.enabled(*stream))
+      .collect();
+    let detail = enabled
+      .iter()
+      .copied()
+      .filter(|stream| self.detailed(*stream))
+      .collect();
+    return (enabled, detail);
+  }
+}
+
+/// Ensure metadata and probe selection agree even with duplicate requests.
+#[cfg(all(test, feature = "profiling-runtime-detail"))]
+#[test]
+fn effective_streams_are_unique_and_heap_requires_opt_in() {
+  use lambda_profiler::Stream;
+
+  let profiler = ProfilerBuilder::new()
+    .with_streams(&[ProfileStream::Runtime, ProfileStream::Runtime])
+    .with_detail(&[ProfileStream::Runtime, ProfileStream::Runtime])
+    .build()
+    .unwrap();
+  assert!(profiler.selection.enabled(Stream::Runtime));
+  assert!(profiler.selection.detailed(Stream::Runtime));
+  assert!(!profiler.selection.enabled(Stream::Application));
+  assert_eq!(profiler.config.metadata.streams, [Stream::Runtime]);
+  assert_eq!(profiler.config.metadata.detail, [Stream::Runtime]);
+
+  let defaults = ProfilerBuilder::new().build().unwrap();
+  assert!(defaults.config.metadata.detail.is_empty());
+  for stream in [
+    Stream::Allocations,
+    Stream::AllocationScopes,
+    Stream::AllocationStacks,
+  ] {
+    assert!(!defaults.selection.enabled(stream));
+    assert!(!defaults.config.metadata.streams.contains(&stream));
   }
 }

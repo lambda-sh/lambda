@@ -44,7 +44,7 @@ pub(crate) fn phase(name: &'static str) -> ScopeGuard {
         name,
         Stream::Audio,
         component,
-        state.owner.audio,
+        state.owner.selection.enabled(Stream::Audio),
       );
     })
     .flatten(),
@@ -61,7 +61,8 @@ pub(crate) fn phase(name: &'static str) -> ScopeGuard {
 #[cfg(all(feature = "audio-playback", feature = "profiling-audio-detail"))]
 pub(crate) fn operation(name: &'static str) -> ScopeGuard {
   if !ManualSession::is_reserved()
-    || !with_state(|state| state.owner.audio_detail).unwrap_or(false)
+    || !with_state(|state| state.owner.selection.detailed(Stream::Audio))
+      .unwrap_or(false)
   {
     return ScopeGuard::inactive();
   }
@@ -80,7 +81,7 @@ pub(crate) fn command(play: bool, accepted: bool) {
     return;
   }
   with_state(|state| {
-    if !state.owner.audio {
+    if !state.owner.selection.enabled(Stream::Audio) {
       return;
     }
     let time = state.now();

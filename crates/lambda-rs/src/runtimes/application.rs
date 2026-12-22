@@ -957,7 +957,7 @@ impl ApplicationRuntime {
     let renderer = renderer.with_draw_timestamps(
       profiler
         .as_ref()
-        .is_some_and(|handle| handle.gpu_detail && handle.request_timestamps),
+        .is_some_and(|handle| handle.request_draw_timestamps()),
     );
     let render_context = match renderer.build(&window) {
       Ok(ctx) => ctx,

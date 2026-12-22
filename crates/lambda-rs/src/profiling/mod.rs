@@ -412,67 +412,24 @@ pub struct Profiler {
   history: Option<lambda_profiler::recording::HistoryLimits>,
   /// Validated capture mode used when a recording starts.
   mode: CaptureMode,
-  /// Whether application scopes, counters and markers are active.
+  /// Immutable stream and detail selection shared by all probes.
   #[cfg(feature = "profiling-core")]
-  application: bool,
-  /// Whether the allocator should count requests and bytes.
-  #[cfg(feature = "profiling-allocations")]
-  allocation_totals: bool,
-  /// Whether to attribute allocation volume to the active scope.
-  #[cfg(feature = "profiling-allocation-scopes")]
-  allocation_scopes: bool,
+  selection: launch::Selection,
   /// Active stack selection policy, absent when stack collection is off.
   #[cfg(feature = "profiling-allocation-stacks")]
   allocation_stacks: Option<AllocationStackPolicy>,
   /// Process sampling interval, absent when sampling is disabled.
   #[cfg(feature = "profiling-resources")]
   process_interval: Option<std::time::Duration>,
-  /// Whether to collect rendering measurements on the calling thread.
-  #[cfg(feature = "profiling-render")]
-  render: bool,
-  /// Whether to record audio activity for this configuration.
-  #[cfg(all(
-    feature = "profiling-audio",
-    any(
-      feature = "audio-output-device",
-      feature = "audio-sound-buffer-wav",
-      feature = "audio-sound-buffer-vorbis"
-    )
-  ))]
-  audio: bool,
-  /// Whether to time individual playback operations.
-  #[cfg(all(feature = "profiling-audio-detail", feature = "audio-playback"))]
-  audio_detail: bool,
-  /// Whether to record simulation steps and collision statistics.
-  #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
-  physics: bool,
-  /// Whether to time physics substeps and queries.
-  #[cfg(all(feature = "physics-2d", feature = "profiling-physics-detail"))]
-  physics_detail: bool,
-  /// Whether to record individual rendering commands.
-  #[cfg(feature = "profiling-render-detail")]
-  render_detail: bool,
   /// Whether to retain render error diagnostics.
   #[cfg(feature = "profiling-render-errors")]
   render_errors: bool,
-  /// Whether to measure frame pacing and component phases.
-  #[cfg(feature = "profiling-runtime")]
-  runtime: bool,
-  /// Whether to time individual runtime operations.
-  #[cfg(feature = "profiling-runtime-detail")]
-  runtime_detail: bool,
   /// Trigger settings for automatic capture, absent in other modes.
   #[cfg(feature = "profiling-runtime")]
   automatic: Option<active::HitchPolicy>,
-  /// Whether to collect device timings for submitted work.
-  #[cfg(feature = "profiling-gpu")]
-  gpu: bool,
   /// Whether device setup should request optional timestamp features.
   #[cfg(feature = "profiling-gpu")]
   pub(crate) request_timestamps: bool,
-  /// Whether to request and record individual draw timestamps.
-  #[cfg(feature = "profiling-gpu-detail")]
-  pub(crate) gpu_detail: bool,
 }
 
 /// Registration for the calling worker. Drop it after the last probe on
@@ -579,20 +536,14 @@ impl Profiler {
     return self.start().map(Some);
   }
 
-  /// Check whether this build and session both select heap totals.
+  /// Check whether renderer setup should request individual draw queries.
   ///
   /// # Returns
-  /// True when allocation counts and byte totals are enabled.
-  #[cfg(any(
-    feature = "profiling-allocations",
-    feature = "profiling-allocation-stacks",
-    feature = "profiling-allocation-scopes"
-  ))]
-  fn track_totals(&self) -> bool {
-    #[cfg(feature = "profiling-allocations")]
-    return self.allocation_totals;
-    #[cfg(not(feature = "profiling-allocations"))]
-    return false;
+  /// True when both device timestamps and draw detail are enabled.
+  #[cfg(feature = "profiling-gpu-detail")]
+  pub(crate) fn request_draw_timestamps(&self) -> bool {
+    return self.request_timestamps
+      && self.selection.detailed(lambda_profiler::Stream::Gpu);
   }
 
   /// Check whether the session needs the allocator hook.
@@ -605,15 +556,10 @@ impl Profiler {
     feature = "profiling-allocation-scopes"
   ))]
   fn track_heap(&self) -> bool {
-    #[cfg(feature = "profiling-allocation-scopes")]
-    if self.allocation_scopes {
-      return true;
-    }
-    #[cfg(feature = "profiling-allocation-stacks")]
-    if self.allocation_stacks.is_some() {
-      return true;
-    }
-    return self.track_totals();
+    use lambda_profiler::Stream;
+    return self.selection.enabled(Stream::Allocations)
+      || self.selection.enabled(Stream::AllocationScopes)
+      || self.selection.enabled(Stream::AllocationStacks);
   }
 
   /// Start a recording and attach the calling thread.
@@ -651,7 +597,10 @@ impl Profiler {
       let opening = allocator::startup::STARTUP.read();
 
       #[cfg(feature = "profiling-allocation-scopes")]
-      let names = self.allocation_scopes.then(allocator::scopes::names);
+      let names = self
+        .selection
+        .enabled(lambda_profiler::Stream::AllocationScopes)
+        .then(allocator::scopes::names);
       #[cfg(any(
         feature = "profiling-allocations",
         feature = "profiling-allocation-stacks",
@@ -659,7 +608,7 @@ impl Profiler {
       ))]
       let (heap_ticket, heap) = if self.track_heap() {
         let (ticket, source) = allocator::totals::prepare(
-          self.track_totals(),
+          self.selection.enabled(lambda_profiler::Stream::Allocations),
           #[cfg(feature = "profiling-heap-baseline")]
           opening,
           #[cfg(feature = "profiling-allocation-scopes")]
@@ -680,7 +629,11 @@ impl Profiler {
 
       let clock = lambda_platform::time::nanosecond_clock();
       #[cfg(feature = "profiling-gpu")]
-      let (sender, source) = self.gpu.then(gpu::channel).unzip();
+      let (sender, source) = self
+        .selection
+        .enabled(lambda_profiler::Stream::Gpu)
+        .then(gpu::channel)
+        .unzip();
       #[cfg(feature = "profiling-gpu")]
       let source = source.map(|source| {
         Box::new(source) as Box<dyn lambda_profiler::recording::GpuSource>
@@ -688,49 +641,14 @@ impl Profiler {
       #[cfg(not(feature = "profiling-gpu"))]
       let source = None;
 
-      let streams: Vec<_> = [
-        (ProfileStream::Application, self.application),
-        #[cfg(feature = "profiling-allocations")]
-        (ProfileStream::Allocations, self.allocation_totals),
-        #[cfg(feature = "profiling-allocation-scopes")]
-        (ProfileStream::AllocationScopes, self.allocation_scopes),
-        #[cfg(feature = "profiling-allocation-stacks")]
-        (
-          ProfileStream::AllocationStacks,
-          self.allocation_stacks.is_some(),
-        ),
-        #[cfg(feature = "profiling-resources")]
-        (ProfileStream::Resources, self.process_interval.is_some()),
-        #[cfg(all(
-          feature = "profiling-audio",
-          any(
-            feature = "audio-output-device",
-            feature = "audio-sound-buffer-wav",
-            feature = "audio-sound-buffer-vorbis"
-          )
-        ))]
-        (ProfileStream::Audio, self.audio),
-        #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
-        (ProfileStream::Physics, self.physics),
-        #[cfg(feature = "profiling-render")]
-        (ProfileStream::Render, self.render),
-        #[cfg(feature = "profiling-runtime")]
-        (ProfileStream::Runtime, self.runtime),
-        #[cfg(feature = "profiling-gpu")]
-        (ProfileStream::Gpu, self.gpu),
-      ]
-      .into_iter()
-      .filter(|(_, enabled)| *enabled)
-      .map(|(stream, _)| snapshot::source(stream))
-      .collect();
-
       #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
-      let (registration, samples) = if self.audio {
-        let (registration, source) = audio::callback::prepare()?;
-        (Some(registration), Some(source))
-      } else {
-        (None, None)
-      };
+      let (registration, samples) =
+        if self.selection.enabled(lambda_profiler::Stream::Audio) {
+          let (registration, source) = audio::callback::prepare()?;
+          (Some(registration), Some(source))
+        } else {
+          (None, None)
+        };
       #[cfg(not(all(
         feature = "profiling-audio",
         feature = "audio-output-device"
@@ -752,7 +670,7 @@ impl Profiler {
         (*self.config).clone(),
         clock,
         source,
-        Some((&self.snapshots, &streams)),
+        Some((&self.snapshots, &self.config.metadata.streams)),
         self.history,
         lambda_profiler::recording::BackgroundSources {
           callbacks: samples,
@@ -776,7 +694,6 @@ impl Profiler {
         registration.activate(session.clock());
       }
       // Release setup storage before opening the heap measurement window.
-      drop(streams);
 
       #[cfg(any(
         feature = "profiling-allocations",

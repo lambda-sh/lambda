@@ -63,7 +63,6 @@ pub(super) use pacing::HitchPolicy;
 use super::{
   translate,
   CounterAggregation,
-  ProfileStream,
   Profiler,
   ProfilerBuilder,
   ProfilerError,
@@ -140,47 +139,19 @@ pub(super) fn build(
   let context = &builder.context;
   validate_context(context)?;
 
-  let application = builder.selected(ProfileStream::Application);
+  let selection = super::launch::Selection::resolve(&builder)?;
+  let (streams, detail) = selection.metadata();
   #[cfg(feature = "profiling-allocation-stacks")]
-  let allocation_stacks = builder.allocation_stacks.or_else(|| {
-    return (builder.streams.is_some()
-      && builder.selected(ProfileStream::AllocationStacks))
-    .then(super::AllocationStackPolicy::default);
-  });
-  #[cfg(feature = "profiling-allocation-scopes")]
-  let allocation_scopes = builder.streams.is_some()
-    && builder.selected(ProfileStream::AllocationScopes);
-  #[cfg(feature = "profiling-allocations")]
-  let allocation_totals = builder.allocation_totals.unwrap_or_else(|| {
-    return builder.streams.is_some()
-      && builder.selected(ProfileStream::Allocations);
-  });
-
-  #[cfg(all(
-    feature = "profiling-audio",
-    any(
-      feature = "audio-output-device",
-      feature = "audio-sound-buffer-wav",
-      feature = "audio-sound-buffer-vorbis"
-    )
-  ))]
-  let audio = builder.selected(ProfileStream::Audio);
-  #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
-  let physics = builder.selected(ProfileStream::Physics);
-  #[cfg(feature = "profiling-render")]
-  let render = builder.selected(ProfileStream::Render);
-  #[cfg(feature = "profiling-runtime")]
-  let runtime = builder.selected(ProfileStream::Runtime);
-  #[cfg(feature = "profiling-gpu")]
-  let gpu = builder.selected(ProfileStream::Gpu);
+  let allocation_stacks = selection
+    .enabled(Stream::AllocationStacks)
+    .then(|| builder.allocation_stacks.unwrap_or_default());
 
   #[cfg(feature = "profiling-resources")]
-  let process_interval =
-    builder.selected(ProfileStream::Resources).then(|| {
-      return builder
-        .process_interval
-        .unwrap_or(std::time::Duration::from_secs(1));
-    });
+  let process_interval = selection.enabled(Stream::Resources).then(|| {
+    return builder
+      .process_interval
+      .unwrap_or(std::time::Duration::from_secs(1));
+  });
 
   #[cfg(feature = "profiling-runtime")]
   let automatic =
@@ -205,12 +176,8 @@ pub(super) fn build(
       resolution: context.resolution,
       presentation: context.presentation.clone(),
       mode: format!("{mode:?}").to_ascii_lowercase(),
-      detail: builder
-        .detail
-        .iter()
-        .copied()
-        .map(super::snapshot::source)
-        .collect(),
+      streams,
+      detail,
       #[cfg(feature = "profiling-runtime")]
       threshold_ns: automatic.map(|policy| policy.threshold_ns),
       #[cfg(feature = "profiling-runtime")]
@@ -233,31 +200,32 @@ pub(super) fn build(
   }
 
   let mut registry = Registry::default();
-  registry.application(builder.counters, application)?;
+  registry
+    .application(builder.counters, selection.enabled(Stream::Application))?;
 
   #[cfg(feature = "profiling-runtime")]
-  if runtime {
+  if selection.enabled(Stream::Runtime) {
     for &(key, unit, rule) in runtime::COUNTERS {
       registry.register(Stream::Runtime, key, unit, rule)?;
     }
   }
 
   #[cfg(feature = "profiling-render")]
-  if render {
+  if selection.enabled(Stream::Render) {
     for &(key, unit, rule) in render::COUNTERS {
       registry.register(Stream::Render, key, unit, rule)?;
     }
   }
 
   #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
-  if physics {
+  if selection.enabled(Stream::Physics) {
     for &(key, unit, rule) in physics::COUNTERS {
       registry.register(Stream::Physics, key, unit, rule)?;
     }
   }
 
   #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
-  if audio {
+  if selection.enabled(Stream::Audio) {
     for &(key, unit, rule) in audio::COUNTERS {
       registry.register(Stream::Audio, key, unit, rule)?;
     }
@@ -279,7 +247,7 @@ pub(super) fn build(
   }
 
   #[cfg(feature = "profiling-allocations")]
-  if allocation_totals {
+  if selection.enabled(Stream::Allocations) {
     for (key, unit) in lambda_profiler::recording::HEAP_METRICS {
       registry.register(Stream::Allocations, key, unit, Aggregation::Last)?;
     }
@@ -289,40 +257,13 @@ pub(super) fn build(
   config.validate_limits().map_err(translate)?;
 
   return Ok(Profiler {
-    #[cfg(feature = "profiling-allocations")]
-    allocation_totals,
-    #[cfg(feature = "profiling-allocation-scopes")]
-    allocation_scopes,
+    selection,
     #[cfg(feature = "profiling-allocation-stacks")]
     allocation_stacks,
     #[cfg(feature = "profiling-resources")]
     process_interval,
-    #[cfg(all(
-      feature = "profiling-audio",
-      any(
-        feature = "audio-output-device",
-        feature = "audio-sound-buffer-wav",
-        feature = "audio-sound-buffer-vorbis"
-      )
-    ))]
-    audio,
-    #[cfg(all(
-      feature = "profiling-audio-detail",
-      feature = "audio-playback"
-    ))]
-    audio_detail: builder.detail.contains(&ProfileStream::Audio),
-    #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
-    physics,
-    #[cfg(all(feature = "physics-2d", feature = "profiling-physics-detail"))]
-    physics_detail: builder.detail.contains(&ProfileStream::Physics),
-    #[cfg(feature = "profiling-render")]
-    render,
-    #[cfg(feature = "profiling-render-detail")]
-    render_detail: builder.detail.contains(&ProfileStream::Render),
     #[cfg(feature = "profiling-render-errors")]
     render_errors: builder.render_errors,
-    #[cfg(feature = "profiling-runtime-detail")]
-    runtime_detail: builder.detail.contains(&ProfileStream::Runtime),
     config: config.into(),
     workers: Default::default(),
     snapshots: lambda_profiler::recording::Snapshots::default(),
@@ -330,17 +271,10 @@ pub(super) fn build(
     #[cfg(feature = "profiling-runtime")]
     automatic,
     mode,
-    application,
-    #[cfg(feature = "profiling-runtime")]
-    runtime,
     #[cfg(feature = "profiling-gpu")]
-    gpu,
-    #[cfg(feature = "profiling-gpu")]
-    request_timestamps: gpu
+    request_timestamps: selection.enabled(Stream::Gpu)
       && mode != super::CaptureMode::Off
       && !builder.disable_timestamps,
-    #[cfg(feature = "profiling-gpu-detail")]
-    gpu_detail: builder.detail.contains(&ProfileStream::Gpu),
   });
 }
 
@@ -632,7 +566,7 @@ pub(super) fn detach() {
   super::allocator::stacks::select(false);
   if let Some(mut state) = CURRENT.take() {
     #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
-    if state.owner.audio {
+    if state.owner.selection.enabled(Stream::Audio) {
       audio::callback::deactivate();
     }
     let time = state.now();
@@ -688,7 +622,10 @@ pub(super) fn save_recent(
 /// # Returns
 /// True if the current registration accepts application counters and markers.
 pub(super) fn enabled() -> bool {
-  return application_state(|state| state.owner.application).unwrap_or(false);
+  return application_state(|state| {
+    state.owner.selection.enabled(Stream::Application)
+  })
+  .unwrap_or(false);
 }
 
 /// Scope labels can be active independently of application
@@ -699,7 +636,7 @@ pub(super) fn enabled() -> bool {
 /// thread.
 pub(super) fn scopes_enabled() -> bool {
   return application_state(|state| {
-    state.owner.application || state.attributing()
+    state.owner.selection.enabled(Stream::Application) || state.attributing()
   })
   .unwrap_or(false);
 }
@@ -811,7 +748,7 @@ impl State {
 /// - `value` - Counter reading, or `None` to record an instant marker.
 pub(super) fn sample(label: &'static str, value: Option<f64>) {
   with_state(|state| {
-    if !state.owner.application {
+    if !state.owner.selection.enabled(Stream::Application) {
       return;
     }
     let payload = value.map_or(Payload::Marker, Payload::Counter);
@@ -834,7 +771,7 @@ pub(super) fn enter(label: &'static str) -> Option<Token> {
       label,
       Stream::Application,
       component,
-      state.owner.application,
+      state.owner.selection.enabled(Stream::Application),
     );
   })
   .flatten();
@@ -1086,7 +1023,7 @@ impl RuntimeFrame {
       if state.frame.is_some() {
         state.submission += 1;
         #[cfg(feature = "profiling-runtime")]
-        if state.owner.runtime {
+        if state.owner.selection.enabled(Stream::Runtime) {
           state.submitted();
         }
       }
@@ -1130,9 +1067,9 @@ impl RuntimeFrame {
             "runtime.frame_work",
             Stream::Runtime,
             None,
-            state.owner.runtime,
+            state.owner.selection.enabled(Stream::Runtime),
           );
-          if state.owner.runtime {
+          if state.owner.selection.enabled(Stream::Runtime) {
             state.start_update(policy);
           }
         }
@@ -1156,7 +1093,7 @@ impl RuntimeFrame {
     if let Some(profiler) = profiler {
       with_state(|state| {
         if std::sync::Arc::ptr_eq(&profiler.config, &state.owner.config)
-          && state.owner.runtime
+          && state.owner.selection.enabled(Stream::Runtime)
         {
           state.pacing.suspend(suspended);
           let label = if suspended {
@@ -1194,7 +1131,7 @@ impl RuntimeFrame {
           name,
           Stream::Runtime,
           Some(index + 1),
-          state.owner.runtime,
+          state.owner.selection.enabled(Stream::Runtime),
         );
       })
       .flatten();
@@ -1218,7 +1155,7 @@ impl Drop for RuntimeFrame {
         if state.session == session {
           #[cfg(feature = "profiling-runtime")]
           if let Some(token) = state.frame_scope.take() {
-            if state.owner.runtime {
+            if state.owner.selection.enabled(Stream::Runtime) {
               let end = state.now();
               state.pacing.complete(end.0);
               state.close_at(token, end);
@@ -1241,7 +1178,10 @@ mod tests {
   use serde_json::Value;
 
   use super::*;
-  use crate::profiling;
+  use crate::{
+    profiling,
+    profiling::ProfileStream,
+  };
 
   /// Keep default and custom trigger durations identical in frame pacing
   /// and in the metadata that explains a capture after the session ends.

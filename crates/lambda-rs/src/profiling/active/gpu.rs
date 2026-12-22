@@ -219,7 +219,7 @@ impl Submission {
       };
 
       #[cfg(feature = "profiling-gpu-detail")]
-      if state.owner.gpu_detail {
+      if state.owner.selection.detailed(Stream::Gpu) {
         encoder.enable_draw_timestamps();
       }
       return Some(Self {
@@ -231,7 +231,11 @@ impl Submission {
         labels: std::array::from_fn(|_| None),
         count: 0,
         #[cfg(feature = "profiling-gpu-detail")]
-        draw_support: state.owner.gpu_detail.then(|| draw_support(graphics)),
+        draw_support: state
+          .owner
+          .selection
+          .detailed(Stream::Gpu)
+          .then(|| draw_support(graphics)),
         unavailable,
         readback: None,
       });

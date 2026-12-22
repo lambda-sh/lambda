@@ -157,7 +157,9 @@ fn attached<T>(
   observe: impl FnOnce(&mut State) -> T,
 ) -> Option<T> {
   let profiler = profiler?;
-  if !profiler.runtime || !ManualSession::is_reserved() {
+  if !profiler.selection.enabled(Stream::Runtime)
+    || !ManualSession::is_reserved()
+  {
     return None;
   }
   return with_state(|state| {
@@ -189,7 +191,7 @@ impl RuntimeFrame {
           "runtime.startup",
           Stream::Runtime,
           None,
-          profiler.runtime,
+          profiler.selection.enabled(Stream::Runtime),
         );
       })
       .flatten(),
@@ -234,7 +236,8 @@ impl RuntimeFrame {
       return;
     }
     with_state(|state| {
-      if state.frame.is_some() && state.owner.runtime {
+      if state.frame.is_some() && state.owner.selection.enabled(Stream::Runtime)
+      {
         // RenderContext presents synchronously after the successful
         // submission. Acquisition retries never reach this boundary.
         state.activity.presentations += 1;
@@ -297,7 +300,9 @@ impl RuntimeFrame {
     label: &'static str,
     index: Option<usize>,
   ) -> ScopeGuard {
-    if !profiler.is_some_and(|handle| handle.runtime_detail) {
+    if !profiler
+      .is_some_and(|handle| handle.selection.detailed(Stream::Runtime))
+    {
       return ScopeGuard::inactive();
     }
     return ScopeGuard::from_token(

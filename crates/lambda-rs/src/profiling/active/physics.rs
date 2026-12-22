@@ -30,7 +30,7 @@ fn phase(name: &'static str, detailed: bool) -> Option<ScopeGuard> {
   }
   return with_state(|state| {
     #[cfg(feature = "profiling-physics-detail")]
-    if detailed && !state.owner.physics_detail {
+    if detailed && !state.owner.selection.detailed(Stream::Physics) {
       return None;
     }
     #[cfg(not(feature = "profiling-physics-detail"))]
@@ -40,7 +40,7 @@ fn phase(name: &'static str, detailed: bool) -> Option<ScopeGuard> {
       name,
       Stream::Physics,
       component,
-      state.owner.physics,
+      state.owner.selection.enabled(Stream::Physics),
     )?;
     return Some(ScopeGuard::from_token(Some(token)));
   })
@@ -75,7 +75,7 @@ pub(crate) fn detail(name: &'static str) -> Option<ScopeGuard> {
 /// - `collisions` - Number of collisions observed in the completed step.
 pub(crate) fn counts(bodies: usize, collisions: usize) {
   with_state(|state| {
-    if !state.owner.physics {
+    if !state.owner.selection.enabled(Stream::Physics) {
       return;
     }
     let time = state.now();
