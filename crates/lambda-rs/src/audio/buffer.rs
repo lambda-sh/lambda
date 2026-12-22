@@ -60,6 +60,10 @@ impl SoundBuffer {
   /// [`AudioError::DecodeFailed`] if decoding fails.
   #[cfg(feature = "audio-sound-buffer-wav")]
   pub fn from_wav_bytes(bytes: &[u8]) -> Result<Self, AudioError> {
+    #[cfg(feature = "profiling-core")]
+    crate::profiling::native::setup();
+    #[cfg(feature = "profiling-audio")]
+    let _measurement = crate::profiling::audio::phase("audio.decode_wav");
     let decoded = lambda_platform::audio::symphonia::decode_wav_bytes(bytes)
       .map_err(map_decode_error)?;
     return Self::from_decoded(decoded);
@@ -108,6 +112,10 @@ impl SoundBuffer {
   /// [`AudioError::DecodeFailed`] if decoding fails.
   #[cfg(feature = "audio-sound-buffer-vorbis")]
   pub fn from_ogg_bytes(bytes: &[u8]) -> Result<Self, AudioError> {
+    #[cfg(feature = "profiling-core")]
+    crate::profiling::native::setup();
+    #[cfg(feature = "profiling-audio")]
+    let _measurement = crate::profiling::audio::phase("audio.decode_ogg");
     let decoded =
       lambda_platform::audio::symphonia::decode_ogg_vorbis_bytes(bytes)
         .map_err(map_decode_error)?;
@@ -161,7 +169,7 @@ impl SoundBuffer {
   /// # Errors
   /// Returns [`AudioError::InvalidData`] when the metadata is invalid or when
   /// the sample vector length is not a multiple of `channels`.
-  #[cfg(test)]
+  #[cfg(all(test, feature = "audio-playback"))]
   pub(crate) fn from_interleaved_samples_for_test(
     samples: Vec<f32>,
     sample_rate: u32,

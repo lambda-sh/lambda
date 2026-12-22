@@ -11,6 +11,7 @@ use super::{
 fn dynamic_body_integrates_with_symplectic_euler() {
   let mut backend = PhysicsBackend2D::new([0.0, -10.0], 1.0);
 
+  assert_eq!(backend.rigid_body_count_2d(), 0);
   let (slot_index, slot_generation) = backend
     .create_rigid_body_2d(
       RigidBodyType2D::Dynamic,
@@ -21,6 +22,7 @@ fn dynamic_body_integrates_with_symplectic_euler() {
     )
     .unwrap();
 
+  assert_eq!(backend.rigid_body_count_2d(), 1);
   let rapier_handle =
     backend.rigid_body_slots_2d[slot_index as usize].rapier_handle;
   let rapier_body = backend.bodies.get(rapier_handle).unwrap();

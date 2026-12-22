@@ -3,6 +3,7 @@ name = "lambda-rs"
 description = "A framework for building cross platform graphics & compute applications."
 version = "2023.1.30"
 edition = "2021"
+rust-version.workspace = true
 license = "MIT"
 keywords = ["graphics", "compute"]
 repository = "https://github.com/lambda-sh/lambda"
@@ -11,9 +12,69 @@ repository = "https://github.com/lambda-sh/lambda"
 name = "lambda"
 path = "src/lib.rs"
 
+[[bench]]
+name = "profiler_overhead"
+harness = false
+
+# Isolate the test global allocator from the rest of the integration suite.
+[[test]]
+name = "profiling_allocator"
+path = "tests/profiling/allocator.rs"
+
+# The memory matrix and camera allocation tests each install an allocator.
+[[test]]
+name = "profiling_memory"
+path = "tests/profiling/memory.rs"
+required-features = [
+  "profiling-resources",
+  "profiling-allocations",
+  "profiling-allocation-scopes",
+  "profiling-allocation-stacks",
+]
+
+# Keep the stack walker and its allocator in a fresh, single-test process.
+[[test]]
+name = "profiling_stack_capture"
+path = "tests/profiling/stack_capture.rs"
+required-features = ["profiling-allocator"]
+harness = false
+
+[[example]]
+name = "profile_level"
+required-features = ["profiling-allocations"]
+
+[[test]]
+name = "profiling_totals"
+path = "tests/profiling/totals.rs"
+required-features = ["profiling-allocations"]
+harness = false
+
+[[test]]
+name = "profiling_startup"
+path = "tests/profiling/startup.rs"
+required-features = ["profiling-heap-baseline"]
+harness = false
+
+[[test]]
+name = "profiling_attribution"
+path = "tests/profiling/attribution.rs"
+required-features = ["profiling-allocation-scopes"]
+harness = false
+
+[[test]]
+name = "profiling_stacks"
+path = "tests/profiling/stacks.rs"
+required-features = ["profiling-allocation-stacks"]
+harness = false
+
 [dependencies]
 lambda-rs-platform = { path = "../lambda-rs-platform", version = "2023.1.30"}
 lambda-rs-logging = { path = "../lambda-rs-logging", version = "2023.1.30" }
+lambda-rs-profiler = { path = "../lambda-rs-profiler", version = "2023.1.30", optional = true, default-features = false }
+
+[dev-dependencies]
+lambda-rs-args = { path = "../lambda-rs-args", version = "2023.1.28" }
+serde_json.workspace = true
 
 [features]
 default=["with-wgpu"]
@@ -27,6 +88,30 @@ with-wgpu-vulkan=["with-wgpu", "lambda-rs-platform/wgpu-with-vulkan"]
 with-wgpu-metal=["with-wgpu", "lambda-rs-platform/wgpu-with-metal"]
 with-wgpu-dx12=["with-wgpu", "lambda-rs-platform/wgpu-with-dx12"]
 with-wgpu-gl=["with-wgpu", "lambda-rs-platform/wgpu-with-gl"]
+
+# -------------------------------- PROFILING ----------------------------------
+
+profiling-core = ["dep:lambda-rs-profiler", "lambda-rs-profiler/record"]
+profiling-runtime = ["profiling-core"]
+profiling-runtime-detail = ["profiling-runtime"]
+profiling-render = ["profiling-core"]
+profiling-render-detail = ["profiling-render"]
+profiling-render-errors = ["profiling-render", "lambda-rs-platform/profile-render-errors"]
+profiling-allocator = ["profiling-core"]
+profiling-allocations = ["profiling-allocator"]
+profiling-heap-baseline = ["profiling-allocator"]
+profiling-allocation-scopes = ["profiling-allocator"]
+profiling-allocation-stacks = ["profiling-allocator", "lambda-rs-platform/profile-stack-capture"]
+profiling-gpu = ["profiling-core", "lambda-rs-platform/profile-gpu-timestamps"]
+profiling-gpu-detail = ["profiling-gpu", "lambda-rs-platform/profile-gpu-draw-timestamps"]
+profiling-physics = ["profiling-core"]
+profiling-physics-detail = ["profiling-physics"]
+profiling-audio = ["profiling-core"]
+profiling-audio-detail = ["profiling-audio"]
+profiling-resources = ["profiling-core", "lambda-rs-platform/profile-process-memory"]
+profiling-continuous = ["profiling-core", "lambda-rs-profiler/segments"]
+profiling = ["profiling-continuous", "profiling-resources", "profiling-core", "profiling-runtime", "profiling-render", "profiling-gpu", "profiling-physics", "profiling-audio"]
+profiling-all = ["profiling", "profiling-runtime-detail", "profiling-render-detail", "profiling-gpu-detail", "profiling-physics-detail", "profiling-audio-detail", "profiling-render-errors", "profiling-allocator", "profiling-allocations", "profiling-heap-baseline", "profiling-allocation-scopes", "profiling-allocation-stacks"]
 
 # Input mapping is independent of raw event delivery.
 input = ["input-mapping"]

@@ -124,11 +124,20 @@ impl Default for Properties {
 ///   handle this as an error rather than panicking.
 #[derive(Debug)]
 pub struct Buffer {
+  /// Share the underlying allocation and its charge across buffer views.
+  #[cfg(feature = "profiling-resources")]
+  pub(super) buffer: Rc<Storage>,
+  #[cfg(not(feature = "profiling-resources"))]
   buffer: Rc<platform_buffer::Buffer>,
   stride: u64,
   buffer_type: BufferType,
   cpu_visible: bool,
 }
+
+/// Bound uniforms and the original handle share one logical allocation.
+#[cfg(feature = "profiling-resources")]
+pub(super) type Storage =
+  crate::profiling::resources::Backing<platform_buffer::Buffer>;
 
 impl Buffer {
   /// Destroy the buffer and all its resources with the render context that
@@ -181,6 +190,8 @@ impl Buffer {
   ) -> Result<(), &'static str> {
     self.validate_cpu_write()?;
     let bytes = value_as_bytes(data);
+    #[cfg(feature = "profiling-render-detail")]
+    let _upload = crate::profiling::render::operation("render.upload.buffer");
     self.buffer.write_bytes(gpu.platform(), offset, bytes);
     return Ok(());
   }
@@ -215,6 +226,8 @@ impl Buffer {
     data: &[u8],
   ) -> Result<(), &'static str> {
     self.validate_cpu_write()?;
+    #[cfg(feature = "profiling-render-detail")]
+    let _upload = crate::profiling::render::operation("render.upload.buffer");
     self.buffer.write_bytes(gpu.platform(), offset, data);
     return Ok(());
   }
@@ -242,6 +255,8 @@ impl Buffer {
   ) -> Result<(), &'static str> {
     self.validate_cpu_write()?;
     let bytes = slice_as_bytes(data)?;
+    #[cfg(feature = "profiling-render-detail")]
+    let _upload = crate::profiling::render::operation("render.upload.buffer");
     self.buffer.write_bytes(gpu.platform(), offset, bytes);
     return Ok(());
   }
@@ -451,8 +466,23 @@ impl BufferBuilder {
       builder = builder.with_label(label);
     }
 
+    #[cfg(feature = "profiling-render-detail")]
+    let _upload = crate::profiling::render::operation("render.upload.buffer");
     let buffer = builder.build_init(gpu.platform(), bytes);
 
+    #[cfg(feature = "profiling-resources")]
+    let buffer = {
+      use crate::profiling::resources::{
+        Charge,
+        Kind,
+      };
+      // The native initializer uses the contents slice. Exclude alignment
+      // padding and the optional length hint from logical payload bytes.
+      Storage {
+        value: buffer,
+        charge: Charge::new(Kind::Buffer, || u64::try_from(byte_len).ok()),
+      }
+    };
     return Ok(Buffer {
       buffer: Rc::new(buffer),
       stride: element_size as u64,
@@ -577,7 +607,7 @@ mod tests {
   #[test]
   fn slice_as_bytes_empty_is_empty() {
     let values: [u32; 0] = [];
-    assert_eq!(slice_as_bytes(&values).unwrap(), &[]);
+    assert!(slice_as_bytes(&values).unwrap().is_empty());
   }
 
   /// Rejects byte length computations that would overflow `usize`.

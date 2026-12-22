@@ -35,8 +35,8 @@ jobs:
           fetch-depth: 0
           lfs: true
 
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the workspace Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -52,42 +52,22 @@ jobs:
 
       - name: Configure Vulkan for headless CI
         run: |
-          echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
-          # Prefer Mesa's software Vulkan (lavapipe) for headless availability.
-          # The exact ICD filename can differ across Ubuntu images, so discover it.
-          LVP_ICD="$(
-            if [[ -d /usr/share/vulkan/icd.d ]]; then
-              find /usr/share/vulkan/icd.d -maxdepth 1 -type f \
-                \( -name '*lvp_icd*.json' -o -name '*lavapipe*.json' \) \
-                -print 2>/dev/null | head -n1
-            fi
-          )"
-          if [[ -z "$LVP_ICD" ]]; then
-            echo "lavapipe Vulkan ICD not found under /usr/share/vulkan/icd.d" >&2
-            ls -la /usr/share/vulkan/icd.d || true
-          else
-            echo "Using lavapipe ICD: $LVP_ICD"
-            echo "VK_ICD_FILENAMES=$LVP_ICD" >> "$GITHUB_ENV"
-          fi
-          echo "LAMBDA_REQUIRE_GPU_ADAPTER=1" >> "$GITHUB_ENV"
+          python3 -B scripts/configure_vulkan_ci.py
           vulkaninfo --summary || true
 
       - name: Format check
-        run: cargo fmt --all -- --check
+        run: |
+          rustup component add rustfmt --toolchain nightly-2025-09-26
+          cargo +nightly-2025-09-26 fmt --all --check
 
+      # The build matrix covers audio tools and demos separately.
       - name: Clippy
         run: |
           cargo clippy --workspace \
-            # Excluded in the release workflow to avoid pulling in Linux ALSA
-            # build dependencies (`alsa-sys`) that are unnecessary for release
-            # binaries. Audio/tool validation runs in the CI build matrix when
-            # audio features are enabled.
             --exclude lambda-audio-tool \
-            # Demo crates are validated in the CI build matrix (compile & test
-            # workflow). Exclude them here to keep the release workflow focused
-            # on release artifacts.
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
+            --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
             --all-targets \
             -- -D warnings
@@ -95,10 +75,10 @@ jobs:
       - name: Tests
         run: |
           cargo test --workspace \
-            # See note above in the Clippy step.
             --exclude lambda-audio-tool \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
+            --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
             -- --nocapture
 
@@ -122,8 +102,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the workspace Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Install cargo-workspaces
         run: cargo install cargo-workspaces --locked
@@ -193,8 +173,8 @@ jobs:
           lfs: true
           ref: ${{ needs.prepare_version.outputs.tag }}
 
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the workspace Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Install cargo-workspaces
         run: cargo install cargo-workspaces --locked
@@ -230,29 +210,15 @@ jobs:
           lfs: true
           ref: ${{ needs.prepare_version.outputs.tag }}
 
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          profile: minimal
-          components: clippy,rustfmt
+      - name: Install the workspace Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Install jq
-        if: ${{ runner.os != 'Windows' }}
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            sudo apt-get update && sudo apt-get install -y jq
-          else
-            brew update && brew install jq
-          fi
-
-      - name: Install jq (Windows)
-        if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
-        run: choco install jq -y
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Build binaries
         shell: bash
@@ -265,9 +231,10 @@ jobs:
             --exclude lambda-audio-tool \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
+            --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
             --release \
-            --bins
+            --bins --message-format=json-render-diagnostics > release-build.jsonl
 
       - name: Stage files
         id: stage
@@ -276,37 +243,7 @@ jobs:
           set -euo pipefail
           VERSION='${{ needs.prepare_version.outputs.version }}'
           OUTDIR="stage/lambda-${VERSION}-${{ matrix.os_slug }}"
-          mkdir -p "${OUTDIR}/bin"
-          # List workspace binary targets
-          bins=$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[].targets[] | select(.kind[]=="bin") | .name' | sort -u)
-          for b in $bins; do
-            if [[ "${{ runner.os }}" == "Windows" ]]; then
-              src="target/release/${b}.exe"
-            else
-              src="target/release/${b}"
-            fi
-            if [[ -f "$src" ]]; then
-              cp "$src" "${OUTDIR}/bin/"
-            fi
-          done
-          # Include example 'minimal' if present
-          if [[ -f target/release/examples/minimal ]]; then
-            mkdir -p "${OUTDIR}/examples"
-            cp target/release/examples/minimal "${OUTDIR}/examples/"
-          elif [[ -f target/release/examples/minimal.exe ]]; then
-            mkdir -p "${OUTDIR}/examples"
-            cp target/release/examples/minimal.exe "${OUTDIR}/examples/"
-          fi
-          # Include assets if present
-          if [[ -d crates/lambda-rs/assets ]]; then
-            mkdir -p "${OUTDIR}/assets"
-            cp -R crates/lambda-rs/assets/* "${OUTDIR}/assets/" || true
-          fi
-          # Top-level docs
-          for f in LICENSE LICENSE.md README.md README; do
-            [[ -f "$f" ]] && cp "$f" "${OUTDIR}/" || true
-          done
-          echo "${VERSION}" > "${OUTDIR}/VERSION"
+          python scripts/stage_release.py "${OUTDIR}" "${VERSION}" < release-build.jsonl
 
       - name: Package (tar.gz)
         if: ${{ matrix.archive == 'tar.gz' }}

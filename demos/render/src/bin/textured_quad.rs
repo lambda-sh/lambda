@@ -378,14 +378,15 @@ impl Default for TexturedQuadExample {
   }
 }
 
+/// Run the textured quad demo.
 fn main() {
   let runtime: ApplicationRuntime =
     ApplicationRuntimeBuilder::new("Textured Quad Example")
       .with_window_configured_as(|builder| {
-        builder.with_dimensions(800, 600).with_name("Textured Quad")
+        return builder.with_dimensions(800, 600).with_name("Textured Quad");
       })
       .with_component(|runtime, example: TexturedQuadExample| {
-        (runtime, example)
+        return (runtime, example);
       })
       .build();
 

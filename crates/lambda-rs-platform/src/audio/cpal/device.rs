@@ -161,12 +161,7 @@ impl<'buffer> InterleavedAudioOutputWriter<'buffer> {
   /// A writer that can clear and write normalized samples into `buffer`.
   #[allow(dead_code)]
   pub fn new(channels: u16, buffer: AudioOutputBuffer<'buffer>) -> Self {
-    let channels_usize = channels as usize;
-    let frames = if channels_usize == 0 {
-      0
-    } else {
-      buffer.len() / channels_usize
-    };
+    let frames = buffer.len().checked_div(usize::from(channels)).unwrap_or(0);
 
     return Self {
       channels,
@@ -1083,6 +1078,17 @@ mod tests {
     assert_eq!(buffer.len(), 2);
     assert_eq!(buffer.sample_format(), AudioSampleFormat::U16);
     return;
+  }
+
+  /// A trailing sample cannot supply an entire stereo frame.
+  #[test]
+  fn writer_counts_only_complete_frames() {
+    let mut samples = [0.0; 5];
+    let writer = InterleavedAudioOutputWriter::new(
+      2,
+      AudioOutputBuffer::F32(&mut samples),
+    );
+    assert_eq!(writer.frames(), 2);
   }
 
   /// Writer construction MUST handle invalid channel counts without panicking.

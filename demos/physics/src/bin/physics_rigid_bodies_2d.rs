@@ -701,6 +701,7 @@ impl Default for RigidBodies2DDemo {
   }
 }
 
+/// Run the rigid body demo.
 fn main() {
   let runtime = ApplicationRuntimeBuilder::new("Physics: 2D Rigid Bodies")
     .with_renderer_configured_as(move |render_context_builder| {

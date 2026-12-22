@@ -235,6 +235,16 @@ impl Component<ComponentResult, String> for OffscreenPostExample {
     return Ok(());
   }
 
+  /// Keep the static scene unchanged between renders.
+  ///
+  /// # Arguments
+  /// - `_last_frame` - Elapsed time since the previous update, unused here.
+  ///
+  /// # Returns
+  /// Success without advancing any simulation.
+  ///
+  /// # Errors
+  /// This static scene has no fallible update work.
   fn on_update(
     &mut self,
     _last_frame: &std::time::Duration,
@@ -494,6 +504,7 @@ impl Default for OffscreenPostExample {
   }
 }
 
+/// Run the two-pass offscreen demo.
 fn main() {
   let runtime = ApplicationRuntimeBuilder::new("Offscreen Post Process")
     .with_window_configured_as(move |window_builder| {

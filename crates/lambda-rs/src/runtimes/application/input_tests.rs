@@ -299,9 +299,17 @@ fn input_dispatch_updates_subscribers_in_order_before_raw_handlers() {
   };
 
   let mut errors = Vec::new();
-  dispatch_event(&event.into(), &listeners, &mut components, |error| {
-    errors.push(error)
-  });
+  dispatch_event(
+    #[cfg(any(
+      feature = "profiling-runtime-detail",
+      feature = "profiling-render-detail"
+    ))]
+    None,
+    &event.into(),
+    &listeners,
+    &mut components,
+    |error| errors.push(error),
+  );
 
   assert_eq!(errors.len(), 1);
   assert!(errors[0].contains("keyboard failure"));
@@ -370,9 +378,17 @@ fn input_repeat_preserves_raw_delivery_and_filters_synthetic_keys() {
     (&repeat, false, false),
     (&press, true, true),
   ] {
-    dispatch_event(event, &listeners, &mut components, |error| {
-      panic!("{error}")
-    });
+    dispatch_event(
+      #[cfg(any(
+        feature = "profiling-runtime-detail",
+        feature = "profiling-render-detail"
+      ))]
+      None,
+      event,
+      &listeners,
+      &mut components,
+      |error| panic!("{error}"),
+    );
 
     assert_eq!(*observations.borrow(), [("jump", edge), ("raw", false)]);
     observations.borrow_mut().clear();
@@ -440,7 +456,13 @@ fn input_frame_clears_edges_after_render_for_every_policy() {
         frames.run_frame(
           &mut components,
           &Duration::from_millis(8),
-          |component| {
+          #[cfg(feature = "profiling-runtime")]
+          &crate::profiling::RuntimeFrame::begin(None, policy),
+          #[cfg(feature = "profiling-render-detail")]
+          None,
+          |index, component| {
+            // A failed update leaves subsequent component identifiers intact.
+            assert_eq!(index, 1);
             let state = component.input_state().unwrap();
             assert_eq!(state.is_action_just_released("select"), edge);
             observations
@@ -501,9 +523,19 @@ fn input_focus_resets_all_maps_and_waits_for_a_fresh_press() {
       let key = WinitPhysicalKey::Code(VirtualKey::Space);
       let event = translate_key(key, change, false, repeat).unwrap();
 
-      dispatch_event(&focus.filter(event), &listeners, components, |error| {
-        panic!("{error}");
-      });
+      dispatch_event(
+        #[cfg(any(
+          feature = "profiling-runtime-detail",
+          feature = "profiling-render-detail"
+        ))]
+        None,
+        &focus.filter(event),
+        &listeners,
+        components,
+        |error| {
+          panic!("{error}");
+        },
+      );
     };
 
   let check =

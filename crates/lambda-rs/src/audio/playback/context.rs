@@ -19,6 +19,31 @@ use crate::audio::{
   SoundBuffer,
 };
 
+/// Observe the existing enqueue result, including best-effort operations
+/// whose public APIs intentionally ignore a full queue. Never retry.
+///
+/// # Arguments
+/// - `queue` - Playback queue receiving the request.
+/// - `command` - Command transferred to the queue on success.
+///
+/// # Returns
+/// Success once the command has been enqueued.
+///
+/// # Errors
+/// Returns the rejected command when the queue cannot accept it.
+#[inline]
+fn enqueue(
+  queue: &PlaybackCommandQueue,
+  command: PlaybackCommand,
+) -> Result<(), PlaybackCommand> {
+  #[cfg(feature = "profiling-audio")]
+  let play = matches!(command, PlaybackCommand::Play { .. });
+  let result = queue.push(command);
+  #[cfg(feature = "profiling-audio")]
+  crate::profiling::audio::command(play, result.is_ok());
+  return result;
+}
+
 /// A lightweight handle controlling the active sound playback slot.
 ///
 /// Only the most recently returned `SoundInstance` for an `AudioContext` is
@@ -45,6 +70,8 @@ impl SoundInstance {
   /// # Returns
   /// `()` after updating the instance volume.
   pub fn set_volume(&mut self, volume: f32) {
+    #[cfg(feature = "profiling-audio-detail")]
+    let _measurement = crate::profiling::audio::operation("audio.set_volume");
     if !self.is_active() {
       return;
     }
@@ -77,6 +104,8 @@ impl SoundInstance {
   /// # Returns
   /// `()` after updating the instance pitch.
   pub fn set_pitch(&mut self, pitch: f32) {
+    #[cfg(feature = "profiling-audio-detail")]
+    let _measurement = crate::profiling::audio::operation("audio.set_pitch");
     if !self.is_active() {
       return;
     }
@@ -104,13 +133,18 @@ impl SoundInstance {
   /// # Returns
   /// `()` after updating the requested transport state.
   pub fn play(&mut self) {
+    #[cfg(feature = "profiling-audio-detail")]
+    let _measurement = crate::profiling::audio::operation("audio.play");
     if !self.is_active() {
       return;
     }
 
-    let _result = self.command_queue.push(PlaybackCommand::Play {
-      instance_id: self.instance_id,
-    });
+    let _result = enqueue(
+      &self.command_queue,
+      PlaybackCommand::Play {
+        instance_id: self.instance_id,
+      },
+    );
     return;
   }
 
@@ -119,13 +153,18 @@ impl SoundInstance {
   /// # Returns
   /// `()` after updating the requested transport state.
   pub fn pause(&mut self) {
+    #[cfg(feature = "profiling-audio-detail")]
+    let _measurement = crate::profiling::audio::operation("audio.pause");
     if !self.is_active() {
       return;
     }
 
-    let _result = self.command_queue.push(PlaybackCommand::Pause {
-      instance_id: self.instance_id,
-    });
+    let _result = enqueue(
+      &self.command_queue,
+      PlaybackCommand::Pause {
+        instance_id: self.instance_id,
+      },
+    );
     return;
   }
 
@@ -134,13 +173,18 @@ impl SoundInstance {
   /// # Returns
   /// `()` after updating the requested transport state.
   pub fn stop(&mut self) {
+    #[cfg(feature = "profiling-audio-detail")]
+    let _measurement = crate::profiling::audio::operation("audio.stop");
     if !self.is_active() {
       return;
     }
 
-    let _result = self.command_queue.push(PlaybackCommand::Stop {
-      instance_id: self.instance_id,
-    });
+    let _result = enqueue(
+      &self.command_queue,
+      PlaybackCommand::Stop {
+        instance_id: self.instance_id,
+      },
+    );
     return;
   }
 
@@ -152,14 +196,19 @@ impl SoundInstance {
   /// # Returns
   /// `()` after updating the looping flag.
   pub fn set_looping(&mut self, looping: bool) {
+    #[cfg(feature = "profiling-audio-detail")]
+    let _measurement = crate::profiling::audio::operation("audio.set_looping");
     if !self.is_active() {
       return;
     }
 
-    let _result = self.command_queue.push(PlaybackCommand::SetLooping {
-      instance_id: self.instance_id,
-      looping,
-    });
+    let _result = enqueue(
+      &self.command_queue,
+      PlaybackCommand::SetLooping {
+        instance_id: self.instance_id,
+        looping,
+      },
+    );
     return;
   }
 
@@ -348,6 +397,9 @@ impl AudioContext {
   /// # Returns
   /// `()` after updating the master volume.
   pub fn set_master_volume(&mut self, volume: f32) {
+    #[cfg(feature = "profiling-audio-detail")]
+    let _measurement =
+      crate::profiling::audio::operation("audio.set_master_volume");
     self.shared_state.set_master_volume(volume);
     return;
   }
@@ -376,6 +428,8 @@ impl AudioContext {
     &mut self,
     buffer: &SoundBuffer,
   ) -> Result<SoundInstance, AudioError> {
+    #[cfg(feature = "profiling-audio-detail")]
+    let _measurement = crate::profiling::audio::operation("audio.play_sound");
     if buffer.sample_rate() != self.output_sample_rate {
       return Err(AudioError::InvalidData {
         details: format!(
@@ -417,15 +471,16 @@ impl AudioContext {
 
     let shared_buffer = Arc::new(buffer.clone());
 
-    let _result = self.command_queue.push(PlaybackCommand::StopCurrent);
+    let _result = enqueue(&self.command_queue, PlaybackCommand::StopCurrent);
 
-    if self
-      .command_queue
-      .push(PlaybackCommand::SetBuffer {
+    if enqueue(
+      &self.command_queue,
+      PlaybackCommand::SetBuffer {
         instance_id,
         buffer: shared_buffer,
-      })
-      .is_err()
+      },
+    )
+    .is_err()
     {
       self
         .shared_state
@@ -437,9 +492,7 @@ impl AudioContext {
       });
     }
 
-    if self
-      .command_queue
-      .push(PlaybackCommand::Play { instance_id })
+    if enqueue(&self.command_queue, PlaybackCommand::Play { instance_id })
       .is_err()
     {
       self
@@ -460,6 +513,10 @@ impl AudioContext {
     });
   }
 }
+
+#[cfg(test)]
+#[path = "measurements.rs"]
+mod measurements;
 
 #[cfg(test)]
 mod tests {

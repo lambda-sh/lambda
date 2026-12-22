@@ -91,6 +91,11 @@ where
 
   /// Render commands returned from this function will be executed
   /// by the renderer immediately.
+  ///
+  /// The windowed runtime can skip this callback while the window is
+  /// hidden or has zero area if the component last rendered to the
+  /// surface. Keep simulation in `on_update` and independent offscreen
+  /// work in a separate component so both can continue while hidden.
   fn on_render(
     &mut self,
     render_context: &mut RenderContext,

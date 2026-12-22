@@ -361,6 +361,7 @@ impl Default for UniformBufferExample {
   }
 }
 
+/// Run the uniform buffer triangle demo.
 fn main() {
   let runtime = ApplicationRuntimeBuilder::new("Uniform Buffer Triangle Demo")
     .with_renderer_configured_as(move |render_context_builder| {

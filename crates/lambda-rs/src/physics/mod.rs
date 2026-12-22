@@ -125,18 +125,35 @@ pub struct PhysicsWorld2D {
 impl PhysicsWorld2D {
   /// Advances the world by one configured fixed timestep.
   ///
+  /// With `profiling-physics`, a selected physics stream measures one
+  /// step and samples live bodies and collision transitions. Selecting
+  /// `profiling-physics-detail` also times each backend substep.
+  ///
   /// # Returns
   /// Returns `()` after stepping the simulation.
   pub fn step(&mut self) {
+    #[cfg(feature = "profiling-physics")]
+    let step = crate::profiling::physics::step();
     let substep_timestep_seconds = self.timestep_seconds / self.substeps as f32;
 
     for _ in 0..self.substeps {
+      #[cfg(feature = "profiling-physics-detail")]
+      let _substep = crate::profiling::physics::detail("physics.substep");
       self
         .backend
         .step_with_timestep_seconds(substep_timestep_seconds);
     }
 
     let backend_events = self.backend.drain_collision_events_2d();
+    // Observe the same batch that will reach the application, even when
+    // it has not read the previous step's events yet.
+    #[cfg(feature = "profiling-physics")]
+    if step.is_some() {
+      crate::profiling::physics::counts(
+        self.backend.rigid_body_count_2d(),
+        backend_events.len(),
+      );
+    }
     self.queue_backend_collision_events(backend_events);
     self.backend.clear_rigid_body_forces_2d();
 
@@ -190,6 +207,8 @@ impl PhysicsWorld2D {
   /// # Returns
   /// Returns a vector of matching rigid body handles.
   pub fn query_point(&self, point: [f32; 2]) -> Vec<RigidBody2D> {
+    #[cfg(feature = "profiling-physics-detail")]
+    let _query = crate::profiling::physics::detail("physics.query_point");
     if !is_valid_query_point(point) {
       return Vec::new();
     }
@@ -217,6 +236,8 @@ impl PhysicsWorld2D {
   /// # Returns
   /// Returns a vector of matching rigid body handles.
   pub fn query_aabb(&self, min: [f32; 2], max: [f32; 2]) -> Vec<RigidBody2D> {
+    #[cfg(feature = "profiling-physics-detail")]
+    let _query = crate::profiling::physics::detail("physics.query_aabb");
     if !is_valid_query_point(min) || !is_valid_query_point(max) {
       return Vec::new();
     }
@@ -250,6 +271,8 @@ impl PhysicsWorld2D {
     dir: [f32; 2],
     max_dist: f32,
   ) -> Option<RaycastHit> {
+    #[cfg(feature = "profiling-physics-detail")]
+    let _query = crate::profiling::physics::detail("physics.raycast");
     if !is_valid_query_point(origin)
       || !is_valid_query_direction(dir)
       || !max_dist.is_finite()
@@ -453,6 +476,8 @@ impl PhysicsWorld2DBuilder {
     let substep_timestep_seconds = self.timestep_seconds / self.substeps as f32;
     validate_timestep_seconds(substep_timestep_seconds)?;
 
+    #[cfg(feature = "profiling-core")]
+    crate::profiling::native::setup();
     let backend = PhysicsBackend2D::new(self.gravity, substep_timestep_seconds);
     let world_id = allocate_world_id();
 

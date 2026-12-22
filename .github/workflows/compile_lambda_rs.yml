@@ -8,35 +8,106 @@ on:
     branches: [main]
 
   workflow_dispatch:
+    inputs:
+      profiler_only:
+        description: Run only the isolated profiler checks
+        type: boolean
+        default: false
 
 defaults:
   run:
     shell: bash
 
 jobs:
+  profiler:
+    name: Profiler on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      # Keep the independently linked test binaries within runner storage.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the workspace Rust toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          rustc -Vv
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: profiler
+      - name: Install Linux audio and software Vulkan dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libudev-dev \
+            libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
+          python3 -B scripts/configure_vulkan_ci.py
+          echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
+      - name: Test the feature checks
+        run: |
+          python -B scripts/test_configure_vulkan_ci.py
+          python -B scripts/test_profiler_matrix.py
+      - name: Test process limits and report validation
+        run: |
+          python -B scripts/test_run_benchmarks.py
+          python -B scripts/test_profiler_overhead.py
+      - name: Check headless draws and windowless profiler overhead
+        env:
+          LAMBDA_REQUIRE_SOFTWARE_DRAWS: ${{ runner.os == 'macOS' && '0' || '1' }}
+        run: python -B scripts/profiler_cpu.py --output profiler-results
+      - name: Preserve CPU runner comparisons
+        uses: actions/upload-artifact@v4
+        with:
+          name: profiler-cpu-${{ runner.os }}-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            profiler-results/device.json
+            profiler-results/simulation/report.json
+            profiler-results/physics/report.json
+      - name: Verify isolated Cargo configurations
+        run: python -B scripts/profiler_matrix.py
+      - name: Verify downstream probes with recording disabled and enabled
+        run: |
+          LAMBDA_TEST_EXPECT_PROFILING=disabled cargo test --locked \
+            -p lambda-demos-profiler --test profiling \
+            downstream_probes_follow_the_engine_build -- --exact
+          LAMBDA_TEST_EXPECT_PROFILING=enabled cargo test --locked \
+            -p lambda-demos-profiler --features lambda-rs/profiling-core \
+            --test profiling downstream_probes_follow_the_engine_build -- --exact
+
   build_and_test:
+    if: ${{ !inputs.profiler_only }}
     name: Build lambda-rs on ${{ matrix.os }} with features ${{ matrix.features }}.
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         include:
           - os: ubuntu-latest
-            rustup-toolchain: "stable"
             features: "lambda-rs/with-vulkan"
           - os: ubuntu-latest
-            rustup-toolchain: "stable"
             features: "lambda-rs/with-vulkan,lambda-rs/audio-output-device"
           - os: windows-latest
-            rustup-toolchain: "stable"
             features: "lambda-rs/with-dx12"
           - os: windows-latest
-            rustup-toolchain: "stable"
             features: "lambda-rs/with-dx12,lambda-rs/audio-output-device"
           - os: macos-latest
-            rustup-toolchain: "stable"
             features: "lambda-rs/with-metal"
           - os: macos-latest
-            rustup-toolchain: "stable"
             features: "lambda-rs/with-metal,lambda-rs/audio-output-device"
 
     steps:
@@ -44,6 +115,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           lfs: true
+
+      - name: Install the workspace Rust toolchain
+        run: rustup toolchain install --no-self-update
 
       - name: Cache cargo builds
         uses: Swatinem/rust-cache@v2
@@ -71,32 +145,10 @@ jobs:
       - name: Configure Vulkan (Ubuntu)
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: |
-          echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
-          # Prefer Mesa's software Vulkan (lavapipe) to ensure headless availability.
-          # The exact ICD filename can differ across Ubuntu images, so discover it.
-          LVP_ICD="$(
-            if [[ -d /usr/share/vulkan/icd.d ]]; then
-              find /usr/share/vulkan/icd.d -maxdepth 1 -type f \
-                \( -name '*lvp_icd*.json' -o -name '*lavapipe*.json' \) \
-                -print 2>/dev/null | head -n1
-            fi
-          )"
-          if [[ -z "$LVP_ICD" ]]; then
-            echo "lavapipe Vulkan ICD not found under /usr/share/vulkan/icd.d" >&2
-            ls -la /usr/share/vulkan/icd.d || true
-          else
-            echo "Using lavapipe ICD: $LVP_ICD"
-            echo "VK_ICD_FILENAMES=$LVP_ICD" >> "$GITHUB_ENV"
-          fi
-          echo "LAMBDA_REQUIRE_GPU_ADAPTER=1" >> "$GITHUB_ENV"
+          python3 -B scripts/configure_vulkan_ci.py
           vulkaninfo --summary || true
 
       # Windows runners already include the required toolchain for DX12 builds.
-
-      - name: Obtain rust toolchain for ${{ matrix.rustup-toolchain }}
-        run: |
-          rustup toolchain install ${{ matrix.rustup-toolchain }}
-          rustup default ${{ matrix.rustup-toolchain }}
 
       - name: Check formatting
         run: |

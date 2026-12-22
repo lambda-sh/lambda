@@ -489,14 +489,15 @@ impl Default for TexturedCubeExample {
   }
 }
 
+/// Run the textured cube demo.
 fn main() {
   let runtime: ApplicationRuntime =
     ApplicationRuntimeBuilder::new("Textured Cube Example")
       .with_window_configured_as(|builder| {
-        builder.with_dimensions(800, 600).with_name("Textured Cube")
+        return builder.with_dimensions(800, 600).with_name("Textured Cube");
       })
       .with_component(|runtime, example: TexturedCubeExample| {
-        (runtime, example)
+        return (runtime, example);
       })
       .build();
 

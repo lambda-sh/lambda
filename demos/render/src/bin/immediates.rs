@@ -327,6 +327,7 @@ impl Default for ImmediatesExample {
   }
 }
 
+/// Run the immediate data demo.
 fn main() {
   let runtime = ApplicationRuntimeBuilder::new("Immediates Demo")
     .with_renderer_configured_as(move |render_context_builder| {

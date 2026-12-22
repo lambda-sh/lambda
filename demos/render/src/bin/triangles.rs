@@ -287,6 +287,7 @@ impl Default for TrianglesComponent {
   }
 }
 
+/// Run the multiple triangle demo.
 fn main() {
   let runtime = ApplicationRuntimeBuilder::new("Multiple Triangles Demo")
     .with_renderer_configured_as(move |render_context_builder| {

@@ -58,10 +58,14 @@ author instead of guessing.
 
 ## Inspect the complete change
 
-- Review added and changed types, fields, enum variants, methods, helper
-  functions, and test fixtures for comprehensive documentation. Follow the
-  Rustdoc section requirements in `AGENTS.md`. Explain ownership, units,
-  constraints, and invariants where applicable.
+- Apply the same Rustdoc and readability standards to private, restricted,
+  and public items. Review each new or changed function and method against
+  its signature and implementation, including helpers in tests and demos.
+  Follow `AGENTS.md` for the summary and applicable `# Arguments`, `# Returns`,
+  `# Errors`, `# Panics`, and `# Safety` sections. Document the meaning of
+  each outcome, including unavailable data and failure conditions.
+- Check types, fields, enum variants, and test fixtures for ownership,
+  units, constraints, and invariants. Document the intent of each test.
 - Group logically related Rust statements with blank lines. Check clarity
   beyond formatting, including names, explicit returns, and control flow.
 - Confirm that granular feature flags gate only their intended behavior

@@ -20,6 +20,7 @@ pub mod input;
 
 pub mod math;
 pub mod pod;
+pub mod profiling;
 pub mod render;
 pub mod runtime;
 pub mod runtimes;

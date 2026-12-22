@@ -179,6 +179,39 @@ pub struct CollisionEvents2DDemo {
 }
 
 impl CollisionEvents2DDemo {
+  /// Apply a pending launch and advance the world by one fixed timestep.
+  ///
+  /// # Returns
+  /// Success after stepping the world and processing the collision events.
+  ///
+  /// # Errors
+  /// Propagates an error resetting the ball's velocity or applying its launch
+  /// impulse.
+  fn advance_step(&mut self) -> Result<(), String> {
+    if self.pending_launch_impulse {
+      self
+        .ball_body
+        .set_velocity(&mut self.physics_world, 0.0, 0.0)
+        .map_err(|error| error.to_string())?;
+      self
+        .ball_body
+        .apply_impulse(&mut self.physics_world, 0.0, BALL_LAUNCH_IMPULSE_Y)
+        .map_err(|error| error.to_string())?;
+      self.pending_launch_impulse = false;
+      println!("Launch impulse applied");
+    }
+
+    self.physics_world.step();
+
+    for event in self.physics_world.collision_events() {
+      if self.is_ball_floor_event(event) {
+        self.log_ball_floor_event(event);
+      }
+    }
+
+    return Ok(());
+  }
+
   fn push_vertex(mesh_builder: MeshBuilder, x: f32, y: f32) -> MeshBuilder {
     return mesh_builder.with_vertex(
       VertexBuilder::new()
@@ -479,6 +512,16 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
     return Ok(());
   }
 
+  /// Advance the simulation using the elapsed time from the runtime.
+  ///
+  /// # Arguments
+  /// - `last_frame` - Time since the previous update.
+  ///
+  /// # Returns
+  /// Success after consuming all complete timesteps.
+  ///
+  /// # Errors
+  /// Reports a failed velocity change or launch impulse.
   fn on_update(
     &mut self,
     last_frame: &std::time::Duration,
@@ -488,27 +531,7 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
     let timestep_seconds = self.physics_world.timestep_seconds();
 
     while self.physics_accumulator_seconds >= timestep_seconds {
-      if self.pending_launch_impulse {
-        self
-          .ball_body
-          .set_velocity(&mut self.physics_world, 0.0, 0.0)
-          .map_err(|error| error.to_string())?;
-        self
-          .ball_body
-          .apply_impulse(&mut self.physics_world, 0.0, BALL_LAUNCH_IMPULSE_Y)
-          .map_err(|error| error.to_string())?;
-        self.pending_launch_impulse = false;
-        println!("Launch impulse applied");
-      }
-
-      self.physics_world.step();
-
-      for event in self.physics_world.collision_events() {
-        if self.is_ball_floor_event(event) {
-          self.log_ball_floor_event(event);
-        }
-      }
-
+      self.advance_step()?;
       self.physics_accumulator_seconds -= timestep_seconds;
     }
 
@@ -653,6 +676,7 @@ impl Default for CollisionEvents2DDemo {
   }
 }
 
+/// Run the interactive collision event demo.
 fn main() {
   let runtime = ApplicationRuntimeBuilder::new("Physics: 2D Collision Events")
     .with_window_configured_as(move |window_builder| {

@@ -213,6 +213,7 @@ impl Default for DemoComponent {
   }
 }
 
+/// Run the triangle demo.
 fn main() {
   let runtime = ApplicationRuntimeBuilder::new("2D Triangle Demo")
     .with_renderer_configured_as(move |render_context_builder| {

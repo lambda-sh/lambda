@@ -414,6 +414,7 @@ impl Default for FallingQuadDemo {
   }
 }
 
+/// Run the falling quad demo.
 fn main() {
   let runtime =
     ApplicationRuntimeBuilder::new("Physics: Falling Quad (Kinematic)")

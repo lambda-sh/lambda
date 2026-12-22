@@ -313,8 +313,8 @@ mod tests {
     for (other_binding, view_binding) in
       [(&binding, &second_binding), (&second_binding, &binding)]
     {
-      context
-        .render_internal(vec![
+      let presented = context
+        .try_render(vec![
           RenderCommand::BeginRenderPassTo {
             render_pass,
             viewport: viewport.clone(),
@@ -330,6 +330,7 @@ mod tests {
           RenderCommand::EndRenderPass,
         ])
         .expect("camera uniform should bind and draw successfully");
+      assert!(!presented, "offscreen camera draws must not present");
     }
   }
 }

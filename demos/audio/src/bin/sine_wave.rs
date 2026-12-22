@@ -10,17 +10,19 @@ use std::{
 
 use lambda::audio::{
   enumerate_output_devices,
+  AudioError,
   AudioOutputDeviceBuilder,
 };
 
-fn main() {
-  let devices = match enumerate_output_devices() {
-    Ok(devices) => devices,
-    Err(error) => {
-      eprintln!("Failed to enumerate audio output devices: {error:?}");
-      return;
-    }
-  };
+/// Play two seconds of interleaved samples on the default device.
+///
+/// # Returns
+/// Success after playing the tone and releasing the output device.
+///
+/// # Errors
+/// Reports device enumeration or output stream creation failures.
+fn main() -> Result<(), AudioError> {
+  let devices = enumerate_output_devices()?;
 
   println!("Available output devices:");
   for device in devices {
@@ -32,7 +34,7 @@ fn main() {
   let amplitude = 0.10f32;
   let mut phase_radians = 0.0f32;
 
-  let device = AudioOutputDeviceBuilder::new()
+  let _device = AudioOutputDeviceBuilder::new()
     .with_label("sine-wave")
     .build_with_output_callback(move |writer, callback_info| {
       let phase_delta = std::f32::consts::TAU * frequency_hz
@@ -51,18 +53,10 @@ fn main() {
       }
 
       return;
-    });
-
-  let _device = match device {
-    Ok(device) => device,
-    Err(error) => {
-      eprintln!("Failed to initialize audio output device: {error:?}");
-      return;
-    }
-  };
+    })?;
 
   println!("Playing 440 Hz sine wave for 2 seconds...");
   thread::sleep(Duration::from_secs(2));
   println!("Done.");
-  return;
+  return Ok(());
 }

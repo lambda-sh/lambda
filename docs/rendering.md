@@ -3,13 +3,13 @@ title: "Lambda RS Rendering Guide"
 document_id: "rendering-guide-2025-09-24"
 status: "living"
 created: "2025-09-24T00:00:00Z"
-last_updated: "2025-12-15T00:00:00Z"
-version: "0.2.0"
+last_updated: "2026-12-21T02:58:05Z"
+version: "0.2.1"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "71256389b9efe247a59aabffe9de58147b30669d"
+winit_version: "0.29.15"
+repo_commit: "b4e0f9a34bfcfb30dfd703dfcb2bc7dd5bbc5970"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "rendering", "wgpu", "shaders", "pipelines"]
@@ -26,7 +26,8 @@ intended as a concise reference.
 
 ## Prerequisites
 
-- Rust 1.70+
+- Rust 1.100.1 or newer. The [workspace toolchain](../rust-toolchain.toml)
+  selects Rust 1.100.1 for repository builds.
 - Run `scripts/setup.sh` once (git hooks, git-lfs)
 - Build: `cargo build --workspace`
 - Test: `cargo test --workspace`
@@ -235,3 +236,8 @@ if let Events::Window { event: WindowEvent::Resize { width, height }, .. } = e {
   the feature flag `with-shaderc`.
 - All examples live under `crates/lambda-rs/examples/` and are runnable via:
   `cargo run -p lambda-rs --example <name>`
+
+## Changelog
+
+- 2026-12-21 (v0.2.1) — Update the compiler prerequisite and link the
+  pinned workspace toolchain.

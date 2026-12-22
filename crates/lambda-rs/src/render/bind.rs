@@ -268,6 +268,29 @@ impl BindGroupLayout {
   }
 }
 
+#[cfg(feature = "profiling-resources")]
+type UniformEntry = (
+  u32,
+  Rc<super::buffer::Storage>,
+  u64,
+  Option<std::num::NonZeroU64>,
+);
+type TextureEntry = (u32, Rc<super::texture::Storage>);
+
+/// Share the builder's existing owner lists with every clone of the group.
+/// A native binding keeps the backing alive after the original handle drops.
+#[derive(Debug)]
+struct GroupStorage {
+  /// Platform binding shared by all handles to this group.
+  inner: lambda_platform::wgpu::bind::BindGroup,
+  /// Keep referenced buffer storage alive for resource accounting.
+  #[cfg(feature = "profiling-resources")]
+  _buffers: Vec<UniformEntry>,
+  /// Keep referenced texture storage alive for resource accounting.
+  #[cfg(feature = "profiling-resources")]
+  _textures: Vec<TextureEntry>,
+}
+
 /// Bind group that binds one or more resources to a pipeline set index.
 #[derive(Debug, Clone)]
 ///
@@ -275,7 +298,8 @@ impl BindGroupLayout {
 /// dynamic uniforms, record a corresponding list of byte offsets in the
 /// `RenderCommand::SetBindGroup` command.
 pub struct BindGroup {
-  group: Rc<lambda_platform::wgpu::bind::BindGroup>,
+  /// Share the binding and its resource lifetimes across clones.
+  group: Rc<GroupStorage>,
   /// Cached number of dynamic bindings expected when binding this group.
   dynamic_binding_count: u32,
 }
@@ -284,7 +308,7 @@ impl BindGroup {
   pub(crate) fn platform_group(
     &self,
   ) -> &lambda_platform::wgpu::bind::BindGroup {
-    return &self.group;
+    return &self.group.inner;
   }
 
   /// Number of dynamic bindings expected when calling set_bind_group.
@@ -478,8 +502,13 @@ impl BindGroupLayoutBuilder {
 pub struct BindGroupBuilder<'a> {
   label: Option<String>,
   layout: Option<&'a BindGroupLayout>,
+  #[cfg(not(feature = "profiling-resources"))]
   entries: Vec<(u32, &'a Buffer, u64, Option<std::num::NonZeroU64>)>,
-  textures: Vec<(u32, Rc<lambda_platform::wgpu::texture::Texture>)>,
+  /// Buffer entries accumulated before creating the binding.
+  #[cfg(feature = "profiling-resources")]
+  entries: Vec<UniformEntry>,
+  /// Texture entries accumulated before creating the binding.
+  textures: Vec<TextureEntry>,
   samplers: Vec<(u32, Rc<lambda_platform::wgpu::texture::Sampler>)>,
 }
 
@@ -521,6 +550,8 @@ impl<'a> BindGroupBuilder<'a> {
     offset: u64,
     size: Option<std::num::NonZeroU64>,
   ) -> Self {
+    #[cfg(feature = "profiling-resources")]
+    let buffer = buffer.buffer.clone();
     self.entries.push((binding, buffer, offset, size));
     return self;
   }
@@ -552,7 +583,7 @@ impl<'a> BindGroupBuilder<'a> {
 
     let max_binding = gpu.limit_max_uniform_buffer_binding_size();
 
-    for (binding, buffer, offset, size) in self.entries.into_iter() {
+    for (binding, buffer, offset, size) in &self.entries {
       if let Some(sz) = size {
         if sz.get() > max_binding {
           logging::error!(
@@ -570,7 +601,9 @@ impl<'a> BindGroupBuilder<'a> {
           max_binding
         );
       }
-      platform = platform.with_uniform(binding, buffer.raw(), offset, size);
+      #[cfg(not(feature = "profiling-resources"))]
+      let buffer = buffer.raw();
+      platform = platform.with_uniform(*binding, buffer, *offset, *size);
     }
 
     let textures_hold = self.textures;
@@ -586,7 +619,22 @@ impl<'a> BindGroupBuilder<'a> {
 
     let group = platform.build(gpu.platform());
     return BindGroup {
-      group: Rc::new(group),
+      group: Rc::new(GroupStorage {
+        inner: group,
+        #[cfg(feature = "profiling-resources")]
+        _buffers: if self.entries.iter().any(|entry| entry.1.charge.is_some()) {
+          self.entries
+        } else {
+          Vec::new()
+        },
+        #[cfg(feature = "profiling-resources")]
+        _textures: if textures_hold.iter().any(|entry| entry.1.charge.is_some())
+        {
+          textures_hold
+        } else {
+          Vec::new()
+        },
+      }),
       dynamic_binding_count: layout.dynamic_binding_count(),
     };
   }

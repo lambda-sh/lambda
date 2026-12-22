@@ -18,10 +18,26 @@ where
   fn run(self) -> Result<RuntimeResult, RuntimeError>;
 }
 
-/// Simple function for starting any prebuilt Runnable.
+/// Run the application and finish pending profile writes before logging exit.
+///
+/// # Arguments
+/// - `runtime` - The application that owns the calling thread until shutdown.
+///
+/// # Returns
+/// Returns after success or failure. The runtime result is logged.
 pub fn start_runtime<R: Sized + Debug, E: Sized + Debug, T: Runtime<R, E>>(
   runtime: T,
 ) {
+  #[cfg(feature = "profiling-core")]
+  let (runtime_result, published) =
+    lambda_profiler::recording::finish_on_return(|| runtime.run());
+  #[cfg(feature = "profiling-core")]
+  if !published {
+    logging::error!(
+      "Profiler publication failed. Check the recording completion for details."
+    );
+  }
+  #[cfg(not(feature = "profiling-core"))]
   let runtime_result = runtime.run();
   match runtime_result {
     Ok(_) => {

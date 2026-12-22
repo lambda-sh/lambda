@@ -220,6 +220,32 @@ impl GpuBuilder {
     return self;
   }
 
+  /// Forward a profiler request without exposing platform capability types.
+  ///
+  /// # Arguments
+  /// - `enabled` - Whether to request pass timestamp queries.
+  ///
+  /// # Returns
+  /// The updated device builder.
+  #[cfg(feature = "profiling-gpu")]
+  pub(crate) fn with_pass_timestamps(mut self, enabled: bool) -> Self {
+    self.inner = self.inner.with_pass_timestamps(enabled);
+    return self;
+  }
+
+  /// Negotiate draw timing independently of the pass query pool.
+  ///
+  /// # Arguments
+  /// - `enabled` - Whether to request timestamp writes inside render passes.
+  ///
+  /// # Returns
+  /// The updated device builder.
+  #[cfg(feature = "profiling-gpu-detail")]
+  pub(crate) fn with_draw_timestamps(mut self, enabled: bool) -> Self {
+    self.inner = self.inner.with_draw_timestamps(enabled);
+    return self;
+  }
+
   /// Force using a fallback/software adapter when available.
   ///
   /// This is useful for CI environments that may provide a virtual adapter but

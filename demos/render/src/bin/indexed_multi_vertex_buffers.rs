@@ -356,6 +356,7 @@ impl Default for IndexedMultiBufferExample {
   }
 }
 
+/// Run the indexed multi-buffer demo.
 fn main() {
   let runtime =
     ApplicationRuntimeBuilder::new("Indexed Multi-Vertex-Buffer Example")

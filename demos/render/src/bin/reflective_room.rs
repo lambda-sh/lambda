@@ -935,16 +935,17 @@ fn build_floor_quad_mesh(extent: f32) -> Mesh {
   return mesh;
 }
 
+/// Run the reflective room demo.
 fn main() {
   let runtime: ApplicationRuntime =
     ApplicationRuntimeBuilder::new("Reflective Room Example")
       .with_window_configured_as(|builder| {
-        builder
+        return builder
           .with_dimensions(960, 600)
-          .with_name("Reflective Room")
+          .with_name("Reflective Room");
       })
       .with_component(|runtime, example: ReflectiveRoomExample| {
-        (runtime, example)
+        return (runtime, example);
       })
       .build();
 

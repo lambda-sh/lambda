@@ -3,13 +3,13 @@ title: "Specifications Index"
 document_id: "specs-index-2026-02-07"
 status: "living"
 created: "2026-02-07T00:00:00Z"
-last_updated: "2026-12-20T21:26:23Z"
-version: "0.1.8"
+last_updated: "2026-12-21T22:02:25Z"
+version: "0.1.9"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "a5e7029301fd1444f8fc629c0f9c8e4f07b6d0e6"
+repo_commit: "c9986cdfab58786876e22d411a8c2bf69c09f4a5"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["index", "specs", "docs"]
@@ -36,6 +36,7 @@ tags: ["index", "specs", "docs"]
 
 - Component Event Handling — [runtime/component-event-handling.md](runtime/component-event-handling.md)
 - Input Mapping and Mouse Coordinates — [runtime/input-mapping-and-mouse-coordinates.md](runtime/input-mapping-and-mouse-coordinates.md)
+- Lambda Game Engine Profiler — [runtime/profiler.md](runtime/profiler.md)
 
 ## Physics
 
@@ -49,6 +50,9 @@ tags: ["index", "specs", "docs"]
 - Specification template — [_spec-template.md](_spec-template.md)
 
 ## Changelog
+
+- 0.1.9 (2026-12-21) — Index the profiler alongside input mapping and camera
+  specifications.
 
 - 0.1.8 (2026-12-20) — Index the draft camera interface and 2D camera.
 - 0.1.7 (2026-12-19) — Index the implemented input mapping specification.

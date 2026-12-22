@@ -135,11 +135,12 @@ impl Component<ComponentResult, String> for InstancedQuadsExample {
     (self.width, self.height) = render_context.surface_size();
     let camera = SceneCamera::new(render_context)?;
 
-    let render_pass = RenderPassBuilder::new().build(
-      render_context.gpu(),
-      render_context.surface_format(),
-      render_context.depth_format(),
-    );
+    let render_pass =
+      RenderPassBuilder::new().with_label("instanced-grid").build(
+        render_context.gpu(),
+        render_context.surface_format(),
+        render_context.depth_format(),
+      );
 
     // Quad geometry in clip space centered at the origin.
     let quad_vertices: Vec<QuadVertex> = vec![
@@ -289,11 +290,20 @@ impl Component<ComponentResult, String> for InstancedQuadsExample {
     return Ok(());
   }
 
+  /// Keep the static scene unchanged between renders.
+  ///
+  /// # Arguments
+  /// - `_last_frame` - Elapsed time since the previous update, unused here.
+  ///
+  /// # Returns
+  /// Success without advancing any simulation.
+  ///
+  /// # Errors
+  /// This static scene has no fallible update work.
   fn on_update(
     &mut self,
     _last_frame: &std::time::Duration,
   ) -> Result<ComponentResult, String> {
-    // This example uses static instance data; no per-frame updates required.
     return Ok(ComponentResult::Success);
   }
 
@@ -387,6 +397,7 @@ impl Default for InstancedQuadsExample {
   }
 }
 
+/// Run the instanced grid demo.
 fn main() {
   let runtime: ApplicationRuntime =
     ApplicationRuntimeBuilder::new("Instanced Quads Example")

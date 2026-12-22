@@ -1083,6 +1083,7 @@ impl Default for Colliders2DDemo {
   }
 }
 
+/// Run the collider demo.
 fn main() {
   let runtime = ApplicationRuntimeBuilder::new("Physics: 2D Colliders")
     .with_window_configured_as(move |window_builder| {

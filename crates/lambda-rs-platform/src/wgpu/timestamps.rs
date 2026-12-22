@@ -1,0 +1,429 @@
+//! Fixed pass-query storage. Only the profiler worker maps and polls buffers.
+
+use std::sync::{
+  atomic::{
+    AtomicBool,
+    AtomicU8,
+    Ordering,
+  },
+  Arc,
+};
+
+use super::gpu::PassTimestampSupport;
+
+/// Maximum number of encoders with outstanding work per device.
+///
+/// A visible Metal workload started 36 frames in 47.1 ms. Keep room
+/// for that burst while the worker waits for completion, resolves the
+/// counters and maps the results. The handoff queue and worker use this
+/// same bound. At 32 passes per encoder, the two buffers per slot total
+/// 64 KiB per enabled device, excluding query sets and driver overhead.
+pub const SUBMISSIONS: usize = 64;
+/// Maximum number of pass pairs resolved together.
+pub const PASSES: usize = 32;
+#[cfg(feature = "profile-gpu-draw-timestamps")]
+mod draw;
+#[cfg(feature = "profile-gpu-draw-timestamps")]
+pub use draw::DRAWS;
+
+const QUERIES: u32 = 2 * PASSES as u32;
+const POOL_QUERIES: u32 = SUBMISSIONS as u32 * QUERIES;
+const _: () = assert!(POOL_QUERIES <= wgpu::QUERY_SET_MAX_QUERIES);
+const PENDING: u8 = 0;
+const MAPPED: u8 = 1;
+const FAILED: u8 = 2;
+
+/// One submission's query range and the buffers used to read its results.
+#[derive(Debug)]
+struct Slot {
+  /// Set while an encoder or outstanding readback owns this slot.
+  busy: AtomicBool,
+  /// Device query set containing the pass pairs for all slots.
+  queries: wgpu::QuerySet,
+  /// Optional in-pass queries for individual draws in this slot.
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
+  draws: Option<wgpu::QuerySet>,
+  /// First pass query index reserved for this slot in the shared set.
+  first_query: u32,
+  /// Device buffer receiving resolved timestamp ticks.
+  resolve: wgpu::Buffer,
+  /// Mappable staging buffer read by the worker after the copy completes.
+  readback: wgpu::Buffer,
+}
+
+/// Fixed device resources for concurrent timestamp submissions.
+#[derive(Debug)]
+pub(super) struct Pool {
+  /// Metal queue used to resolve counters after the original work completes.
+  deferred_queue: Option<wgpu::Queue>,
+  /// Device that owns the queries and polls mapping callbacks.
+  device: wgpu::Device,
+  /// Nanoseconds per timestamp tick reported by the device.
+  period: f32,
+  /// Independently leased ranges that stay alive through asynchronous reads.
+  slots: [Arc<Slot>; SUBMISSIONS],
+}
+
+impl Pool {
+  /// Prepare storage once, only on devices with usable timestamps.
+  ///
+  /// # Arguments
+  /// - `device` - Device that owns the query sets and buffers.
+  /// - `support` - Negotiated pass timing capability and tick period.
+  /// - `queue` - Submission queue used for deferred resolution on Metal.
+  /// - `adapter` - Adapter identifying the backend's resolve requirements.
+  ///
+  /// # Returns
+  /// A pool shared by submissions, or `None` without a usable timestamp period.
+  pub(super) fn new(
+    device: &wgpu::Device,
+    support: PassTimestampSupport,
+    queue: &wgpu::Queue,
+    adapter: &wgpu::Adapter,
+  ) -> Option<Self> {
+    let PassTimestampSupport::Available {
+      nanoseconds_per_tick,
+    } = support
+    else {
+      return None;
+    };
+    let size = u64::from(QUERIES) * 8;
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    let detail = device
+      .features()
+      .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    let size = if detail {
+      size + DRAWS as u64 * 16
+    } else {
+      size
+    };
+
+    let buffer = |label, usage| {
+      return device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage,
+        mapped_at_creation: false,
+      });
+    };
+    // Metal allocates a native counter sample buffer per query set.
+    // Share one set across submissions and reserve disjoint ranges.
+    // Mapping and cancellation remain independent for each readback.
+    let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
+      label: Some("Lambda pass timestamps"),
+      ty: wgpu::QueryType::Timestamp,
+      count: POOL_QUERIES,
+    });
+
+    let slots = std::array::from_fn(|index| {
+      return Arc::new(Slot {
+        busy: AtomicBool::new(false),
+        queries: queries.clone(),
+        // The pass set already uses the maximum portable query count.
+        #[cfg(feature = "profile-gpu-draw-timestamps")]
+        draws: detail.then(|| {
+          device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("Lambda draw timestamps"),
+            ty: wgpu::QueryType::Timestamp,
+            count: DRAWS as u32 * 2,
+          })
+        }),
+        first_query: index as u32 * QUERIES,
+        resolve: buffer(
+          "Lambda query resolve",
+          wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+        ),
+        readback: buffer(
+          "Lambda query readback",
+          wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        ),
+      });
+    });
+
+    return Some(Self {
+      device: device.clone(),
+      period: nanoseconds_per_tick,
+      deferred_queue: (adapter.get_info().backend == wgpu::Backend::Metal)
+        .then(|| queue.clone()),
+      slots,
+    });
+  }
+
+  /// Never wait for an older submission. Dropping a lease releases its slot.
+  ///
+  /// # Returns
+  /// An exclusive lease on a free slot, or `None` if every slot is busy.
+  pub(super) fn acquire(&self) -> Option<Readback> {
+    let slot = self.slots.iter().find(|slot| {
+      return slot
+        .busy
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_ok();
+    })?;
+    return Some(Readback {
+      device: self.device.clone(),
+      slot: slot.clone(),
+      period: self.period,
+      used: 0,
+      #[cfg(feature = "profile-gpu-draw-timestamps")]
+      draws: None,
+      mapping: None,
+      deferred_queue: self.deferred_queue.clone(),
+      completed: None,
+    });
+  }
+}
+
+/// Exclusive ownership of one encoder's timestamp pairs until readback ends.
+#[derive(Debug)]
+pub struct Readback {
+  /// Queue retained only when the backend needs a deferred resolve.
+  deferred_queue: Option<wgpu::Queue>,
+  /// Completion flag shared with the callback for the original submission.
+  completed: Option<Arc<AtomicBool>>,
+  /// Owning device used to drive asynchronous progress.
+  device: wgpu::Device,
+  /// Leased range held until its results can be released safely.
+  slot: Arc<Slot>,
+  /// Conversion factor in nanoseconds per device tick.
+  period: f32,
+  /// Number of pass query indices reserved, two per measured pass.
+  used: u32,
+  /// Optional draw counts and query offsets for this submission.
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
+  draws: Option<draw::Batch>,
+  /// Mapping status shared with the callback once a read has been requested.
+  mapping: Option<Arc<AtomicU8>>,
+}
+
+/// Progress of a nonblocking readback attempt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Progress {
+  /// The device has more work to do.
+  Pending,
+  /// The destination contains the available durations.
+  Ready,
+  /// Mapping or device polling failed.
+  Lost,
+}
+
+impl Readback {
+  /// Assign consecutive beginning and end indices in encoding order.
+  ///
+  /// # Returns
+  /// The next pair of pass writes borrowing the query set, or `None` if the
+  /// batch is full.
+  pub(super) fn pair(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    if self.used == QUERIES {
+      return None;
+    }
+    let first = self.slot.first_query + self.used;
+    self.used += 2;
+    return Some(wgpu::RenderPassTimestampWrites {
+      query_set: &self.slot.queries,
+      beginning_of_pass_write_index: Some(first),
+      end_of_pass_write_index: Some(first + 1),
+    });
+  }
+
+  /// Seal the batch. Metal needs a separate resolve after GPU completion.
+  ///
+  /// # Arguments
+  /// - `encoder` - Encoder receiving the resolve commands on backends that
+  ///   allow immediate resolution.
+  ///
+  /// # Returns
+  /// True for a batch with queries to read, including deferred resolves. False
+  /// for an empty batch.
+  pub(super) fn resolve(&self, encoder: &mut wgpu::CommandEncoder) -> bool {
+    if self.used == 0 {
+      return false;
+    }
+    if self.deferred_queue.is_none() {
+      self.encode_resolve(encoder);
+    }
+    return true;
+  }
+
+  /// Resolve only the written prefix and copy it to host-visible storage.
+  ///
+  /// # Arguments
+  /// - `encoder` - Encoder receiving the resolve and copy for the populated
+  ///   query range.
+  fn encode_resolve(&self, encoder: &mut wgpu::CommandEncoder) {
+    let first = self.slot.first_query;
+    encoder.resolve_query_set(
+      &self.slot.queries,
+      first..first + self.used,
+      &self.slot.resolve,
+      0,
+    );
+    encoder.copy_buffer_to_buffer(
+      &self.slot.resolve,
+      0,
+      &self.slot.readback,
+      0,
+      u64::from(self.used) * 8,
+    );
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    self.resolve_draws(encoder);
+  }
+
+  /// Metal can run the counter resolve before the render pass finishes
+  /// writing its fragment sample. A later map cannot repair stale data.
+  /// Register the completion callback on the worker after submission and
+  /// keep this slot leased until both the resolve and readback finish.
+  ///
+  /// # Returns
+  /// `Progress::Pending` while submitted work runs, `Progress::Lost` on polling
+  /// failure or `Progress::Ready` when mapping can begin.
+  fn resolve_on_completion(&mut self) -> Progress {
+    let Some(queue) = &self.deferred_queue else {
+      return Progress::Ready;
+    };
+    let completed = self.completed.get_or_insert_with(|| {
+      let completed = Arc::new(AtomicBool::new(false));
+      let signal = completed.clone();
+      queue.on_submitted_work_done(move || {
+        signal.store(true, Ordering::Release);
+      });
+      return completed;
+    });
+    if self.device.poll(wgpu::PollType::Poll).is_err() {
+      return Progress::Lost;
+    }
+    if !completed.load(Ordering::Acquire) {
+      return Progress::Pending;
+    }
+    let mut encoder =
+      self
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+          label: Some("Lambda deferred timestamp resolve"),
+        });
+    self.encode_resolve(&mut encoder);
+    queue.submit([encoder.finish()]);
+    return Progress::Ready;
+  }
+
+  /// Drive deferred resolution and mapping without waiting for the device.
+  ///
+  /// # Arguments
+  /// - `durations` - Output nanoseconds in pass order. Invalid pairs remain
+  ///   absent. Call only on a worker after submitting the command buffer.
+  ///
+  /// # Returns
+  /// Pending until the map completes, then ready or lost.
+  pub fn poll(&mut self, durations: &mut [Option<u64>; PASSES]) -> Progress {
+    if self.mapping.is_none() {
+      match self.resolve_on_completion() {
+        Progress::Ready => {}
+        progress => return progress,
+      }
+    }
+
+    let pass_bytes = u64::from(self.used) * 8;
+    #[cfg(feature = "profile-gpu-draw-timestamps")]
+    let bytes = self.draw_end().unwrap_or(pass_bytes);
+    #[cfg(not(feature = "profile-gpu-draw-timestamps"))]
+    let bytes = pass_bytes;
+
+    let buffer = &self.slot.readback;
+    let flag = self.mapping.get_or_insert_with(|| {
+      // Each mapping has a distinct flag. A cancelled callback cannot
+      // signal a later owner of the same slot.
+      let flag = Arc::new(AtomicU8::new(PENDING));
+      let callback = flag.clone();
+      buffer.map_async(wgpu::MapMode::Read, 0..bytes, move |result| {
+        callback.store(
+          if result.is_ok() { MAPPED } else { FAILED },
+          Ordering::Release,
+        );
+      });
+      return flag;
+    });
+
+    if self.device.poll(wgpu::PollType::Poll).is_err() {
+      return Progress::Lost;
+    }
+
+    match flag.load(Ordering::Acquire) {
+      PENDING => return Progress::Pending,
+      MAPPED => {
+        let view = buffer.get_mapped_range(0..pass_bytes);
+        let (pairs, _) = view.as_chunks::<16>();
+        for (duration, pair) in durations.iter_mut().zip(pairs) {
+          let mut start = [0; 8];
+          let mut end = [0; 8];
+          start.copy_from_slice(&pair[..8]);
+          end.copy_from_slice(&pair[8..]);
+          *duration = elapsed(
+            u64::from_ne_bytes(start),
+            u64::from_ne_bytes(end),
+            self.period,
+            self.deferred_queue.is_some(),
+          );
+        }
+        return Progress::Ready;
+      }
+      _ => return Progress::Lost,
+    }
+  }
+}
+
+impl Drop for Readback {
+  fn drop(&mut self) {
+    if self
+      .mapping
+      .as_ref()
+      .is_some_and(|flag| flag.load(Ordering::Acquire) != FAILED)
+    {
+      // Also cancels an outstanding map when the recording expires.
+      self.slot.readback.unmap();
+    }
+    self.slot.busy.store(false, Ordering::Release);
+  }
+}
+
+/// Subtract integer ticks before scaling to preserve small differences.
+///
+/// # Arguments
+/// - `start` - Beginning timestamp in device ticks.
+/// - `end` - Ending timestamp in device ticks.
+/// - `period` - Nanoseconds per device tick.
+/// - `metal` - Whether to reject Metal's unwritten and error sentinel values.
+///
+/// # Returns
+/// Rounded elapsed nanoseconds, or `None` for invalid, reversed, zero or
+/// out-of-range measurements.
+fn elapsed(start: u64, end: u64, period: f32, metal: bool) -> Option<u64> {
+  // Reject an unwritten Metal sample or MTLCounterErrorValue before
+  // subtraction. Either can otherwise produce a plausible positive delta.
+  if metal && (start == 0 || end == u64::MAX) {
+    return None;
+  }
+  let ticks = end.checked_sub(start)?;
+  let nanos = (ticks as f64 * f64::from(period)).round();
+  if nanos > 0.0 && nanos < u64::MAX as f64 {
+    return Some(nanos as u64);
+  }
+  return None;
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// Preserve small tick differences and reject invalid or overflowing pairs.
+  #[test]
+  fn only_valid_differences_become_durations() {
+    assert_eq!(elapsed(u64::MAX - 10, u64::MAX, 1.5, false), Some(15));
+    assert_eq!(elapsed(0, 150, 1.0, true), None);
+    assert_eq!(elapsed(u64::MAX - 10, u64::MAX, 1.0, true), None);
+    assert_eq!(elapsed(9, 8, 1.0, false), None);
+    assert_eq!(elapsed(9, 9, 1.0, false), None);
+    assert_eq!(elapsed(0, u64::MAX, 2.0, false), None);
+    assert_eq!(elapsed(1, 3, f32::NAN, false), None);
+  }
+}

@@ -671,10 +671,13 @@ mod tests {
     assert!(content.contains("hello json"));
   }
 
+  /// Every record crosses the one-byte threshold. The fourth write must
+  /// replace the oldest backup and leave only the two preceding messages.
   #[test]
   fn rotating_handler_rotates_files() {
     use std::fs;
-    let base = std::env::temp_dir().join(format!(
+
+    let directory = std::env::temp_dir().join(format!(
       "lambda_rotate_{}_{}",
       std::process::id(),
       SystemTime::now()
@@ -682,26 +685,34 @@ mod tests {
         .unwrap()
         .as_nanos()
     ));
-    let base_s = base.to_string_lossy().to_string();
-
+    fs::create_dir(&directory).unwrap();
     let logger = Logger::builder()
       .name("rot")
       .level(LogLevel::TRACE)
       .with_handler(Box::new(crate::handler::RotatingFileHandler::new(
-        base_s.clone(),
-        128, // small threshold
+        directory.join("game.log").to_string_lossy().into_owned(),
+        1,
         2,
       )))
       .build();
 
-    for i in 0..100 {
-      logger.info(format!("line {i:03}"));
+    for message in ["discarded", "oldest", "previous", "current"] {
+      logger.info(message.to_owned());
     }
 
-    // Expect rotated files to exist
-    let p1 = format!("{}.1", &base_s);
-    let _p2 = format!("{}.2", &base_s);
-    assert!(fs::metadata(p1).is_ok() || fs::metadata(base_s.clone()).is_ok());
-    // not strictly asserting p2 due to small logs, but should often appear
+    for (name, expected) in [
+      ("game.log", "current"),
+      ("game.log.1", "previous"),
+      ("game.log.2", "oldest"),
+    ] {
+      let content = fs::read_to_string(directory.join(name)).unwrap();
+      assert_eq!(content.lines().count(), 1, "{name}");
+      assert!(
+        content.ends_with(&format!(": {expected}\n")),
+        "{name}: {content}"
+      );
+    }
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 3);
+    fs::remove_dir_all(directory).unwrap();
   }
 }

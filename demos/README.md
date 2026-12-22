@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-21T00:43:59Z"
-version: "0.3.0"
+last_updated: "2026-12-22T20:22:28Z"
+version: "0.4.3"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "edbfad605aa58cb5d48aa5f866b3de9b13d3a0a1"
+repo_commit: "12e288ae1713b2f60da124659759634b5f366185"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -35,13 +35,16 @@ demos/
   audio/    # Audio-focused demos (output device, decoding)
   minimal/  # Smallest window + render context demo
   physics/  # Physics demos (2D rigid bodies, colliders)
+  profiler/ # Component traces, event delivery and shutdown checks
   render/   # Rendering demos (validation flags, advanced passes)
   shared/   # Camera framing shared by rendering and physics demos
 ```
 
 ## Running Demos
 
-Minimal demo:
+The [minimal demo](minimal/src/bin/minimal.rs) opens a window and creates
+a render context. Close the window to exit. Use the
+[profiler demo](#profiler-demo) to exercise application probes.
 
 ```bash
 cargo run -p lambda-demos-minimal --bin minimal
@@ -85,6 +88,96 @@ Render demos with validation enabled (feature passthrough to `lambda-rs`):
 cargo run -p lambda-demos-render --bin triangle --features validation
 cargo run -p lambda-demos-render --bin triangle --features validation-strict
 cargo run -p lambda-demos-render --bin triangle --features validation-all
+```
+
+### Native profiling
+
+Select engine features and a launch mode to record a regular demo.
+Rendering and physics demos stay interactive in every mode. Close the
+window normally to finish the recording before reading the summary.
+
+```sh
+LAMBDA_PROFILE=manual cargo run -p lambda-demos-render --bin triangle \
+  --features lambda-rs/profiling
+cargo run -p lambda-profile-tool -- summary latest
+```
+
+Choose `automatic` for intermittent stalls, `rolling` for the final
+window or `continuous` for longer traces. Unset `LAMBDA_PROFILE` or set
+it to `off` to disable recording. Sessions default to
+`.cache/lambda/profiles`. Use `LAMBDA_PROFILE_DIR` to change the directory.
+The [feature guide](../docs/features.md#profiling) covers
+`LAMBDA_PROFILE_DETAIL`, GPU controls and individual audio and physics
+examples. Use the [hitch example](../crates/lambda-rs/examples/profile_hitch.rs)
+for a deliberate delay and the [benchmarks](#bounded-runs) for independent
+frame timing.
+
+To reproduce the [native checks](../scripts/verify_native_profiling.py),
+use a device with pass timestamps and audio output. Keep each of the
+eight windows visible for a few seconds, then close it to start the next
+check. Allow at least 90 updates in the final physics window. The audio
+demo plays a two-second tone and exits on its own.
+
+The script compares presentations, draws and pass timings with the actual
+update count. It checks physics steps and audio callbacks, verifies that
+inactive runs write no recordings and checks for injected stalls. A
+30-second timeout and a 768 MiB sampled memory limit guard each process.
+The script removes temporary recordings after each check.
+
+```sh
+cargo build -p lambda-demos-render --bin offscreen_post --bin instanced_quads \
+  --features lambda-rs/profiling,lambda-rs/profiling-render-detail \
+  --features lambda-rs/profiling-gpu-detail,lambda-rs/profiling-render-errors
+cargo build -p lambda-demos-physics --bin physics_collision_events_2d \
+  --features lambda-rs/profiling,lambda-rs/profiling-physics-detail
+cargo build -p lambda-demos-audio --bin sine_wave \
+  --features lambda-rs/profiling-audio
+python3 -B scripts/verify_native_profiling.py target/debug
+```
+
+### Profiler demo
+
+The [profiler demo](profiler/src/bin/profiler.rs) exercises the runtime
+without submitting draws. It requires a display and a graphics device.
+The window stays blank. Run six updates without recording, then repeat
+with the same simulation and a manual capture.
+
+```sh
+cargo run -p lambda-demos-profiler --bin profiler -- --smoke --frames 6
+cargo run -p lambda-demos-profiler --bin profiler \
+  --features lambda-rs/profiling-runtime -- --capture --frames 6
+```
+
+The second command prints `Saved session` and a directory. Set `session`
+to that directory and check the saved trace against the summary.
+
+```sh
+cargo run -p lambda-rs-profiler --example verify_component_trace -- "$session"
+```
+
+Each successful update records a `profiler.simulation` scope, a
+`profiler.steps` counter of four and a `profiler.catch_up` marker.
+The verifier also accepts earlier captures with `minimal.*` probe names.
+
+- Add `--fail-first-update` to both the capture and verification commands
+  to check that rendering skips the failed update and resumes on frame two.
+  The demo saves the session and exits with status 1 for the intentional
+  failure. Run the verifier separately using the printed session directory.
+- Add `--two-components` to the capture to check shutdown listener order.
+  For individual event, attach and detach scopes, enable
+  `lambda-rs/profiling-runtime-detail` and pass `--runtime-detail`.
+  This option implies `--capture`.
+- Use `--frames N` alone to exercise the empty runtime. Omit the limit
+  to close the window manually. Invalid arguments fail before launch.
+
+The [runtime profiling guide](../docs/features.md#profiling) covers the
+recording options. Run the display-dependent tests to check that each
+component detaches once and a failure on the final update reaches the
+caller after the demo saves the trace.
+
+```sh
+cargo test -p lambda-demos-profiler --features lambda-rs/profiling-runtime-detail \
+  --test profiling -- --ignored --test-threads=1
 ```
 
 ### Camera resources
@@ -200,12 +293,53 @@ The default loop uses `Poll`. Append `-- wait` to update on events or
 `-- wait-until` to request 60 updates per second. In `Wait` mode, check
 selection on each wakeup. Continuous motion requires regular updates.
 
+## Bounded Runs
+
+Pass `--frames N` to the [profiler demo](#profiler-demo) to stop after
+`N` updates, including updates while hidden. Use the
+[profiler benchmark](../crates/lambda-rs/benches/profiler_overhead/main.rs)
+for repeatable simulation, physics or rendering measurements. The regular
+rendering and physics demos do not parse benchmark arguments.
+
+Run the supervisor from the workspace root with Python 3. Give it only
+prebuilt executables that support `--frames`.
+
+```bash
+cargo build -p lambda-demos-profiler --bin profiler
+python3 scripts/run_benchmarks.py --frames 90 --timeout 30 --memory-mib 1024 \
+  target/debug/profiler
+```
+
+The runner permits one batch per workspace. It waits for each process
+to exit before starting another. By default it allows 120 seconds and
+1,024 mebibytes of resident memory per process. It samples memory about
+every 100 milliseconds, so a process can briefly exceed the limit.
+A timeout, memory limit, monitoring failure, or interruption stops the
+active process group. Any failed run ends the batch.
+
+For a prebuilt `profiler_overhead` binary, also pass `--scene` and
+`--mode`. The runner prints its diagnostics to standard error, keeping
+standard output available for benchmark data. Keep measured rendering
+windows visible so the benchmark can verify every presentation.
+
 ## Workspace Behavior
 
 - `cargo build` at the repository root MUST NOT build demo crates.
 - `cargo build -p <demo-package>` MUST build the selected demo crate.
 
 ## Changelog
+
+- 0.4.3 (2026-12-22) — Explain the profiler demo's failure exit status
+  and how to verify capture publication during shutdown.
+- 0.4.2 (2026-12-22) — Restore interactive rendering and physics launches
+  and document how to check them through normal window closure.
+- 0.4.1 (2026-12-22) — Use native profiling for ordinary demos and separate
+  explicit frame limits from recording modes.
+- 0.4.0 (2026-12-22) — Move component profiling, launch options and
+  shutdown verification from the minimal demo to the profiler demo.
+
+- 0.3.1 (2026-12-21) — Document bounded profiler runs alongside the camera
+  and input demos.
 
 - 0.3.0 (2026-12-21) — Use the public camera binding in the 2D rendering,
   input, and physics scenes.
