@@ -12,7 +12,7 @@ name = "lambda_profiler"
 
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
+serde_json.workspace = true
 
 [features]
 default = []

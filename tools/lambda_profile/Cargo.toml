@@ -14,4 +14,4 @@ path = "src/main.rs"
 [dependencies]
 lambda-rs-args = { path = "../../crates/lambda-rs-args", version = "2023.1.28" }
 lambda-rs-profiler = { path = "../../crates/lambda-rs-profiler", version = "2023.1.30", default-features = false }
-serde_json = "1"
+serde_json.workspace = true

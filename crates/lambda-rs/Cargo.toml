@@ -74,7 +74,7 @@ lambda-rs-profiler = { path = "../lambda-rs-profiler", version = "2023.1.30", op
 
 [dev-dependencies]
 lambda-rs-args = { path = "../lambda-rs-args", version = "2023.1.28" }
-serde_json = "1"
+serde_json.workspace = true
 
 [features]
 default=["with-wgpu"]
