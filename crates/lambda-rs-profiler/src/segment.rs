@@ -22,7 +22,6 @@ use serde_json::{
 
 use crate::{
   event::{
-    trace_event,
     Event,
     GpuPass,
     Payload,
@@ -325,11 +324,7 @@ fn decode_record(
     object.insert("thread".into(), json!(thread));
     object.insert("submitted".into(), json!(time));
     let pass: GpuPass = serde_json::from_value(value)?;
-    if !pass.valid_identity()
-      || pass.session != header.session
-      || pass.label.is_empty()
-      || pass.label.len() > 256
-    {
+    if !pass.valid_record(header.session) {
       return Err(invalid("invalid device session or label"));
     }
     return Ok(SegmentRecord::Device(pass));
@@ -522,47 +517,6 @@ impl Segment {
 
     return parse().map_err(|cause| {
       ReadError::new(path, format!("byte {offset}: {cause}"))
-    });
-  }
-
-  /// Reuse the short-capture interpretation without writing intermediate
-  /// JSON. Distinct ordinals prevent duplicate markers from collapsing.
-  ///
-  /// # Returns
-  /// A trace document with session metadata and stable record ordinals.
-  pub(crate) fn trace(&self) -> Value {
-    let metrics: BTreeMap<_, _> = self
-      .header
-      .metrics
-      .iter()
-      .map(|item| (item.id, item.key.as_str()))
-      .collect();
-    let mut events = Vec::new();
-    for (thread, name) in &self.header.threads {
-      events.push(json!({
-        "ph": "M", "name": "thread_name", "pid": 1, "tid": thread,
-        "args": {"name": name}
-      }));
-    }
-    let mut passes = Vec::new();
-    let mut draws = Vec::new();
-    for (position, record) in self.records.iter().enumerate() {
-      match record {
-        SegmentRecord::Host(thread, event) => {
-          let mut entry = trace_event(*thread, *event, metrics[&event.metric]);
-          entry["lambda"]["ordinal"] =
-            json!(self.header.first_record + position as u64);
-          events.push(entry);
-        }
-        SegmentRecord::Device(pass) if pass.draw.is_some() => {
-          draws.push(pass.trace_value())
-        }
-        SegmentRecord::Device(pass) => passes.push(pass.trace_value()),
-      }
-    }
-    return json!({
-      "traceEvents": events,
-      "lambda": {"gpu_passes": passes, "gpu_draws": draws}
     });
   }
 }

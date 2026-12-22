@@ -1,6 +1,8 @@
 //! Offline access to one finalized session. Opening history reads only
 //! bounded metadata. Individual captures are decoded on demand.
 
+pub(crate) mod detail;
+
 use std::{
   collections::{
     BTreeMap,
@@ -344,7 +346,7 @@ impl SessionReader {
   pub(crate) fn trace(
     &self,
     entry: &CaptureEntry,
-  ) -> Result<Option<Value>, ReadError> {
+  ) -> Result<Option<detail::Detail>, ReadError> {
     return Self::read_trace(&self.root, self.summary.session, entry);
   }
 
@@ -365,7 +367,7 @@ impl SessionReader {
     root: &Path,
     session: SessionId,
     entry: &CaptureEntry,
-  ) -> Result<Option<Value>, ReadError> {
+  ) -> Result<Option<detail::Detail>, ReadError> {
     let path = root.join(&entry.path);
     if entry.path.ends_with(".lps") {
       let Some(data) = bytes(&path, crate::segment::MAX_BYTES)? else {
@@ -378,99 +380,13 @@ impl SessionReader {
           "segment and session index disagree",
         ));
       }
-      return Ok(Some(segment.trace()));
+      return detail::Detail::native(segment, &path).map(Some);
     }
     let Some(data) = bytes(&path, TRACE_BYTES)? else {
       return Ok(None);
     };
 
-    let trace: Value = serde_json::from_slice(&data)
-      .map_err(|error| ReadError::new(&path, error))?;
-    let metadata = &trace["lambda"];
-
-    if metadata["version"] != 1 {
-      return Err(ReadError::new(
-        &path,
-        format!("unsupported trace version {}", metadata["version"]),
-      ));
-    }
-    if metadata["session"] != session.0
-      || metadata["time_unit"] != "ns"
-      || !trace["traceEvents"].is_array()
-      || ["gpu_passes", "gpu_draws"].iter().any(|key| {
-        metadata.get(*key).is_some_and(|passes| {
-          passes.as_array().is_none_or(|values| {
-            values.iter().any(|pass| pass["session"] != session.0)
-          })
-        })
-      })
-    {
-      return Err(ReadError::new(
-        &path,
-        "invalid trace identity, units, events or device results",
-      ));
-    }
-
-    for event in trace["traceEvents"].as_array().into_iter().flatten() {
-      if event["ph"] == "M" {
-        continue;
-      }
-      let links = &event["lambda"];
-      let valid = match event["ph"].as_str() {
-        Some("X") => {
-          event["dur"]
-            .as_f64()
-            .is_some_and(|duration| duration >= 0.0)
-            && links["scope"].is_u64()
-        }
-        Some("C") => event["args"]["value"].is_number(),
-        Some("I") => true,
-        _ => false,
-      };
-      if !valid
-        || !event["name"].is_string()
-        || !event["tid"].is_u64()
-        || event["ts"].as_f64().is_none_or(|time| time < 0.0)
-        || !links["metric"].is_u64()
-        || (!links["frame"].is_null() && !links["frame"].is_u64())
-      {
-        return Err(ReadError::new(&path, "invalid host event or frame link"));
-      }
-    }
-
-    for key in ["gpu_passes", "gpu_draws"] {
-      for pass in metadata[key].as_array().into_iter().flatten() {
-        if key == "gpu_draws" {
-          let mut value = pass.clone();
-          if value["draw"].is_null() || !value["submitted_ns"].is_u64() {
-            return Err(ReadError::new(
-              &path,
-              "missing draw identity or submission time",
-            ));
-          }
-          value["thread"] = serde_json::json!(0);
-          value["submitted"] = pass["submitted_ns"].clone();
-          let draw: crate::event::GpuPass = serde_json::from_value(value)
-            .map_err(|error| ReadError::new(&path, error))?;
-          if !draw.valid_identity() {
-            return Err(ReadError::new(&path, "invalid draw result"));
-          }
-        } else if pass.get("draw").is_some() {
-          return Err(ReadError::new(&path, "unexpected draw in pass results"));
-        }
-        if !pass["frame"].is_u64()
-          || !pass["pass"].is_u64()
-          || !pass["submission"].is_u64()
-          || !pass["label"].is_string()
-          || !pass["status"].is_string()
-          || (pass["status"] == "measured" && !pass["duration_ns"].is_u64())
-        {
-          return Err(ReadError::new(&path, "invalid device result"));
-        }
-      }
-    }
-
-    return Ok(Some(trace));
+    return detail::Detail::chrome(&path, session, &data).map(Some);
   }
 
   /// Look up a frame across the finalized captures of this session.
@@ -541,36 +457,20 @@ impl SessionReader {
         continue;
       };
 
-      // Only legacy captures need occurrence counts. Ordinals distinguish
-      // equal events across linked parts even when scopes were clipped.
-      let mut occurrences = std::collections::BTreeMap::new();
-      for event in trace["traceEvents"].as_array().into_iter().flatten() {
-        if event["lambda"]["frame"] != frame.0 {
-          continue;
-        }
-        let key = event["lambda"]["ordinal"].as_u64().map_or_else(
-          || event.to_string(),
-          |ordinal| format!("record/{ordinal}"),
-        );
-        let count = occurrences.entry(key.clone()).or_insert(0_usize);
-        *count += 1;
-        if seen.insert((key, *count)) {
-          detail.events.push(event.clone());
+      let mut occurrences = BTreeMap::new();
+      for host in trace.events {
+        if host.frame == Some(frame) {
+          let event = host.into_value();
+          if seen.insert(detail::occurrence(&event, &mut occurrences)) {
+            detail.events.push(event);
+          }
         }
       }
-
-      // Completion order can differ across captures. The same key used by
-      // range export restores submission order and removes overlaps.
-      for key in ["gpu_passes", "gpu_draws"] {
-        for pass in trace["lambda"][key].as_array().into_iter().flatten() {
-          if pass["frame"] == frame.0 {
-            let identity = (
-              pass["submission"].as_u64(),
-              pass["pass"].as_u64(),
-              pass["draw"].as_u64(),
-            );
-            device.entry(identity).or_insert_with(|| pass.clone());
-          }
+      for result in trace.devices {
+        if result.pass.frame == frame {
+          device
+            .entry(result.key())
+            .or_insert_with(|| result.into_value());
         }
       }
     }
@@ -622,18 +522,12 @@ impl SessionReader {
       let Some(trace) = self.trace(entry)? else {
         continue;
       };
-      for event in trace["traceEvents"].as_array().into_iter().flatten() {
-        if event["name"] != "runtime.interval_ns"
-          || event["cat"] != "runtime"
-          || event["ph"] != "C"
-        {
+      for event in trace.events {
+        let Some(value) = event.interval else {
           continue;
-        }
+        };
         let path = self.root.join(&entry.path);
-        let Some((frame, value)) = event["lambda"]["frame"]
-          .as_u64()
-          .zip(event["args"]["value"].as_f64())
-        else {
+        let Some(frame) = event.frame else {
           return Err(ReadError::new(&path, "invalid frame interval"));
         };
         if !(0.0..=9_007_199_254_740_992.0).contains(&value)

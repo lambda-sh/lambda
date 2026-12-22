@@ -162,6 +162,20 @@ impl GpuPass {
       };
   }
 
+  /// Check persisted device links and the bounded pass label.
+  ///
+  /// # Arguments
+  /// - `session` - Identity required by the containing recording.
+  ///
+  /// # Returns
+  /// True when both segment and short capture readers can use the result.
+  pub(crate) fn valid_record(&self, session: SessionId) -> bool {
+    return self.valid_identity()
+      && self.session == session
+      && !self.label.is_empty()
+      && self.label.len() <= 256;
+  }
+
   /// Keep host submission time distinct from the device measurement.
   ///
   /// # Returns

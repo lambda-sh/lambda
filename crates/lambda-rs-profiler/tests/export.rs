@@ -462,3 +462,76 @@ mod segments {
     }
   }
 }
+
+/// Frame inspection and export must reject the same malformed device
+/// records while keeping original pass traces without submission times.
+#[test]
+fn legacy_device_records_use_the_segment_identity_rules() {
+  use lambda_profiler::{
+    FrameId,
+    SessionId,
+  };
+
+  let root = std::env::temp_dir()
+    .join(format!("lambda-device-identity-{}", std::process::id()));
+  fs::create_dir_all(&root).unwrap();
+  let mut summary: Value =
+    serde_json::from_slice(include_bytes!("fixtures/summary.json")).unwrap();
+  summary["capture_count"] = json!(1);
+  fs::write(root.join("summary.json"), summary.to_string()).unwrap();
+  let index = json!({
+    "session": 73, "version": 1, "captures": [{
+      "path": "trace.json", "start_ns": 0, "end_ns": 12000000,
+      "first_frame": 1, "last_frame": 1, "complete": true, "gpu_pending": false
+    }]
+  });
+  fs::write(root.join("index.json"), index.to_string()).unwrap();
+  let reader = SessionReader::open(&root).unwrap();
+  let path = root.join("trace.json");
+  let write = |key: &str, value: &Value| {
+    let trace = json!({
+      "traceEvents": [],
+      "lambda": {"session": 73, "version": 1, "time_unit": "ns", key: [value]}
+    });
+    fs::write(&path, trace.to_string()).unwrap();
+  };
+  let pass = json!({
+    "session": 73, "frame": 1, "submission": 3, "pass": 2,
+    "label": "world", "status": "measured", "duration_ns": 19
+  });
+  write("gpu_passes", &pass);
+  let frame = reader.frame(SessionId(73), FrameId(1)).unwrap();
+  assert_eq!(frame.passes, std::slice::from_ref(&pass));
+  write("gpu_passes", &json!(42));
+  assert!(reader.frame(SessionId(73), FrameId(1)).is_err());
+  for (field, value) in [
+    ("pass", json!(0)),
+    ("submission", json!(0)),
+    ("label", json!("")),
+    ("label", json!("a".repeat(257))),
+    ("status", json!("unknown")),
+    ("submitted_ns", json!(-1)),
+    ("draw", json!(1)),
+    ("duration_ns", Value::Null),
+  ] {
+    let mut invalid = pass.clone();
+    invalid[field] = value;
+    write("gpu_passes", &invalid);
+    assert_eq!(
+      reader.frame(SessionId(73), FrameId(1)).unwrap_err().path,
+      path
+    );
+    let error = reader.export_trace(0..12_000_000, Vec::new()).unwrap_err();
+    assert_eq!(error.path, path);
+  }
+  let mut draw = pass;
+  draw["draw_support"] = json!("available");
+  draw["draw"] = json!(1);
+  write("gpu_draws", &draw);
+  assert!(reader.frame(SessionId(73), FrameId(1)).is_err());
+  draw["submitted_ns"] = json!(1);
+  draw["draw"] = json!(0);
+  write("gpu_draws", &draw);
+  assert!(reader.export_trace(0..12_000_000, Vec::new()).is_err());
+  fs::remove_dir_all(root).unwrap();
+}

@@ -10,7 +10,6 @@ use std::{
   },
   io::Write,
   ops::Range,
-  path::Path,
 };
 
 use serde_json::{
@@ -19,6 +18,11 @@ use serde_json::{
 };
 
 use crate::{
+  session::detail::{
+    self,
+    Detail,
+    Identity,
+  },
   MetricKind,
   ReadError,
   SessionReader,
@@ -49,52 +53,13 @@ struct Window {
   /// Selected host events awaiting the final chronological sort.
   events: Vec<Selected>,
   /// Device results keyed by submission, pass and optional draw position.
-  passes: BTreeMap<(u64, u64, Option<u64>), Value>,
+  passes: BTreeMap<(u64, usize, Option<u32>), Value>,
   /// Record identity and occurrence number used to remove overlap duplicates.
-  seen: BTreeSet<(String, usize)>,
+  seen: BTreeSet<(Identity, usize)>,
   /// Whether an overlapping capture still had device work outstanding.
   pending: bool,
   /// Unavailable half-open ranges in session nanoseconds.
   missing: Vec<Range<u64>>,
-}
-
-/// Original version-one traces have only floating-point microseconds.
-///
-/// # Arguments
-/// - `value` - Legacy timestamp or duration in microseconds.
-///
-/// # Returns
-/// Rounded nanoseconds, or `None` for an invalid or out-of-range value.
-fn legacy_time(value: &Value) -> Option<u64> {
-  let nanoseconds = value.as_f64()? * 1000.0;
-  if !(0.0..u64::MAX as f64).contains(&nanoseconds) {
-    return None;
-  }
-  return Some(nanoseconds.round() as u64);
-}
-
-/// Use the native clock when available. Never repair a reversed span.
-///
-/// # Arguments
-/// - `event` - Trace event to interpret in the session clock.
-///
-/// # Returns
-/// Start and end in nanoseconds, or `None` for missing or invalid timing.
-fn times(event: &Value) -> Option<(u64, u64)> {
-  let links = &event["lambda"];
-  let scope = event["ph"] == "X";
-  let field = if scope { "start_ns" } else { "end_ns" };
-  let start = links[field]
-    .as_u64()
-    .or_else(|| legacy_time(&event["ts"]))?;
-  let end = if scope {
-    links["end_ns"]
-      .as_u64()
-      .or_else(|| start.checked_add(legacy_time(&event["dur"])?))?
-  } else {
-    start
-  };
-  return (end >= start).then_some((start, end));
 }
 
 /// Clip one intersecting scope without replacing previously saved boundaries.
@@ -138,50 +103,22 @@ impl Window {
   /// # Arguments
   /// - `trace` - Decoded capture contributing events to this window.
   /// - `range` - Requested half-open session interval in nanoseconds.
-  /// - `path` - Source artifact used to locate malformed records.
-  ///
-  /// # Returns
-  /// Success after merging events and device measurements into the window.
-  ///
-  /// # Errors
-  /// Reports invalid thread or GPU identities, event intervals or counter data.
-  fn collect(
-    &mut self,
-    trace: Value,
-    range: &Range<u64>,
-    path: &Path,
-  ) -> Result<(), ReadError> {
+  fn collect(&mut self, trace: Detail, range: &Range<u64>) {
+    self.names.extend(trace.names);
     let mut occurrences = BTreeMap::new();
-    for source in trace["traceEvents"].as_array().into_iter().flatten() {
-      let thread = source["tid"]
-        .as_u64()
-        .ok_or_else(|| ReadError::new(path, "invalid thread identity"))?;
-      if source["ph"] == "M" {
-        if source["name"] == "thread_name" {
-          self.names.insert(thread, source.clone());
-        }
-        continue;
-      }
-
-      let (start, end) = times(source)
-        .ok_or_else(|| ReadError::new(path, "invalid event interval"))?;
+    for source in trace.events {
+      let (start, end) = (source.start, source.end);
       if start >= range.end {
         continue;
       }
-
-      let counter = source["ph"] == "C";
-      if counter {
-        let metric = source["lambda"]["metric"]
-          .as_u64()
-          .ok_or_else(|| ReadError::new(path, "invalid counter"))?;
-        let key = (thread, metric);
+      if let Some(key) = source.counter {
         if start < range.start {
           if self
             .carried
             .get(&key)
             .is_none_or(|(previous, _)| *previous <= start)
           {
-            self.carried.insert(key, (start, source.clone()));
+            self.carried.insert(key, (start, source.into_value()));
           }
           continue;
         }
@@ -193,22 +130,15 @@ impl Window {
       if start < range.start && end <= range.start {
         continue;
       }
-      let scope = source["lambda"]["scope"].as_u64();
-      let key = if let Some(identity) = scope {
-        format!("scope/{thread}/{identity}")
-      } else if let Some(ordinal) = source["lambda"]["ordinal"].as_u64() {
-        format!("record/{ordinal}")
-      } else {
-        source.to_string()
-      };
-
-      let count = occurrences.entry(key.clone()).or_insert(0_usize);
-      *count += 1;
-      if !self.seen.insert((key, *count)) {
+      let mut event = source.into_value();
+      if !self
+        .seen
+        .insert(detail::occurrence(&event, &mut occurrences))
+      {
         continue;
       }
 
-      let mut event = source.clone();
+      let scope = event["lambda"]["scope"].as_u64();
       if scope.is_some() {
         clip_scope(&mut event, start, end, range);
       }
@@ -219,25 +149,11 @@ impl Window {
       });
     }
 
-    for pass in ["gpu_passes", "gpu_draws"]
-      .into_iter()
-      .flat_map(|key| trace["lambda"][key].as_array().into_iter().flatten())
-    {
-      let key = pass["submission"]
-        .as_u64()
-        .zip(pass["pass"].as_u64())
-        .ok_or_else(|| ReadError::new(path, "invalid GPU identity"))?;
-      if pass["submitted_ns"]
-        .as_u64()
-        .is_none_or(|time| range.contains(&time))
-      {
-        self
-          .passes
-          .insert((key.0, key.1, pass["draw"].as_u64()), pass.clone());
+    for pass in trace.devices {
+      if pass.submitted().is_none_or(|time| range.contains(&time)) {
+        self.passes.insert(pass.key(), pass.into_value());
       }
     }
-
-    return Ok(());
   }
 
   /// Resolve older device records by retained frame identity. Carry a
@@ -336,7 +252,7 @@ impl SessionReader {
       segmented |= entry.path.ends_with(".lps");
       windows.push(entry.start_ns..entry.end_ns);
       window.pending |= overlap && entry.gpu_pending;
-      window.collect(trace, &range, &self.root.join(&entry.path))?;
+      window.collect(trace, &range);
     }
 
     let unavailable =
