@@ -46,8 +46,10 @@ use lambda::{
     RenderContext,
     ResourceId,
   },
+  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
+    ApplicationRuntime,
     ApplicationRuntimeBuilder,
   },
 };
@@ -396,25 +398,21 @@ impl Default for InstancedQuadsExample {
 }
 
 /// Run the instanced grid demo.
-///
-/// # Returns
-/// Success after the demo finishes.
-///
-/// # Errors
-/// Propagates invalid frame limits and bounded runtime failures.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let builder = ApplicationRuntimeBuilder::new("Instanced Quads Example")
-    .with_window_configured_as(|window_builder| {
-      return window_builder
-        .with_dimensions(800, 600)
-        .with_name("Instanced Quads Example");
-    })
-    .with_renderer_configured_as(|render_builder| {
-      return render_builder.with_render_timeout(1_000_000_000);
-    })
-    .with_component(|runtime, example: InstancedQuadsExample| {
-      return (runtime, example);
-    });
+fn main() {
+  let runtime: ApplicationRuntime =
+    ApplicationRuntimeBuilder::new("Instanced Quads Example")
+      .with_window_configured_as(|window_builder| {
+        return window_builder
+          .with_dimensions(800, 600)
+          .with_name("Instanced Quads Example");
+      })
+      .with_renderer_configured_as(|render_builder| {
+        return render_builder.with_render_timeout(1_000_000_000);
+      })
+      .with_component(|runtime, example: InstancedQuadsExample| {
+        return (runtime, example);
+      })
+      .build();
 
-  return lambda_demos_render::run_demo(builder);
+  start_runtime(runtime);
 }

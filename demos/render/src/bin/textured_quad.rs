@@ -47,8 +47,10 @@ use lambda::{
     viewport::ViewportBuilder,
     ResourceId,
   },
+  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
+    ApplicationRuntime,
     ApplicationRuntimeBuilder,
   },
 };
@@ -376,19 +378,17 @@ impl Default for TexturedQuadExample {
   }
 }
 
-/// Run the textured quad demo with an optional frame limit.
-///
-/// # Returns
-/// Success after the demo finishes.
-///
-/// # Errors
-/// Propagates invalid frame limits and bounded runtime failures.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let builder = ApplicationRuntimeBuilder::new("Textured Quad Example")
-    .with_window_configured_as(|builder| {
-      builder.with_dimensions(800, 600).with_name("Textured Quad")
-    })
-    .with_component(|runtime, example: TexturedQuadExample| (runtime, example));
+/// Run the textured quad demo.
+fn main() {
+  let runtime: ApplicationRuntime =
+    ApplicationRuntimeBuilder::new("Textured Quad Example")
+      .with_window_configured_as(|builder| {
+        return builder.with_dimensions(800, 600).with_name("Textured Quad");
+      })
+      .with_component(|runtime, example: TexturedQuadExample| {
+        return (runtime, example);
+      })
+      .build();
 
-  return lambda_demos_render::run_demo(builder);
+  start_runtime(runtime);
 }

@@ -49,6 +49,7 @@ use lambda::{
     RenderContext,
     ResourceId,
   },
+  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -504,22 +505,17 @@ impl Default for OffscreenPostExample {
 }
 
 /// Run the two-pass offscreen demo.
-///
-/// # Returns
-/// Success after the demo finishes.
-///
-/// # Errors
-/// Propagates invalid frame limits and bounded runtime failures.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let builder = ApplicationRuntimeBuilder::new("Offscreen Post Process")
+fn main() {
+  let runtime = ApplicationRuntimeBuilder::new("Offscreen Post Process")
     .with_window_configured_as(move |window_builder| {
       return window_builder
         .with_dimensions(1200, 600)
         .with_name("Offscreen Post Process");
     })
-    .with_component(|runtime, example: OffscreenPostExample| {
-      return (runtime, example);
-    });
+    .with_component(move |runtime, component: OffscreenPostExample| {
+      return (runtime, component);
+    })
+    .build();
 
-  return lambda_demos_render::run_demo(builder);
+  start_runtime(runtime);
 }

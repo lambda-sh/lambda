@@ -72,6 +72,7 @@ use lambda::{
     viewport::ViewportBuilder,
     ResourceId,
   },
+  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -1082,15 +1083,9 @@ impl Default for Colliders2DDemo {
   }
 }
 
-/// Run the collider demo with an optional frame limit.
-///
-/// # Returns
-/// Success after the demo finishes.
-///
-/// # Errors
-/// Propagates invalid frame limits and bounded runtime failures.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let builder = ApplicationRuntimeBuilder::new("Physics: 2D Colliders")
+/// Run the collider demo.
+fn main() {
+  let runtime = ApplicationRuntimeBuilder::new("Physics: 2D Colliders")
     .with_window_configured_as(move |window_builder| {
       return window_builder
         .with_dimensions(1200, 600)
@@ -1098,9 +1093,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .with_component(move |runtime, demo: Colliders2DDemo| {
       return (runtime, demo);
-    });
+    })
+    .build();
 
-  return lambda_demos_physics::run_demo(builder);
+  start_runtime(runtime);
 }
 
 /// A quarter-turn body carries both end caps along its rotated axis.

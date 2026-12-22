@@ -33,6 +33,7 @@ use lambda::{
     },
     ResourceId,
   },
+  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -326,15 +327,9 @@ impl Default for ImmediatesExample {
   }
 }
 
-/// Run the immediate data demo with an optional frame limit.
-///
-/// # Returns
-/// Success after the demo finishes.
-///
-/// # Errors
-/// Propagates invalid frame limits and bounded runtime failures.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let builder = ApplicationRuntimeBuilder::new("Immediates Demo")
+/// Run the immediate data demo.
+fn main() {
+  let runtime = ApplicationRuntimeBuilder::new("Immediates Demo")
     .with_renderer_configured_as(move |render_context_builder| {
       return render_context_builder.with_render_timeout(1_000_000_000);
     })
@@ -345,7 +340,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .with_component(move |runtime, demo: ImmediatesExample| {
       return (runtime, demo);
-    });
+    })
+    .build();
 
-  return lambda_demos_render::run_demo(builder);
+  start_runtime(runtime);
 }

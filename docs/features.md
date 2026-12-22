@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-22T19:19:04Z"
-version: "0.1.59"
+last_updated: "2026-12-22T19:50:11Z"
+version: "0.1.60"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "9b42557bcc5ea0515adfd74b758ce0de0a246e70"
+repo_commit: "294c72e0baf5648c1f8a95ed52e36bd6fbcf62e1"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
@@ -479,12 +479,13 @@ submission for backend errors. Checks are off by default. Look for
 check produces a gap. A reported error excludes that list from handoff
 counts and identifies the phase and error category.
 
-To inspect a grid of 100 instances, run eight updates with render detail.
+To inspect a grid of 100 instances, enable render detail. Keep the window
+visible for a few seconds and close it to save the recording.
 
 ```sh
 LAMBDA_PROFILE=manual LAMBDA_PROFILE_DETAIL=render \
   cargo run -p lambda-demos-render --bin instanced_quads --features \
-  lambda-rs/profiling-render-detail,lambda-rs/profiling-runtime -- --frames 8
+  lambda-rs/profiling-render-detail,lambda-rs/profiling-runtime
 ```
 
 Look for the viewport, pipeline, buffer bindings and one
@@ -508,11 +509,12 @@ A presentation means the renderer called `present`. It cannot confirm
 that the display showed the frame.
 
 Enable `profiling-gpu` to measure render passes independently of CPU
-phase timing. Launch the two-pass demo for 60 updates.
+phase timing. Launch the two-pass demo and close its window after a few
+seconds.
 
 ```sh
 LAMBDA_PROFILE=manual cargo run -p lambda-demos-render --bin offscreen_post \
-  --features lambda-rs/profiling-gpu,lambda-rs/profiling-runtime -- --frames 60
+  --features lambda-rs/profiling-gpu,lambda-rs/profiling-runtime
 ```
 
 Inspect `gpu` in `summary.json` for counts and total nanoseconds per label.
@@ -536,7 +538,7 @@ runtime requests the extra capability at device creation.
 ```sh
 LAMBDA_PROFILE=manual LAMBDA_PROFILE_DETAIL=gpu \
   cargo run -p lambda-demos-render --bin offscreen_post \
-  --features lambda-rs/profiling-gpu-detail -- --frames 60
+  --features lambda-rs/profiling-gpu-detail
 ```
 
 Read `PassStatistics::draw_support` through `ProfileSnapshot::gpu_pass`,
@@ -593,15 +595,13 @@ substep, point query, bounding box query and raycast.
 ```sh
 LAMBDA_PROFILE=manual LAMBDA_PROFILE_DETAIL=physics \
   cargo run -p lambda-demos-physics --bin physics_collision_events_2d \
-  --features lambda-rs/profiling-physics-detail,lambda-rs/profiling-runtime \
-  -- --frames 90
+  --features lambda-rs/profiling-physics-detail,lambda-rs/profiling-runtime
 ```
 
-The demo advances by elapsed time. Count four `physics.substep` spans per
-`physics.step` and compare the number of steps across updates. Omit
-`--frames 90` to play interactively. Press Space once the ball settles
-to inspect the contact and separation events. The demo follows the same
-controls and timing in automatic mode.
+The demo advances by elapsed time. Press Space once the ball settles to
+inspect the contact and separation events. Close the window, then check
+for four `physics.substep` spans per `physics.step` and compare the number
+of steps across updates. Automatic mode keeps the same controls and timing.
 
 For a repeatable headless comparison, run the `profiler_overhead` benchmark
 with `--scene physics --frames 10000`. Build with `physics-2d` for
@@ -1038,6 +1038,8 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.60 (2026-12-22) — Use interactive window closure for rendering and
+  physics recordings. Keep fixed run lengths in profiler workloads.
 - 0.1.59 (2026-12-22) — Run ordinary demos with native launch settings,
   optional diagnostics and explicit frame limits.
 - 0.1.58 (2026-12-22) — Describe launch modes and selection of standard and

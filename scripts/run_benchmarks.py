@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run prebuilt Lambda demos or profiler workloads serially on Linux, macOS and Windows."""
+"""Run prebuilt profiling workloads that support --frames, one process at a time."""
 
 import argparse
 from contextlib import contextmanager

@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +12,43 @@ import unittest
 from unittest.mock import patch
 
 import run_benchmarks as runner
+import verify_native_profiling as native
+
+
+class InteractiveDemoTests(unittest.TestCase):
+    """Check interactive verification without opening a window on CI."""
+
+    def test_native_launch_uses_the_observed_update_count(self):
+        """Launch without benchmark flags and reject a missed presentation."""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            name = "instanced_quads"
+            executable = directory / (name + ".exe" if os.name == "nt" else name)
+            executable.touch()
+
+            def record(command, **options):
+                """Publish a variable-length recording as if the window closed normally."""
+                self.assertEqual(command, [str(executable.resolve())])
+                session = Path(os.environ["LAMBDA_PROFILE_DIR"]) / "test"
+                session.mkdir(parents=True)
+                summary = {
+                    "metadata": {"mode": "automatic"},
+                    "gaps": [],
+                    "metrics": [{"id": 1, "key": "runtime.updates"},
+                                {"id": 2, "key": "runtime.presentations"}],
+                    "counters": [{"metric": 1, "value": 37},
+                                 {"metric": 2, "value": presentations}],
+                    "scopes": [],
+                }
+                (session / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+
+            with patch.object(native, "supervise", side_effect=record):
+                presentations = 37
+                native.launch(directory, name, "automatic")
+
+                presentations = 36
+                with self.assertRaisesRegex(AssertionError, "keep the window visible"):
+                    native.launch(directory, name, "automatic")
 
 
 class SupervisionTests(unittest.TestCase):

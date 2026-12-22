@@ -7,7 +7,3 @@
 
 #[path = "../../shared/camera.rs"]
 pub mod camera;
-
-#[path = "../../frame_limit.rs"]
-mod frame_limit;
-pub use frame_limit::run_demo;

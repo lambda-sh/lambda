@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-22T19:19:04Z"
-version: "0.1.21"
+last_updated: "2026-12-22T19:50:11Z"
+version: "0.1.22"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "9b42557bcc5ea0515adfd74b758ce0de0a246e70"
+repo_commit: "294c72e0baf5648c1f8a95ed52e36bd6fbcf62e1"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -1662,7 +1662,10 @@ Follow the [native demo checks](../../../demos/README.md#native-profiling)
 on a visible desktop with audio output and pass timestamps. For a
 deliberate 80 ms stall, use the
 [hitch example](../../../crates/lambda-rs/examples/profile_hitch.rs).
-Ordinary demos MUST keep their usual workload and controls in every mode.
+Ordinary rendering and physics demos MUST keep their interactive run
+loops in every mode. Close each window normally and compare the recorded
+work with the observed update count. Use dedicated profiler workloads
+for fixed-length comparisons.
 
 1. Run the [instancing demo](../../../demos/render/src/bin/instanced_quads.rs)
    and verify one draw with 100 instances. In the
@@ -1690,8 +1693,9 @@ callbacks, allocator, and default build behavior.
    `LAMBDA_PROFILE` now opts in without any application changes. Unset it
    or choose `off` for ordinary play. Use `automatic` to investigate a hitch
    or `continuous` when the diagnosis needs detail from the full session.
-2. Replace demo-only detail flags with `LAMBDA_PROFILE_DETAIL` and pass
-   `--frames N` for bounded runs. Use `off` for inactive launches and
+2. Replace demo-only detail flags with `LAMBDA_PROFILE_DETAIL`. Use
+   `--frames N` only with the [profiler demo or benchmark](../../../demos/README.md#bounded-runs).
+   Use `off` for inactive launches and
    `ProfilerBuilder::with_gpu_timestamps(false)` when explicitly testing
    disabled queries. See the [feature guide](../../features.md#profiling).
 3. Add application scopes, counters, and markers without duplicating the
@@ -1710,6 +1714,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-22 (v0.1.22) — Separate interactive demo verification from
+  fixed-length profiler runs.
 - 2026-12-22 (v0.1.21) — Link launch and shutdown regressions and check
   unmodified demo workloads with native probes.
 - 2026-12-22 (v0.1.20) — Define automatic native session ownership, explicit

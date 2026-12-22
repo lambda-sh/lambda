@@ -47,8 +47,10 @@ use lambda::{
     },
     ResourceId,
   },
+  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
+    ApplicationRuntime,
     ApplicationRuntimeBuilder,
   },
 };
@@ -487,19 +489,17 @@ impl Default for TexturedCubeExample {
   }
 }
 
-/// Run the textured cube demo with an optional frame limit.
-///
-/// # Returns
-/// Success after the demo finishes.
-///
-/// # Errors
-/// Propagates invalid frame limits and bounded runtime failures.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let builder = ApplicationRuntimeBuilder::new("Textured Cube Example")
-    .with_window_configured_as(|builder| {
-      builder.with_dimensions(800, 600).with_name("Textured Cube")
-    })
-    .with_component(|runtime, example: TexturedCubeExample| (runtime, example));
+/// Run the textured cube demo.
+fn main() {
+  let runtime: ApplicationRuntime =
+    ApplicationRuntimeBuilder::new("Textured Cube Example")
+      .with_window_configured_as(|builder| {
+        return builder.with_dimensions(800, 600).with_name("Textured Cube");
+      })
+      .with_component(|runtime, example: TexturedCubeExample| {
+        return (runtime, example);
+      })
+      .build();
 
-  return lambda_demos_render::run_demo(builder);
+  start_runtime(runtime);
 }

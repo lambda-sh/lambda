@@ -46,6 +46,7 @@ use lambda::{
     RenderContext,
     ResourceId,
   },
+  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -355,15 +356,9 @@ impl Default for IndexedMultiBufferExample {
   }
 }
 
-/// Run the indexed multi-buffer demo with an optional frame limit.
-///
-/// # Returns
-/// Success after the demo finishes.
-///
-/// # Errors
-/// Propagates invalid frame limits and bounded runtime failures.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let builder =
+/// Run the indexed multi-buffer demo.
+fn main() {
+  let runtime =
     ApplicationRuntimeBuilder::new("Indexed Multi-Vertex-Buffer Example")
       .with_window_configured_as(move |window_builder| {
         return window_builder
@@ -375,7 +370,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
       })
       .with_component(move |runtime, example: IndexedMultiBufferExample| {
         return (runtime, example);
-      });
+      })
+      .build();
 
-  return lambda_demos_render::run_demo(builder);
+  start_runtime(runtime);
 }

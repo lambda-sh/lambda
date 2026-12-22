@@ -71,6 +71,7 @@ use lambda::{
     viewport::ViewportBuilder,
     ResourceId,
   },
+  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -676,24 +677,19 @@ impl Default for CollisionEvents2DDemo {
 }
 
 /// Run the interactive collision event demo.
-///
-/// # Returns
-/// Success after the demo finishes.
-///
-/// # Errors
-/// Propagates invalid frame limits and bounded runtime failures.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let builder = ApplicationRuntimeBuilder::new("Physics: 2D Collision Events")
+fn main() {
+  let runtime = ApplicationRuntimeBuilder::new("Physics: 2D Collision Events")
     .with_window_configured_as(move |window_builder| {
       return window_builder
         .with_dimensions(WINDOW_WIDTH, WINDOW_HEIGHT)
         .with_name("Physics: 2D Collision Events");
     })
-    .with_component(|runtime, demo: CollisionEvents2DDemo| {
+    .with_component(move |runtime, demo: CollisionEvents2DDemo| {
       return (runtime, demo);
-    });
+    })
+    .build();
 
-  return lambda_demos_physics::run_demo(builder);
+  start_runtime(runtime);
 }
 
 /// Contact and launch select distinct uniform colors independently of

@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-22T19:19:04Z"
-version: "0.4.1"
+last_updated: "2026-12-22T19:50:11Z"
+version: "0.4.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "9b42557bcc5ea0515adfd74b758ce0de0a246e70"
+repo_commit: "294c72e0baf5648c1f8a95ed52e36bd6fbcf62e1"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -93,12 +93,12 @@ cargo run -p lambda-demos-render --bin triangle --features validation-all
 ### Native profiling
 
 Select engine features and a launch mode to record a regular demo.
-The same code runs with profiling off. Recording leaves simulation,
-controls and run length unchanged.
+Rendering and physics demos stay interactive in every mode. Close the
+window normally to finish the recording before reading the summary.
 
 ```sh
 LAMBDA_PROFILE=manual cargo run -p lambda-demos-render --bin triangle \
-  --features lambda-rs/profiling -- --frames 8
+  --features lambda-rs/profiling
 cargo run -p lambda-profile-tool -- summary latest
 ```
 
@@ -113,12 +113,16 @@ for a deliberate delay and the [benchmarks](#bounded-runs) for independent
 frame timing.
 
 To reproduce the [native checks](../scripts/verify_native_profiling.py),
-keep the windows visible and use a device with pass timestamps and audio
-output. The script runs one demo at a time, caps each at 30 seconds and
-768 MiB of sampled resident memory, and plays a two-second tone. It checks
-that inactive launches write no recordings, verifies draw, pass, physics
-and callback measurements, and checks automatic mode for injected work.
-Temporary sessions are removed after each check.
+use a device with pass timestamps and audio output. Keep each of the
+eight windows visible for a few seconds, then close it to start the next
+check. Allow at least 90 updates in the final physics window. The audio
+demo plays a two-second tone and exits on its own.
+
+The script compares presentations, draws and pass timings with the actual
+update count. It checks physics steps and audio callbacks, verifies that
+inactive runs write no recordings and checks for injected stalls. A
+30-second timeout and a 768 MiB sampled memory limit guard each process.
+The script removes temporary recordings after each check.
 
 ```sh
 cargo build -p lambda-demos-render --bin offscreen_post --bin instanced_quads \
@@ -288,21 +292,19 @@ selection on each wakeup. Continuous motion requires regular updates.
 
 ## Bounded Runs
 
-Pass `--frames N` to the profiler demo, physics demos, or rendering demos
-to stop after `N` update cycles. The interactive `camera_2d` and
-`input_mapping` demos have separate controls and do not accept this flag.
-Hidden windows still count updates. Without an explicit limit the
-render and physics demos stay interactive in every recording mode.
+Pass `--frames N` to the [profiler demo](#profiler-demo) to stop after
+`N` updates, including updates while hidden. Use the
+[profiler benchmark](../crates/lambda-rs/benches/profiler_overhead/main.rs)
+for repeatable simulation, physics or rendering measurements. The regular
+rendering and physics demos do not parse benchmark arguments.
 
-On macOS and Linux, run batches from the workspace root with Python 3.
-Build first and pass the executable paths directly so the supervisor
-can measure and stop the processes that own the windows.
+Run the supervisor from the workspace root with Python 3. Give it only
+prebuilt executables that support `--frames`.
 
 ```bash
-cargo build -p lambda-demos-physics --bins
+cargo build -p lambda-demos-profiler --bin profiler
 python3 scripts/run_benchmarks.py --frames 90 --timeout 30 --memory-mib 1024 \
-  target/debug/physics_falling_quad target/debug/physics_rigid_bodies_2d \
-  target/debug/physics_collision_events_2d
+  target/debug/profiler
 ```
 
 The runner permits one batch per workspace. It waits for each process
@@ -324,6 +326,8 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.2 (2026-12-22) — Restore interactive rendering and physics launches
+  and document how to check them through normal window closure.
 - 0.4.1 (2026-12-22) — Use native profiling for ordinary demos and separate
   explicit frame limits from recording modes.
 - 0.4.0 (2026-12-22) — Move component profiling, launch options and

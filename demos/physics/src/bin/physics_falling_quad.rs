@@ -56,6 +56,7 @@ use lambda::{
     viewport::ViewportBuilder,
     ResourceId,
   },
+  runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -413,15 +414,9 @@ impl Default for FallingQuadDemo {
   }
 }
 
-/// Run the falling quad demo with an optional frame limit.
-///
-/// # Returns
-/// Success after the demo finishes.
-///
-/// # Errors
-/// Propagates invalid frame limits and bounded runtime failures.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let builder =
+/// Run the falling quad demo.
+fn main() {
+  let runtime =
     ApplicationRuntimeBuilder::new("Physics: Falling Quad (Kinematic)")
       .with_renderer_configured_as(move |render_context_builder| {
         return render_context_builder.with_render_timeout(1_000_000_000);
@@ -433,9 +428,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
       })
       .with_component(move |runtime, demo: FallingQuadDemo| {
         return (runtime, demo);
-      });
+      })
+      .build();
 
-  return lambda_demos_physics::run_demo(builder);
+  start_runtime(runtime);
 }
 
 /// A resize changes the projection but leaves the fixed-step trajectory
