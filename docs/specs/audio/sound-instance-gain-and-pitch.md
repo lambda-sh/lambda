@@ -3,13 +3,13 @@ title: "Sound Instance Gain and Pitch Controls"
 document_id: "audio-sound-instance-gain-pitch-2026-02-15"
 status: "draft"
 created: "2026-02-15T00:00:00Z"
-last_updated: "2026-02-15T00:00:00Z"
-version: "0.1.0"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.2"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "6f96052fae896a095b658f29af1eff96e5aaa348"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["spec", "audio", "lambda-rs"]
@@ -27,6 +27,8 @@ tags: ["spec", "audio", "lambda-rs"]
   - [API Surface](#api-surface)
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
+  - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Acceptance Criteria](#acceptance-criteria)
@@ -200,6 +202,19 @@ Rationale
 - Clamping keeps behavior deterministic and avoids introducing fallible APIs for
   a v1 feature.
 
+### Cargo Features
+
+| Crate       | Feature          | Status   | Default | Purpose and behavior                                                                                                       | Runtime cost                                     |
+| ----------- | ---------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `lambda-rs` | `audio-playback` | Existing | Off     | Enable the playback API and scheduler that implement instance gain, master volume, and pitch control. Included in `audio`. | Gain and pitch adjustment during active playback |
+
+The feature defaults to off in debug and release. No additional Cargo
+features are introduced.
+
+### Environment Variables
+
+None.
+
 ## Constraints and Rules
 
 - The audio callback thread MUST NOT allocate and MUST remain lock-free or
@@ -267,4 +282,8 @@ None. This is additive to the playback API.
 
 ## Changelog
 
+- 2026-12-21 (v0.1.2) — Tabulate applicable Cargo features and simplify
+  environment variable declarations.
+- 2026-12-21 (v0.1.1) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2026-02-15 (v0.1.0) — Initial draft.

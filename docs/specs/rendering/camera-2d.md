@@ -3,13 +3,13 @@ title: "Camera Interface and 2D Orthographic Camera"
 document_id: "rendering-camera-2d-2026-12-20"
 status: "living"
 created: "2026-12-20T21:24:46Z"
-last_updated: "2026-12-21T02:29:00Z"
-version: "0.4.1"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.4.3"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "a1ab5d389207da0fa51073f7040999f140bda445"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "camera", "2d"]
@@ -36,6 +36,7 @@ tags: ["spec", "rendering", "camera", "2d"]
     - [Resize and reuse](#resize-and-reuse)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -627,8 +628,12 @@ compatibility rules as the existing render resource APIs apply.
 
 ### Cargo Features
 
-The camera module is part of `lambda-rs` in debug and release, including
-`--no-default-features`. It introduces no Cargo features or dependencies.
+None. The camera module is available in debug and release, including builds
+with `--no-default-features`.
+
+### Environment Variables
+
+None.
 
 ## Constraints and Rules
 
@@ -774,7 +779,8 @@ a device.
   their group handles are distinct, the layout uses no dynamic offsets,
   repeated uploads reuse the registered group, and each binding encodes
   and submits a draw through its compatible pipeline. Set
-  `LAMBDA_REQUIRE_GPU_ADAPTER=1` to require a real GPU during this test.
+  `LAMBDA_REQUIRE_GPU_ADAPTER=1` to require successful GPU initialization
+  during this test.
   The camera demo verifies visible matrix orientation and picking.
 - **Compatibility.** Existing `scene_math` tests and Rustdoc examples
   pass. All migrated demos build with their supported features.
@@ -870,6 +876,9 @@ for its viewport should use those pixel dimensions directly.
 
 ## Changelog
 
+- 2026-12-21 (v0.4.3) — Clarify feature configuration and remove shared GPU
+  test settings from the environment section.
+- 2026-12-21 (v0.4.2) — Document environment variable applicability.
 - 2026-12-21 (v0.4.1) — Document the simplified demo camera ownership and
   the render outcome limitation tracked in #238.
 

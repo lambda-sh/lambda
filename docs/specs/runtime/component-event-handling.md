@@ -3,13 +3,13 @@ title: "Component Event Handling"
 document_id: "component-event-handling-2026-01-10"
 status: "draft"
 created: "2026-01-10T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.1.2"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.4"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "events", "components", "runtime"]
@@ -27,6 +27,7 @@ tags: ["spec", "events", "components", "runtime"]
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -173,7 +174,11 @@ winit event loop
 
 ### Cargo Features
 
-- This change introduces no new Cargo features.
+None.
+
+### Environment Variables
+
+None.
 
 ## Constraints and Rules
 
@@ -268,6 +273,8 @@ path that demonstrates the implementation.
 
 ## Changelog
 
+- 2026-12-21 (v0.1.4) — Simplify configuration sections without applicable settings.
+- 2026-12-21 (v0.1.3) — Document environment variable applicability.
 - 2026-02-05 (v0.1.2) — Update example references to demo crates under `demos/`.
 - 2026-01-16 (v0.1.1) — Update checklist references and align docs.
 - 2026-01-10 (v0.1.0) — Initial draft.

@@ -3,13 +3,13 @@ title: "Lambda RS Logging Guide"
 document_id: "logging-guide-2025-09-28"
 status: "living"
 created: "2025-09-28T21:17:44Z"
-last_updated: "2025-09-28T21:17:44Z"
-version: "0.2.0"
+last_updated: "2026-12-21T22:57:53Z"
+version: "0.2.1"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "637b82305833ef0db6079bcae5f64777e847a505"
+winit_version: "0.29.15"
+repo_commit: "2b2d9858bd591e546478e2ddc7890ba7be81c7b5"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "logging", "engine", "infra"]
@@ -37,14 +37,18 @@ Core Concepts
 
 Configuration
 - Global init:
-  - Default global created on first use (`TRACE`, console handler).
+  - Default global created on first use (`DEBUG` in debug builds, `INFO` in
+    release builds, console handler).
   - Override once via `Logger::init(logger)`.
 - Builder:
   - `Logger::builder().name(..).level(..).with_handler(..).build()`.
 - Environment:
-  - `LAMBDA_LOG=trace|debug|info|warn|error|fatal`.
+  - `LAMBDA_LOG=trace|debug|info|warn|error|fatal` (also accepts `warning`).
   - `logging::env::apply_env_level(&logger, Some("LAMBDA_LOG"));`
-  - `logging::env::init_global_from_env()` creates a console logger and applies env.
+  - `logging::env::init_global_from_env()` creates a console logger and applies
+    the environment level, or applies the level to the existing global logger.
+  - See [Environment Variables](environment-variables.md#logging) for parsing
+    rules, defaults, and read timing.
 
 Handlers
 - ConsoleHandler
@@ -74,5 +78,7 @@ Examples (run from repo root)
 - `cargo run -p lambda-rs-logging --example 06_rotating_file`
 
 Changelog
+- 0.2.1 (2026-12-21) — Clarify logging defaults and link the environment
+  variable catalog.
 - 0.2.0: Added builder, env config, JSON and rotating file handlers; improved console (colors on TTY, WARN+ to stderr); macro early-guard.
 - 0.1.0: Initial spec and thread-safe global with unified handler API.

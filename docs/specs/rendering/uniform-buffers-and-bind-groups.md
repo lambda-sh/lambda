@@ -3,13 +3,13 @@ title: "Uniform Buffers and Bind Groups"
 document_id: "ubo-spec-2025-10-11"
 status: "living"
 created: "2025-10-11T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.5.1"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.5.3"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "uniforms", "bind-groups", "wgpu"]
@@ -17,7 +17,7 @@ tags: ["spec", "rendering", "uniforms", "bind-groups", "wgpu"]
 
 # Uniform Buffers and Bind Groups
 
-Summary
+## Summary
 
 - Specifies uniform buffer objects (UBOs) and bind groups for the
   wgpu‑backed renderer, preserving builder/command patterns and the separation
@@ -25,6 +25,26 @@ Summary
 - Rationale: Enables structured constants (for example, cameras, materials,
   per‑frame data) beyond push constants and supports dynamic offsets for
   batching many small records efficiently.
+
+## Table of Contents
+
+- [Summary](#summary)
+- [Scope](#scope)
+- [Terminology](#terminology)
+- [Architecture Overview](#architecture-overview)
+- [Design](#design)
+  - [API Surface](#api-surface)
+  - [Behavior](#behavior)
+  - [Validation and Errors](#validation-and-errors)
+  - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
+- [Constraints and Rules](#constraints-and-rules)
+- [Example Usage](#example-usage)
+- [Performance Considerations](#performance-considerations)
+- [Requirements Checklist](#requirements-checklist)
+- [Verification and Testing](#verification-and-testing)
+- [Compatibility and Migration](#compatibility-and-migration)
+- [Changelog](#changelog)
 
 ## Scope
 
@@ -125,6 +145,14 @@ Per-frame commands: BeginRenderPass -> SetPipeline -> SetBindGroup -> Draw -> En
 - The number of bind group layouts in a pipeline MUST be ≤ `limits.max_bind_groups`.
 - Violations surface as wgpu validation errors during resource creation or when
   encoding `set_bind_group`. Helper functions validate alignment and counts.
+
+### Cargo Features
+
+None.
+
+### Environment Variables
+
+None.
 
 ## Constraints and Rules
 
@@ -302,6 +330,10 @@ RC::SetBindGroup { set: 0, group: dyn_group_id, dynamic_offsets: offsets };
 
 ## Changelog
 
+- 2026-12-21 (v0.5.3) — Clarify feature configuration and remove shared GPU
+  test settings from the environment section.
+- 2026-12-21 (v0.5.2) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2026-02-05 (v0.5.1) — Update demo and example references for `demos/`.
 - 2025-12-15 (v0.5.0) — Update example code to use `rc.gpu()` and add `surface_format`/`depth_format` parameters to `RenderPipelineBuilder`.
 - 2025-10-17 (v0.4.0) — Restructure to match spec template: add Summary, Scope,

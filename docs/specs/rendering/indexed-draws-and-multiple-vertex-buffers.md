@@ -3,13 +3,13 @@ title: "Indexed Draws and Multiple Vertex Buffers"
 document_id: "indexed-draws-multiple-vertex-buffers-2025-11-22"
 status: "draft"
 created: "2025-11-22T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.2.1"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.2.3"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "vertex-input", "indexed-draws"]
@@ -27,6 +27,8 @@ tags: ["spec", "rendering", "vertex-input", "indexed-draws"]
   - [API Surface](#api-surface)
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
+  - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -188,11 +190,6 @@ let commands = vec![
   - `DrawIndexed` uses the currently bound index buffer and vertex buffers. If no index buffer is bound when `DrawIndexed` is encoded, the engine MUST treat this as a configuration error. The `instances` range controls how many instances are emitted.
   - `Draw` and `DrawIndexed` operate only inside an active render pass and after a pipeline has been set.
   - `base_vertex` shifts the vertex index computed from each index; this is forwarded to the platform layer and MUST be preserved exactly.
-- Feature flags
-  - Existing validation flags in `lambda-rs` apply:
-    - `render-validation-pass-compat`: validates pipeline versus pass configuration (color/depth/stencil) and MAY be extended to ensure vertex buffer usage is compatible with the pass.
-    - `render-validation-encoder`: enables per-command checks for correct binding order and buffer types.
-  - Debug builds (`debug_assertions`) MAY enable additional checks regardless of feature flags.
 
 ### Validation and Errors
 
@@ -212,6 +209,28 @@ let commands = vec![
     - Validate that a pipeline and (for `DrawIndexed`) an index buffer are bound before encoding draw commands.
     - Validate that the index range does not exceed the logical count of indices provided at buffer creation when that length is tracked.
   - Errors SHOULD be reported with actionable messages, including the command index and pipeline label where available.
+
+### Cargo Features
+
+All features listed here default to off in debug and release. Debug builds
+enable the corresponding granular checks via `debug_assertions`. Release
+builds enable optional checks through the relevant granular flags. Umbrella
+features compose granular flags and add no independent runtime work.
+
+| Crate       | Feature                         | Status   | Default | Purpose and behavior                                                                                                                                                                                                       | Runtime cost                      |
+| ----------- | ------------------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `lambda-rs` | `render-validation-pass-compat` | Existing | Off     | At `SetPipeline`, reject color attachment presence mismatches and a pipeline that requires a missing depth/stencil attachment. Included in `render-validation`.                                                            | Constant checks per pipeline bind |
+| `lambda-rs` | `render-validation-encoder`     | Existing | Off     | Log non-vertex buffer types during pipeline layout configuration. Validate index buffer type, element stride, capacity, pipeline and index binding order, and indexed draw ranges. Included in `render-validation-strict`. | Builder and per-command checks    |
+
+`render-validation-strict` composes `render-validation`, and
+`render-validation-all` composes `render-validation-strict`. The core index
+buffer, multi-slot vertex input, and draw APIs remain available with the
+optional validation flags disabled. Pass compatibility checks MAY be
+extended to cover vertex buffer usage against the pass.
+
+### Environment Variables
+
+None.
 
 ## Constraints and Rules
 
@@ -285,6 +304,10 @@ let commands = vec![
 
 ## Changelog
 
+- 2026-12-21 (v0.2.3) — Clarify feature configuration and remove shared GPU
+  test settings from the environment section.
+- 2026-12-21 (v0.2.2) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2026-02-05 (v0.2.1) — Update demo and example references for `demos/`.
 - 2025-12-15 (v0.2.0) — Update example code to use `render_context.gpu()` and add `surface_format`/`depth_format` parameters to `RenderPipelineBuilder`.
 - 2025-11-22 (v0.1.0) — Initial draft specifying indexed draws and multiple vertex buffers, including API surface, behavior, validation hooks, performance guidance, and verification plan.

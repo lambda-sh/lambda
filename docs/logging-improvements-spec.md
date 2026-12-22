@@ -3,37 +3,58 @@ title: "lambda-rs Logging: Design Review and Improvement Spec"
 document_id: "logging-spec-2025-09-28"
 status: "draft"
 created: "2025-09-28T05:35:01Z"
-last_updated: "2025-09-28T05:35:01Z"
-version: "0.1.0"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.2"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "964d58c0658a4c5d23a4cf33f4a8ecc12458dad6"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "logging", "engine", "infra"]
 ---
 
-**Summary**
+## Table of Contents
+
+- [Summary](#summary)
+- [Goals](#goals)
+- [Current State](#current-state)
+- [Key Issues](#key-issues)
+- [Proposed Design](#proposed-design)
+- [Cargo Features](#cargo-features)
+- [Environment Variables](#environment-variables)
+- [Migration Plan](#migration-plan)
+- [Backwards Compatibility](#backwards-compatibility)
+- [Testing](#testing)
+- [Documentation Updates](#documentation-updates)
+- [Risks & Trade-offs](#risks--trade-offs)
+- [Open Questions](#open-questions)
+- [Changelog](#changelog)
+
+## Summary
+
 - Evaluate current `lambda-rs-logging` design and implementation.
 - Propose a thread-safe, low-overhead, extensible logging API with clear migration.
 
-**Goals**
+## Goals
+
 - Thread-safe global and instance loggers without `unsafe`.
 - Low allocation and minimal formatting when disabled.
 - Simple API for console/file; room for structured output.
 - Clear configuration (builder + env vars) and sane defaults.
 - Compatibility bridge with the broader Rust ecosystem (`log`/`tracing`).
 
-**Current State**
+## Current State
+
 - Files: `crates/lambda-rs-logging/src/lib.rs`, `crates/lambda-rs-logging/src/handler.rs`.
 - API: `Logger { name, level, handlers }` with per-level methods that take `&mut self` and `String`.
 - Global: `pub(crate) static mut LOGGER: Option<Logger>` initialized in `Logger::global()` via `unsafe`.
 - Handlers: `ConsoleHandler`, `FileHandler`; both colorize; file buffers 10 messages then writes.
 - Macros: `trace!/debug!/…` call `logging::Logger::global()` and eagerly `format!(...)`.
 
-**Key Issues**
+## Key Issues
+
 - Unsound global singleton
   - `static mut` + `&'static mut` return is not thread-safe and is UB under concurrency.
 - Macro design and overhead
@@ -51,7 +72,7 @@ tags: ["spec", "logging", "engine", "infra"]
 - Documentation drift
   - README example does not match API (`Logger::new` signature); crate/lib naming is confusing.
 
-**Proposed Design**
+## Proposed Design
 
 - Core types
   - `enum Level { Trace, Debug, Info, Warn, Error }` plus optional `Off`.
@@ -99,35 +120,79 @@ tags: ["spec", "logging", "engine", "infra"]
   - `pub fn log_args(level: Level, target: &str, file: &'static str, line: u32, args: Arguments)`
   - `pub mod macros { pub use crate::{trace, debug, info, warn, error}; }`
 
-**Migration Plan**
+## Cargo Features
+
+The following flags are proposed in this draft. The current
+`lambda-rs-logging` manifest declares none of them.
+
+| Crate               | Feature          | Status   | Default        | Purpose and behavior                              | Runtime cost                                   |
+| ------------------- | ---------------- | -------- | -------------- | ------------------------------------------------- | ---------------------------------------------- |
+| `lambda-rs-logging` | `color`          | Proposed | On (proposed)  | Control terminal color formatting.                | Terminal formatting when writing records       |
+| `lambda-rs-logging` | `env`            | Proposed | Unspecified    | Enable environment-based log-level configuration. | Environment lookup and parsing when configured |
+| `lambda-rs-logging` | `log-bridge`     | Proposed | Unspecified    | Enable an optional adapter to the `log` facade.   | Forward enabled records                        |
+| `lambda-rs-logging` | `tracing-bridge` | Proposed | Unspecified    | Enable an optional `tracing` adapter.             | Forward enabled records                        |
+| `lambda-rs-logging` | `danger-exit`    | Proposed | Off (proposed) | Enable the explicit fatal-and-exit macro.         | Only on invocation                             |
+
+Where unspecified, the draft requires concrete defaults and runtime-cost
+expectations before implementation.
+
+## Environment Variables
+
+| Crate               | Variable     | Status                        | Accepted values                                               | Default               | Purpose and behavior                                                             |
+| ------------------- | ------------ | ----------------------------- | ------------------------------------------------------------- | --------------------- | -------------------------------------------------------------------------------- |
+| `lambda-rs-logging` | `LAMBDA_LOG` | Existing (extension proposed) | `trace`, `debug`, `info`, `warn`, `warning`, `error`, `fatal` | Existing logger level | Apply a minimum level when the application opts in to environment configuration. |
+
+The implemented parser accepts a single level. A new global logger defaults
+to `debug` with `debug_assertions` or `info` otherwise. Unset, invalid, or
+non-Unicode input preserves the current level. See the
+[logging catalog entry](environment-variables.md#logging) for the supported
+configuration helpers and read timing.
+
+This draft proposes extending `LAMBDA_LOG` to accept per-target filters
+(for example, `info,lambda_rs_render=debug`) under the proposed `env` flag.
+Target matching, precedence, and malformed input handling require definition
+before implementation.
+
+## Migration Plan
+
 - Phase 1: Internals refactor (Record, Handler::log, OnceLock global); keep old methods/macros working via shims.
 - Phase 2: Macro rewrite with `$crate` and early guard; mark old `String`-based methods `#[deprecated]`.
 - Phase 3: Introduce builder and env config; update examples/README.
 - Phase 4: Optional bridges (`log` facade) and additional handlers (JSON, rotating file).
 
-**Backwards Compatibility**
+## Backwards Compatibility
+
 - Maintain `trace!/debug!/…` macro names; forward to new implementation.
 - Keep `Logger::{trace,debug,…}(String)` for one release, delegating to the new `Arguments`-based path; deprecate with guidance.
 - Remove `fatal` auto-exit; add `fatal_and_exit!` macro behind a `danger-exit` feature flag for explicit opt-in.
 
-**Testing**
+## Testing
+
 - Unit tests: level filtering, macro early-exit (no formatting when disabled), handler invocation order, builder config.
 - Concurrency tests: multi-threaded logging to console/file without panics or data races.
 - Integration tests: env var parsing; bridge to `log` (if feature enabled).
 - Snapshot tests for formatted output (normalize timestamps via injection).
 
-**Documentation Updates**
+## Documentation Updates
+
 - Fix README examples to match signatures and import paths; clarify crate name vs lib name.
 - Add a usage guide with builder, env config, and handler customization.
 - Document migration notes and deprecations.
 
-**Risks & Trade-offs**
+## Risks & Trade-offs
+
 - Adding `OnceLock`, `RwLock`, and atomics slightly increases complexity but removes UB and makes logging robust under concurrency.
 - Bridging to `log`/`tracing` introduces optional deps; gate behind features to keep core lightweight.
 
-**Open Questions**
+## Open Questions
+
 - Do we want hierarchical targets (e.g., `engine.render` inheritance) in v1, or keep flat target-level map?
 - Should we default to integrating with `log` to reduce duplicate macros across crates?
 
-**Changelog**
+## Changelog
+
+- 2026-12-21 (v0.1.2) — Tabulate proposed Cargo features and documented
+  environment behavior.
+- 2026-12-21 (v0.1.1) — Document proposed Cargo features and environment
+  variable behavior.
 - 0.1.0 (draft): Initial spec, proposes thread-safe global, unified handler API, macro rewrite, configuration, and ecosystem bridges.

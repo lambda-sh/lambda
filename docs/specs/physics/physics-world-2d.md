@@ -3,13 +3,13 @@ title: "2D Physics World"
 document_id: "physics-world-2d-2026-02-06"
 status: "draft"
 created: "2026-02-06T23:02:06Z"
-last_updated: "2026-02-07T20:58:44Z"
-version: "0.1.3"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.5"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "203550db159ade4ff4a3b71b775c619eb278b3f1"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
@@ -29,6 +29,7 @@ tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -220,25 +221,21 @@ Error reporting
 
 ### Cargo Features
 
-This work item is expected to introduce feature flags to keep optional physics
-dependencies out of minimal builds.
+| Crate                | Feature      | Status | Default | Purpose and behavior                                                                       | Runtime cost                          |
+| -------------------- | ------------ | ------ | ------- | ------------------------------------------------------------------------------------------ | ------------------------------------- |
+| `lambda-rs`          | `physics-2d` | New    | Off     | Enable the public 2D physics module and world API through `lambda-rs-platform/physics-2d`. | World creation and stepping           |
+| `lambda-rs-platform` | `physics-2d` | New    | Off     | Enable internal 2D physics backend wrappers and dependency.                                | Backend initialization and simulation |
 
-Planned features
-- Crate `lambda-rs`
-  - `physics-2d` (granular, disabled by default): enables the `physics` module
-    public API and its implementation.
-- Crate `lambda-rs-platform`
-  - `physics-2d` (granular, disabled by default): enables internal 2D physics
-    backend wrappers (for example, `rapier2d`).
+Both flags default to off in debug and release.
 
-Feature relationships
-- `lambda-rs/physics-2d` MUST enable `lambda-rs-platform/physics-2d`.
-- Applications MUST NOT depend on `lambda-rs-platform` directly.
+The public feature MUST enable the corresponding platform feature.
+Applications MUST use the public `lambda-rs` API. The implementation pull
+request MUST update `docs/features.md` with the feature names, owning crates,
+default states, summaries, and expected runtime costs.
 
-Documentation requirement
-- The implementation pull request MUST update `docs/features.md` with the
-  feature names, owning crates, default states, summaries, and expected runtime
-  costs.
+### Environment Variables
+
+None.
 
 ## Constraints and Rules
 
@@ -298,4 +295,7 @@ Integration tests
 
 ## Changelog
 
+- 2026-12-21 (v0.1.5) — Tabulate applicable Cargo features and simplify
+  environment variable declarations.
+- 2026-12-21 (v0.1.4) — Document environment variable applicability.
 - 2026-02-06 (v0.1.0) — Initial draft.

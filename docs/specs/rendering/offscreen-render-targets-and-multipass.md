@@ -3,13 +3,13 @@ title: "Offscreen Render Targets and Multipass Rendering"
 document_id: "offscreen-render-targets-2025-11-25"
 status: "draft"
 created: "2025-11-25T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.2.6"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.2.8"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "offscreen", "multipass"]
@@ -34,6 +34,8 @@ Summary
 - [Design](#design)
 - [Behavior](#behavior)
 - [Validation and Errors](#validation-and-errors)
+- [Cargo Features](#cargo-features)
+- [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -280,39 +282,40 @@ Per-frame commands:
 - Reject zero-sized offscreen targets at build time.
 - Treat `sample_count == 0` as `1` in builder APIs.
 
-### Feature-gated validation
+## Cargo Features
 
-Crate: `lambda-rs`
+All features listed here default to off in debug and release. Debug builds
+enable the corresponding granular checks via `debug_assertions`. Release
+builds enable optional checks through the relevant granular flags. Umbrella
+features compose granular flags and add no independent runtime work.
 
-- Granular feature:
-  - `render-validation-render-targets`
-    - Validates compatibility between:
-      - `RenderDestination` selection at `BeginRenderPassTo`.
-      - Offscreen target attachments (color + optional depth).
-      - The active `RenderPass` description (sample count, depth/stencil ops).
-      - The active `RenderPipeline` (color target presence, format, and sample
-        count).
-    - Checks MUST occur at pass begin and at `SetPipeline` time, not per draw.
-    - Logs SHOULD include:
-      - Missing depth attachment when depth or stencil ops are requested.
-      - Color format mismatches between destination and pipeline.
-    - Expected runtime cost is low to moderate.
+| Crate       | Feature                            | Status   | Default | Purpose and behavior                                                                                                                                                         | Runtime cost                                                |
+| ----------- | ---------------------------------- | -------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `lambda-rs` | `render-validation`                | Changed  | Off     | Include `render-validation-render-targets` with the existing flags. Composed by `render-validation-strict` and `render-validation-all`.                                      | No independent runtime work                                 |
+| `lambda-rs` | `render-validation-render-targets` | New      | Off     | Validate destination, pass, and pipeline compatibility, including attachment formats, depth/stencil operations, and sample counts, at `BeginRenderPassTo` and `SetPipeline`. | Low to moderate, at pass begin and pipeline bind            |
+| `lambda-rs` | `render-validation-pass-compat`    | Existing | Off     | At `SetPipeline`, reject color attachment presence mismatches and a pipeline that requires a missing depth/stencil attachment. Included in `render-validation`.              | Constant checks per pipeline bind                           |
+| `lambda-rs` | `render-validation-encoder`        | Existing | Off     | Also enables attachment presence compatibility at `SetPipeline`. Included in `render-validation-strict`.                                                                     | Compatibility checks per pipeline bind, plus encoder checks |
 
-Umbrella composition (crate: `lambda-rs`)
+The core offscreen target and multipass APIs remain available with optional
+validation disabled. With `render-validation-render-targets` or
+`debug_assertions` enabled, the engine MUST check the following at pass begin
+and at `SetPipeline` as applicable.
 
-- `render-validation` MUST include `render-validation-render-targets`.
+- The selected `RenderDestination` provides the color and optional
+  depth/stencil attachments required by the `RenderPass`.
+- The destination, pass, and `RenderPipeline` agree on their applicable
+  attachment formats and sample counts.
+- Diagnostic context SHOULD identify missing depth attachments when depth or
+  stencil operations are requested, and color format mismatches between the
+  destination and pipeline.
 
-Build-type behavior
+The offscreen checks MUST be gated by
+`cfg(any(debug_assertions, feature = "render-validation-render-targets"))`
+and MUST run at pass begin and pipeline-binding time.
 
-- Debug builds (`debug_assertions`) MAY enable offscreen validation.
-- Release builds MUST keep offscreen validation disabled by default and enable
-  it only via `render-validation-render-targets` (or umbrellas that include it).
+## Environment Variables
 
-Gating requirements
-
-- Offscreen validation MUST be gated behind
-  `cfg(any(debug_assertions, feature = "render-validation-render-targets"))`.
-- Offscreen validation MUST NOT be gated behind umbrella feature names.
+None.
 
 ## Constraints and Rules
 
@@ -420,6 +423,10 @@ Gating requirements
 
 ## Changelog
 
+- 2026-12-21 (v0.2.8) — Clarify feature configuration and remove shared GPU
+  test settings from the environment section.
+- 2026-12-21 (v0.2.7) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2026-02-05 (v0.2.6) — Update demo and example references for `demos/`.
 - 2025-12-29 (v0.2.5) — Remove references to `lambda::render::target` and
   `lambda::render::render_target` compatibility shims; document

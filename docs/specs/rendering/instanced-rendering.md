@@ -3,13 +3,13 @@ title: "Instanced Rendering"
 document_id: "instanced-rendering-2025-11-23"
 status: "draft"
 created: "2025-11-23T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.1.5"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.7"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "c8f727f3774029135ed1f7a7224288faf7b9e442"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "instancing", "vertex-input"]
@@ -26,6 +26,8 @@ tags: ["spec", "rendering", "instancing", "vertex-input"]
   - [API Surface](#api-surface)
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
+  - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -167,15 +169,6 @@ App Code
         `instances` range.
   - The `lambda-rs` crate MUST treat `instances = 0..1` as the default
         single-instance behavior used by existing rendering paths.
-  - Feature flags (`lambda-rs`)
-    - `render-validation-instancing`
-      - Owning crate: `lambda-rs`.
-      - Default: disabled in release builds; MAY be enabled in debug builds or
-        by opt-in.
-      - Summary: enables additional validation of instance ranges, step modes,
-        and buffer bindings for instanced draws.
-      - Runtime cost: additional checks per draw command when instancing is
-        used; no effect when instancing is unused.
 
 ### Behavior
 
@@ -220,10 +213,6 @@ App Code
       information is available.
     - Check that `instances.start <= instances.end` and treat negative-length
       ranges as configuration errors.
-  - Umbrella features such as `render-validation-all` MAY include
-    `render-validation-instancing` for convenience, but code and tests MUST
-    gate instancing behavior on the granular `render-validation-instancing`
-    feature (plus `debug_assertions`), not on umbrella feature names.
 
 ### Validation and Errors
 
@@ -250,6 +239,28 @@ App Code
     debug-level message when instancing validation is enabled.
   - Extremely large instance counts MAY be clamped or rejected based on device
     limits; see Constraints and Rules.
+
+### Cargo Features
+
+All features listed here default to off in debug and release. Debug builds
+enable the corresponding granular checks via `debug_assertions`. Release
+builds enable optional checks through the relevant granular flags. Umbrella
+features compose granular flags and add no independent runtime work.
+
+| Crate       | Feature                        | Status   | Default | Purpose and behavior                                                                                                                                               | Runtime cost                                                                           |
+| ----------- | ------------------------------ | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `lambda-rs` | `render-validation-all`        | Changed  | Off     | Compose `render-validation-strict`, `render-validation-device`, and `render-validation-instancing`.                                                                | No independent runtime work                                                            |
+| `lambda-rs` | `render-validation-instancing` | New      | Off     | Derive required per-instance slots from vertex step modes, reject missing bindings or reversed instance ranges, and skip empty ranges in `Draw` and `DrawIndexed`. | Track slots per pipeline and buffer bind, then check ranges and missing slots per draw |
+| `lambda-rs` | `render-validation-encoder`    | Existing | Off     | Check vertex buffer logical type when specifying vertex layouts and validate pipeline/index buffer state for draws. Included in `render-validation-strict`.        | Builder and per-command checks                                                         |
+
+Instanced draw commands and instance-rate vertex layouts remain available
+with the optional validation flags disabled. Instancing-specific checks MUST
+use the granular `render-validation-instancing` flag together with
+`debug_assertions`.
+
+### Environment Variables
+
+None.
 
 ## Constraints and Rules
 
@@ -373,6 +384,10 @@ relevant code and tests, for example in the pull request description.
 
 ## Changelog
 
+- 2026-12-21 (v0.1.7) — Clarify feature configuration and remove shared GPU
+  test settings from the environment section.
+- 2026-12-21 (v0.1.6) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2025-11-25 (v0.1.5) — Rename the granular instancing validation feature to `render-validation-instancing`, clarify naming in feature documentation, and update metadata.
 - 2025-11-25 (v0.1.4) — Clarify that instancing validation is gated by the granular `render-instancing-validation` feature (and `debug_assertions`) and may be included in umbrella features such as `render-validation-all`; update metadata.
 - 2025-11-25 (v0.1.3) — Mark existing draw paths as compatible with `instances = 0..1`, record the addition of an instanced rendering example, and update metadata.

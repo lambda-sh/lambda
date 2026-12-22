@@ -41,7 +41,7 @@ fn main() {
   // - Debug builds: DEBUG
   // - Release builds: INFO
   //
-  // Override at runtime with LAMBDA_LOG=trace|debug|info|warn|error|fatal
+  // See "Configure level from environment" to override the level at runtime.
   logging::trace!("trace {}", 1);
   logging::debug!("debug {}", 2);
   logging::info!("info {}", 3);
@@ -113,6 +113,9 @@ cargo run -p lambda-rs-logging --example 03_global_init
 ```
 
 ### Environment example
+See the [environment variable catalog](../../docs/environment-variables.md#logging)
+for accepted values, defaults, and initialization behavior.
+
 ```bash
-LAMBDA_LOG=debug cargo run -p lambda-rs-logging --example 01_global_macros
+LAMBDA_LOG=debug cargo run -p lambda-rs-logging --example 04_builder_env
 ```

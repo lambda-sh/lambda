@@ -31,6 +31,7 @@ Note: Place specifications under the appropriate area folder (for example,
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -88,11 +89,35 @@ Note: Place specifications under the appropriate area folder (for example,
 
 ### Cargo Features
 
-- List the exact features introduced or relied on, owning crates, umbrella
-  composition, debug/release defaults, gated behavior, and runtime cost.
+- Use a table for the exact Cargo features introduced, changed, or directly
+  relied on by the proposed behavior. State `None.` if none apply.
+- Identify the owning crate, feature status (new, changed, or existing),
+  debug/release defaults, gated behavior, umbrella composition, and runtime
+  cost. Explain each feature in this section.
 - Identify behavior available without optional features.
 - Update `docs/features.md` for affected engine library features.
   Document demo-only feature forwarding with the relevant demo.
+
+| Crate        | Feature       | Status | Default   | Purpose and behavior                      | Runtime cost               |
+| ------------ | ------------- | ------ | --------- | ----------------------------------------- | -------------------------- |
+| Owning crate | Exact feature | New    | Off / off | Gated behavior and umbrella relationships | When and where cost occurs |
+
+### Environment Variables
+
+- Use a table for the environment variables introduced, changed, removed, or
+  directly relied on by the proposed behavior. State `None.` if none apply.
+- For each variable, specify its exact name (or dynamic naming convention),
+  owning crate, status, purpose within the feature, accepted values and format,
+  default or unset behavior, precedence, invalid-value behavior, read/write
+  timing, and availability (Cargo features, build types, or platforms).
+- Document shared test settings only in Verification and Testing when a
+  verification procedure uses them.
+- Update `docs/environment-variables.md` when the implementation introduces,
+  changes, or removes variables. Link to existing catalog entries as needed.
+
+| Crate        | Variable   | Status | Accepted values | Default     | Purpose and behavior        |
+| ------------ | ---------- | ------ | --------------- | ----------- | --------------------------- |
+| Owning crate | Exact name | New    | Value format    | Unset value | Configuration and read time |
 
 ## Constraints and Rules
 
@@ -127,6 +152,7 @@ Note: Place specifications under the appropriate area folder (for example,
   - [ ] Recommendations documented
 - Documentation and Examples
   - [ ] User-facing docs updated
+  - [ ] Cargo feature and environment variable catalogs updated (if applicable)
   - [ ] Minimal example(s) added/updated
   - [ ] Migration notes (if applicable)
 
@@ -152,6 +178,8 @@ path that demonstrates the implementation.
 - Include the relevant feature-disabled, granular-feature, umbrella-feature,
   and workspace regression commands. Inspect CI feature selections for
   compilation and coverage.
+- Verify each affected environment variable's accepted, unset, and invalid
+  values, configuration precedence, and applicable feature or platform gates.
 
 ## Compatibility and Migration
 

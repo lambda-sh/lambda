@@ -3,13 +3,13 @@ title: "Depth/Stencil and Multi-Sample Rendering"
 document_id: "depth-stencil-msaa-2025-11-11"
 status: "draft"
 created: "2025-11-11T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.5.1"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.5.3"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "depth", "stencil", "msaa"]
@@ -17,7 +17,7 @@ tags: ["spec", "rendering", "depth", "stencil", "msaa"]
 
 # Depth/Stencil and Multi-Sample Rendering
 
-Summary
+## Summary
 
 - Add configurable depth testing/writes and multi-sample anti-aliasing (MSAA)
   to the high-level rendering API via builders, without exposing `wgpu` types.
@@ -25,6 +25,23 @@ Summary
   higher-quality rasterization in example and production code.
 - Reject unsupported sample counts based on device format capabilities while
   defaulting to safe fallbacks.
+
+## Table of Contents
+
+- [Summary](#summary)
+- [Scope](#scope)
+- [Terminology](#terminology)
+- [Architecture Overview](#architecture-overview)
+- [Design](#design)
+- [Validation and Errors](#validation-and-errors)
+- [Cargo Features](#cargo-features)
+- [Environment Variables](#environment-variables)
+- [Constraints and Rules](#constraints-and-rules)
+- [Performance Considerations](#performance-considerations)
+- [Requirements Checklist](#requirements-checklist)
+- [Verification and Testing](#verification-and-testing)
+- [Compatibility and Migration](#compatibility-and-migration)
+- [Changelog](#changelog)
 
 ## Scope
 
@@ -169,22 +186,37 @@ App Code
     relies on caller-provided sane values and `wgpu` validation. A strict check
     MAY be added in a follow-up.
 
-### Validation Feature Flags
-
-- Debug builds: all validations are enabled unconditionally (`debug_assertions`).
-- Release builds: only cheap safety checks remain always-on; logging and
-  per-draw checks are controlled by Cargo features on `lambda-rs`.
-- Feature flags
-  - `render-validation-msaa`: validate/log MSAA counts; pass/pipeline mismatch logs.
-  - `render-validation-depth`: clamp/log depth clear; depth usage advisories.
-  - `render-validation-stencil`: stencil usage/format upgrade advisories.
-  - `render-validation-device`: device/format capability advisories (MSAA sample support).
-
 Always-on safeguards (release and debug)
 
 - Clamp depth clear to `[0.0, 1.0]`.
 - Align pipeline `sample_count` to the pass `sample_count`.
 - Clamp invalid MSAA sample counts to `1`.
+
+## Cargo Features
+
+All features listed here default to off in debug and release. Debug builds
+enable the corresponding granular checks via `debug_assertions`. Release
+builds enable optional checks through the relevant granular flags. Umbrella
+features compose granular flags and add no independent runtime work.
+
+| Crate       | Feature                            | Status   | Default | Purpose and behavior                                                                                                                                 | Runtime cost                                                |
+| ----------- | ---------------------------------- | -------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `lambda-rs` | `render-validation-msaa`           | Existing | Off     | Log invalid sample counts and pass/pipeline sample-count mismatches when building. Included in `render-validation`.                                  | Builder checks and diagnostics                              |
+| `lambda-rs` | `render-validation-depth`          | Existing | Off     | Log depth-clear clamping and depth format alignment. Warn when a pass has depth but the pipeline does not use it. Included in `render-validation`.   | Builder logs and per-pipeline advisories                    |
+| `lambda-rs` | `render-validation-stencil`        | Existing | Off     | Log stencil-capable format upgrades and depth-format alignment. Warn about mismatched stencil test/operation usage. Included in `render-validation`. | Builder logs and per-pipeline advisories                    |
+| `lambda-rs` | `render-validation-device`         | Existing | Off     | Log unsupported color or depth/stencil sample counts and fallback to one sample during pass construction. Included in `render-validation-all`.       | Logs on unsupported configurations                          |
+| `lambda-rs` | `render-validation-pass-compat`    | Existing | Off     | At `SetPipeline`, reject a pipeline that requires a missing depth/stencil attachment. Included in `render-validation`.                               | Constant checks per pipeline bind                           |
+| `lambda-rs` | `render-validation-encoder`        | Existing | Off     | Also enables depth/stencil attachment presence checks at `SetPipeline`. Included in `render-validation-strict`.                                      | Compatibility checks per pipeline bind, plus encoder checks |
+| `lambda-rs` | `render-validation-render-targets` | Existing | Off     | At `SetPipeline`, check pass/pipeline sample counts and color/depth formats against the selected destination. Included in `render-validation`.       | Constant checks per pipeline bind                           |
+
+`render-validation-strict` includes `render-validation`, and
+`render-validation-all` includes `render-validation-strict`. Core depth,
+stencil, and multisampling support and the always-on safeguards remain
+available with validation features disabled.
+
+## Environment Variables
+
+None.
 
 ## Constraints and Rules
 
@@ -259,6 +291,10 @@ Always-on safeguards (release and debug)
 
 ## Changelog
 
+- 2026-12-21 (v0.5.3) — Clarify feature configuration and remove shared GPU
+  test settings from the environment section.
+- 2026-12-21 (v0.5.2) — Document environment variable applicability
+  and Cargo feature requirements.
 - 2026-02-05 (v0.5.1) — Update demo run commands for `demos/`.
 - 2025-12-15 (v0.5.0) — Update example code to use `render_context.gpu()` and add `surface_format`/`depth_format` parameters to `RenderPassBuilder` and `RenderPipelineBuilder`.
 - 2025-11-21 (v0.4.1) — Clarify depth attachment and clear behavior for

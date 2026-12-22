@@ -3,13 +3,13 @@ title: "Audio Device Abstraction"
 document_id: "audio-device-abstraction-2026-01-28"
 status: "draft"
 created: "2026-01-28T22:59:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.1.18"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.20"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "audio", "lambda-rs", "platform", "cpal"]
@@ -30,6 +30,7 @@ tags: ["spec", "audio", "lambda-rs", "platform", "cpal"]
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -527,29 +528,21 @@ Validation rules
 
 ### Cargo Features
 
-Features introduced by this spec
+| Crate                | Feature               | Status | Default | Purpose and behavior                                                                                   | Runtime cost                                      |
+| -------------------- | --------------------- | ------ | ------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| `lambda-rs`          | `audio`               | New    | Off     | Compose `audio-output-device` and `audio-sound-buffer`.                                                | No independent runtime work                       |
+| `lambda-rs`          | `audio-output-device` | New    | Off     | Enable `lambda::audio` output device APIs by enabling `lambda-rs-platform/audio-device`.               | Device initialization and active output callbacks |
+| `lambda-rs-platform` | `audio`               | New    | Off     | Compose `audio-device`, `audio-decode-wav`, and `audio-decode-vorbis`.                                 | No independent runtime work                       |
+| `lambda-rs-platform` | `audio-device`        | New    | Off     | Enable the internal `cpal` module, `AudioDevice`, and `AudioDeviceBuilder`, and the `cpal` dependency. | Device initialization and active output callbacks |
 
-- Crate: `lambda-rs`
-  - Granular feature: `audio-output-device` (default: disabled)
-    - Enables `lambda::audio` output device APIs.
-    - Enables `lambda-rs-platform` `audio-device` internally.
-  - Umbrella feature: `audio` (default: disabled)
-    - Composes `audio-output-device` and `audio-sound-buffer`.
-- Crate: `lambda-rs-platform`
-  - Granular feature: `audio-device` (default: disabled)
-    - Enables the `cpal` module and the `AudioDevice`/`AudioDeviceBuilder`
-      surface.
-    - Enables the `cpal` dependency as an internal implementation detail.
-  - Umbrella feature: `audio` (default: disabled)
-    - Composes `audio-device`, `audio-decode-wav`, and `audio-decode-vorbis`.
+All flags default to off in debug and release. `lambda-rs` MUST gate all
+application-facing output behavior behind `audio-output-device`, and
+`lambda-rs-platform` MUST gate all `cpal` usage behind `audio-device`.
+The `audio` umbrella features MUST only compose the granular flags.
 
-Feature gating requirements
+### Environment Variables
 
-- `lambda-rs` MUST gate all application-facing audio output behavior behind
-  `audio-output-device`.
-- `lambda-rs-platform` MUST gate all `cpal` usage behind `audio-device`.
-- The `audio` umbrella feature MUST NOT be used to gate behavior in code; it
-  MUST only compose granular audio features.
+None.
 
 ## Constraints and Rules
 
@@ -665,6 +658,9 @@ Manual checks
 
 ## Changelog
 
+- 2026-12-21 (v0.1.20) — Tabulate applicable Cargo features and simplify
+  environment variable declarations.
+- 2026-12-21 (v0.1.19) — Document environment variable applicability.
 - 2026-02-05 (v0.1.18) — Update demo and example references for `demos/`.
 - 2026-02-02 (v0.1.17) — Align specification file references with the current
   `lambda::audio` module layout and feature composition.

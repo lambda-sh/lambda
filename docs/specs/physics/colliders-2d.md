@@ -3,13 +3,13 @@ title: "2D Colliders"
 document_id: "colliders-2d-2026-02-17"
 status: "living"
 created: "2026-02-17T23:08:44Z"
-last_updated: "2026-03-14T23:51:46Z"
-version: "0.1.4"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.1.6"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "23dc1cbe0b87e772e92071ad170dfb70ced36f88"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
@@ -29,6 +29,7 @@ tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -358,11 +359,21 @@ Errors (draft)
 
 ### Cargo Features
 
-- All public APIs in this work item MUST be gated under the existing umbrella
-  feature `physics-2d` (crate: `lambda-rs`).
-- The platform backend support MUST be enabled via
-  `lambda-rs-platform/physics-2d`.
-- No additional feature flags are introduced by this specification.
+| Crate                | Feature      | Status   | Default | Purpose and behavior                                                  | Runtime cost                              |
+| -------------------- | ------------ | -------- | ------- | --------------------------------------------------------------------- | ----------------------------------------- |
+| `lambda-rs`          | `physics-2d` | Existing | Off     | Gate public collider APIs and enable `lambda-rs-platform/physics-2d`. | Collider storage and collision simulation |
+| `lambda-rs-platform` | `physics-2d` | Existing | Off     | Enable backend collider and shape support.                            | Broad- and narrow-phase collision work    |
+
+Both flags default to off in debug and release. No additional
+Cargo features are introduced.
+
+All public collider APIs MUST be gated under `lambda-rs/physics-2d`.
+Platform backend support MUST remain enabled through
+`lambda-rs-platform/physics-2d`.
+
+### Environment Variables
+
+None.
 
 ## Constraints and Rules
 
@@ -437,6 +448,9 @@ Manual verification
 
 ## Changelog
 
+- 2026-12-21 (v0.1.6) — Tabulate applicable Cargo features and simplify
+  environment variable declarations.
+- 2026-12-21 (v0.1.5) — Document environment variable applicability.
 - 2026-02-17 0.1.0: Define 2D collider shapes and attachment APIs.
 - 2026-02-17 0.1.1: Specify defaults and mass recomputation rules.
 - 2026-02-17 0.1.2: Add local rotation, material struct, and polygon limits.

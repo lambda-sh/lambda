@@ -3,13 +3,13 @@ title: "2D Rigid Bodies"
 document_id: "rigid-bodies-2d-2026-02-12"
 status: "draft"
 created: "2026-02-12T23:03:52Z"
-last_updated: "2026-02-12T23:33:50Z"
-version: "0.2.0"
+last_updated: "2026-12-21T23:47:51Z"
+version: "0.2.2"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "6f96052fae896a095b658f29af1eff96e5aaa348"
+winit_version: "0.29.15"
+repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
@@ -29,6 +29,7 @@ tags: ["spec", "physics", "2d", "lambda-rs", "platform"]
   - [Behavior](#behavior)
   - [Validation and Errors](#validation-and-errors)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
 - [Requirements Checklist](#requirements-checklist)
@@ -427,12 +428,21 @@ Error reporting
 
 ### Cargo Features
 
-- This work item MUST be gated by the existing `lambda-rs/physics-2d` feature
-  and MUST NOT add new physics Cargo features.
-- `lambda-rs/physics-2d` MUST continue to enable
-  `lambda-rs-platform/physics-2d`.
-- The implementation pull request SHOULD update `docs/features.md` to include
-  the rigid body APIs as part of the `physics-2d` summary.
+| Crate                | Feature      | Status   | Default | Purpose and behavior                                                    | Runtime cost                                      |
+| -------------------- | ------------ | -------- | ------- | ----------------------------------------------------------------------- | ------------------------------------------------- |
+| `lambda-rs`          | `physics-2d` | Existing | Off     | Gate public rigid-body APIs and enable `lambda-rs-platform/physics-2d`. | Body storage and integration when stepping worlds |
+| `lambda-rs-platform` | `physics-2d` | Existing | Off     | Enable backend rigid-body state and simulation support.                 | Body integration and solver work                  |
+
+Both flags default to off in debug and release. No additional
+Cargo features are introduced.
+
+The public feature MUST continue to enable the corresponding platform
+feature. The implementation pull request SHOULD update `docs/features.md`
+to include the rigid-body APIs in the `physics-2d` summary.
+
+### Environment Variables
+
+None.
 
 ## Constraints and Rules
 
@@ -510,5 +520,8 @@ Integration tests
 
 ## Changelog
 
+- 2026-12-21 (v0.2.2) — Tabulate applicable Cargo features and simplify
+  environment variable declarations.
+- 2026-12-21 (v0.2.1) — Document environment variable applicability.
 - 2026-02-12 (v0.1.0) — Initial draft.
 - 2026-02-12 (v0.2.0) — Add handle rules, timing, and integration semantics.

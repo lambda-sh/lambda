@@ -40,9 +40,28 @@ the relevant subsystem folder, and update `docs/specs/README.md`.
 - For each validation rule, specify the enforcing layer, when it runs,
   the resulting error or diagnostic and its context, what happens to
   existing state, and how a caller can recover when applicable.
-- Specify the exact Cargo features introduced or relied on, owning crates,
-  umbrella relationships, build defaults, gated behavior, and expected
-  runtime cost. Update `docs/features.md` for affected library features.
+- Use a table in `Cargo Features` for the exact features introduced,
+  changed, or directly relied on by the proposed behavior. Include owning
+  crates, build defaults, gated behavior, umbrella relationships, and
+  expected runtime cost. Explain the feature's role within the design and
+  identify whether it is new, changed, or existing. List every applicable
+  flag in this section. Keep shared backend features outside the table
+  unless they directly control the specified functionality. Update
+  `docs/features.md` for affected library features.
+- Include both `Cargo Features` and `Environment Variables` sections and
+  entries for them in the table of contents. Use `None.` for a section with
+  no applicable settings.
+- Use a table in `Environment Variables` for variables introduced, changed,
+  or directly relied on by the specified behavior. Include the owning crate,
+  exact name or naming convention, status, purpose, accepted values, and default.
+  Explain unset or invalid input, precedence, read/write timing, and applicable
+  Cargo features, build types, or platforms. Document shared test settings
+  in Verification and Testing only when a verification procedure needs them.
+  Check `docs/environment-variables.md` for overlap and naming. Require
+  catalog updates in the same implementation change for added, changed, or
+  removed settings. Keep proposed settings in the specification until
+  implemented. Keep environment settings managed exclusively by external
+  dependencies or repository tooling in their relevant documentation.
 - Analyze performance-sensitive paths using relevant workload sizes,
   algorithmic complexity, memory use, and allocation behavior. Explain
   trade-offs. Identify claims requiring benchmarks and distinguish estimates
@@ -59,7 +78,8 @@ and relevant feature configurations.
 
 Cover important failure modes and existing caller behavior. Identify manual
 or platform-specific checks and any limitations of the proposed automated
-tests.
+tests. Include verification of affected environment variables' valid, unset,
+and invalid values, precedence, and availability where applicable.
 
 Keep detailed implementation sequencing in a separate plan when requested
 or when the specification needs a companion development plan. Use
@@ -72,3 +92,6 @@ proposed API, validation outcomes are unambiguous, and every functional
 requirement has a verification scenario. Validate metadata, links, table of
 contents, and feature documentation. Keep implementation checklist items
 open until evidence supports completion.
+Check that both configuration sections exist, list each directly applicable
+setting with its purpose and behavior in a table, and account for updates to
+the corresponding catalogs. Remove generic settings unrelated to the feature.
