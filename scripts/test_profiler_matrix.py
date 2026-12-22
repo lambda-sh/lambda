@@ -1,8 +1,53 @@
 """Broken Cargo resolutions must fail before expensive platform tests."""
 
 import unittest
+from unittest.mock import call, patch
 
 import profiler_matrix as matrix
+
+
+class VulkanTestIsolation(unittest.TestCase):
+    """Limit serialization to the affected test commands on Linux."""
+
+    @patch.object(matrix.sys, "platform", "linux")
+    def test_loader_version_boundary(self):
+        """Cover the failing Ubuntu package and the first fixed release."""
+        for version in ("1.4.341.0-1", "1.4.344-1ubuntu1", "unknown"):
+            with patch.object(matrix.subprocess, "check_output", return_value=version):
+                self.assertEqual(matrix.vulkan_test_arguments(), ["--test-threads=1"])
+
+        for version in ("1.4.345.0-1", "1.5.0-1", "1:1.4.345-1"):
+            with patch.object(matrix.subprocess, "check_output", return_value=version):
+                self.assertEqual(matrix.vulkan_test_arguments(), [])
+
+        with patch.object(matrix.subprocess, "check_output", side_effect=FileNotFoundError):
+            self.assertEqual(matrix.vulkan_test_arguments(), ["--test-threads=1"])
+
+    def test_other_platforms_keep_parallel_tests(self):
+        """Avoid querying an Ubuntu package on macOS and Windows."""
+        with patch.object(matrix.subprocess, "check_output") as query:
+            for platform in ("darwin", "win32"):
+                with patch.object(matrix.sys, "platform", platform):
+                    self.assertEqual(matrix.vulkan_test_arguments(), [])
+            query.assert_not_called()
+
+    def test_device_arguments_stay_on_test_commands(self):
+        """Keep Clippy and isolated integration runs free of harness options."""
+        serial = ["--test-threads=1"]
+        features = "profiling-all,physics-2d,audio"
+        engine = ["-p", matrix.ENGINE, "--features"]
+        with patch.object(matrix, "cargo") as cargo:
+            matrix.test(matrix.ENGINE, features, serial)
+            matrix.test(matrix.ENGINE, "profiling", serial)
+            matrix.test(matrix.ENGINE, "profiling-core", serial)
+            matrix.test(matrix.PLATFORM, "", serial)
+        self.assertEqual(cargo.call_args_list, [
+            call("test", *engine, features, "--", *serial),
+            call("clippy", *engine, features, "--all-targets", "--", "-D", "warnings"),
+            call("test", *engine, "profiling", "--release", "--", *serial),
+            call("test", *engine, "profiling-core", "--test", "integration"),
+            call("test", "-p", matrix.PLATFORM, "--lib", "--", "--nocapture", *serial),
+        ])
 
 
 class FeatureResolutionTests(unittest.TestCase):

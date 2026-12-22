@@ -6,6 +6,7 @@ resolved normal dependencies without compiling or running the test binaries.
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 
@@ -143,21 +144,45 @@ def verify(package, selection):
     print(f"Verified {package} {selection or 'default'}", flush=True)
 
 
-def test(package, selection):
+def vulkan_test_arguments():
+    """Serialize Linux GPU tests if the loader lacks the upstream locking fix.
+
+    Concurrent instances can race debug object naming before Vulkan 1.4.345.
+    See https://github.com/KhronosGroup/Vulkan-Loader/pull/1866. Pass the
+    option to libtest directly so child processes keep their output format.
+    """
+    if sys.platform != "linux":
+        return []
+    try:
+        version = subprocess.check_output(
+            ["dpkg-query", "-W", "-f=${Version}", "libvulkan1"],
+            text=True, stderr=subprocess.DEVNULL,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        version = ""
+
+    release = re.match(r"^(?:\d+:)?(\d+)\.(\d+)\.(\d+)", version)
+    if release is None or tuple(map(int, release.groups())) < (1, 4, 345):
+        return ["--test-threads=1"]
+    return []
+
+
+def test(package, selection, device_arguments):
     """Exercise individual gates, release recording and full subsystem suites."""
     arguments = ["-p", package]
     if selection:
         arguments.extend(["--features", selection])
     if package == ENGINE:
+        harness = ["--", *device_arguments] if device_arguments else []
         if selection == "profiling":
-            cargo("test", *arguments, "--release")
+            cargo("test", *arguments, "--release", *harness)
         elif selection == "profiling-all,physics-2d,audio":
-            cargo("test", *arguments)
+            cargo("test", *arguments, *harness)
             cargo("clippy", *arguments, "--all-targets", "--", "-D", "warnings")
         else:
             cargo("test", *arguments, "--test", "integration")
     elif package == PLATFORM:
-        cargo("test", *arguments, "--lib", "--", "--nocapture")
+        cargo("test", *arguments, "--lib", "--", "--nocapture", *device_arguments)
     else:
         cargo("test", *arguments)
         if selection == "segments":
@@ -173,9 +198,10 @@ def main():
     for package, selection in selections:
         verify(package, selection)
     if not options.graph_only:
+        device_arguments = vulkan_test_arguments()
         cargo("build", "-p", ENGINE, "--release")
         for package, selection in selections:
-            test(package, selection)
+            test(package, selection, device_arguments)
     print(f"Passed {len(selections)} profiler configurations on {sys.platform}")
 
 
