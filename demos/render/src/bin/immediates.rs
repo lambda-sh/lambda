@@ -326,13 +326,13 @@ impl Default for ImmediatesExample {
   }
 }
 
-/// Run the immediate data demo with the requested profiling settings.
+/// Run the immediate data demo with an optional frame limit.
 ///
 /// # Returns
 /// Success after the demo finishes.
 ///
 /// # Errors
-/// Propagates launch, runtime and recording failures.
+/// Propagates invalid frame limits and bounded runtime failures.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
   let builder = ApplicationRuntimeBuilder::new("Immediates Demo")
     .with_renderer_configured_as(move |render_context_builder| {

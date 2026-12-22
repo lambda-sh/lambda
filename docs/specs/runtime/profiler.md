@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-22T19:08:19Z"
-version: "0.1.20"
+last_updated: "2026-12-22T19:19:04Z"
+version: "0.1.21"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "82bf88d62bf3cafcfbf59af81a5d76ce09e66046"
+repo_commit: "9b42557bcc5ea0515adfd74b758ce0de0a246e70"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -943,7 +943,7 @@ and distinguish unsaved records from queue drops.
 ### Offline Analysis
 
 The CLI operates on saved sessions. The running application owns capture
-controls. For an application that honors launch settings, record a session
+controls. For an application built with `profiling`, record a session
 and inspect it from the same project directory.
 
 ```sh
@@ -1352,11 +1352,12 @@ checks. Physical draw verification and both [overlay tasks](#deferred-overlay)
 remain deferred.
 
 - Functionality
-  - [ ] Launch an ordinary runtime with native probes and preserve explicit
-    ownership and disabled behavior.
-  - [ ] Collect windowless audio and physics measurements and finalize
-    them at normal exit without application setup.
-  - [ ] Verify that ordinary demos preserve their workload across modes.
+  - [x] Resolve [runtime launch ownership](../../../crates/lambda-rs/src/profiling/native/tests.rs)
+    while preserving explicit control and disabled behavior.
+  - [x] Finalize [windowless audio and physics](../../../crates/lambda-rs/tests/profiling/standalone.rs)
+    on normal exit without application setup.
+  - [x] Verify [ordinary demo workloads](../../../scripts/verify_native_profiling.py)
+    across inactive, manual and automatic launches.
   - [x] Correlate [runtime callbacks](../../../crates/lambda-rs/src/profiling/active/runtime.rs),
     [render commands](../../../crates/lambda-rs/src/profiling/active/render.rs),
     and [GPU passes](../../../crates/lambda-rs-profiler/tests/gpu.rs) by
@@ -1657,6 +1658,12 @@ python3 -B scripts/test_profiler_packages.py
 
 ### Manual Checks
 
+Follow the [native demo checks](../../../demos/README.md#native-profiling)
+on a visible desktop with audio output and pass timestamps. For a
+deliberate 80 ms stall, use the
+[hitch example](../../../crates/lambda-rs/examples/profile_hitch.rs).
+Ordinary demos MUST keep their usual workload and controls in every mode.
+
 1. Run the [instancing demo](../../../demos/render/src/bin/instanced_quads.rs)
    and verify one draw with 100 instances. In the
    [offscreen demo](../../../demos/render/src/bin/offscreen_post.rs),
@@ -1683,10 +1690,14 @@ callbacks, allocator, and default build behavior.
    `LAMBDA_PROFILE` now opts in without any application changes. Unset it
    or choose `off` for ordinary play. Use `automatic` to investigate a hitch
    or `continuous` when the diagnosis needs detail from the full session.
-2. Add application scopes, counters, and markers without duplicating the
+2. Replace demo-only detail flags with `LAMBDA_PROFILE_DETAIL` and pass
+   `--frames N` for bounded runs. Use `off` for inactive launches and
+   `ProfilerBuilder::with_gpu_timestamps(false)` when explicitly testing
+   disabled queries. See the [feature guide](../../features.md#profiling).
+3. Add application scopes, counters, and markers without duplicating the
    engine's Cargo flags. For heap probes, explicitly install the
    [allocator wrapper](#heap-tracking-setup) before startup.
-3. Retain raw sessions locally. Share a baseline only after confirming a
+4. Retain raw sessions locally. Share a baseline only after confirming a
    stable workload name, matching settings, and complete coverage. An
    older rolling or automatic summary may lack self time. Record a new
    reference with `bb7491b` or later. A saved window cannot reconstruct
@@ -1699,6 +1710,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-22 (v0.1.21) — Link launch and shutdown regressions and check
+  unmodified demo workloads with native probes.
 - 2026-12-22 (v0.1.20) — Define automatic native session ownership, explicit
   control precedence, launch settings and windowless shutdown.
 - 2026-12-22 (v0.1.19) — Define optional counter lookup for continuous exports,

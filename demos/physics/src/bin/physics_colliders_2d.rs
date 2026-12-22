@@ -1082,13 +1082,13 @@ impl Default for Colliders2DDemo {
   }
 }
 
-/// Run the collider demo with the requested profiling settings.
+/// Run the collider demo with an optional frame limit.
 ///
 /// # Returns
 /// Success after the demo finishes.
 ///
 /// # Errors
-/// Propagates launch, runtime and recording failures.
+/// Propagates invalid frame limits and bounded runtime failures.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
   let builder = ApplicationRuntimeBuilder::new("Physics: 2D Colliders")
     .with_window_configured_as(move |window_builder| {

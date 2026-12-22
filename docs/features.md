@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-22T19:08:19Z"
-version: "0.1.58"
+last_updated: "2026-12-22T19:19:04Z"
+version: "0.1.59"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "82bf88d62bf3cafcfbf59af81a5d76ce09e66046"
+repo_commit: "9b42557bcc5ea0515adfd74b758ce0de0a246e70"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
@@ -265,7 +265,8 @@ positive sizes, and address space limits before recording starts.
 runtime thread, including when the runtime returns an error. A retained
 recording remains under application control. Stop it explicitly and call
 `wait()` outside callbacks to obtain the saved path or the write error.
-Direct `run()` callers manage their own completion handles.
+Direct `run()` also waits for Lambda-owned sessions. Callers manage
+completion handles for recordings they start themselves.
 
 Use `CaptureMode::Rolling` for repeatable saves during a single session.
 Set the duration and per-window byte limit with `with_history`. The
@@ -397,12 +398,10 @@ versions across clones. A read can return `None` before publication, during
 replacement, or at this limit. Release an old version and retry on a later
 update. Recording continues while a reader holds a view.
 
-With `profiling-runtime`, pass a clone of the profiler to
-`ApplicationRuntimeBuilder::with_profiler` before starting the runtime.
-During a recording, each update assigns a frame identifier and measures
-active work, component updates, and render preparation. Each measured
-phase adds clock reads and a buffered event. A failed update skips
-render preparation. The frame's active work excludes time between updates.
+With `profiling-runtime`, each recorded update assigns a frame identifier
+and measures active work, component updates, and render preparation.
+Each measured phase adds clock reads and a buffered event. A failed
+update skips render preparation. Active work excludes time between updates.
 Each submitted list and surface presentation adds a timestamped marker.
 Match the `submission` field of `runtime.presented` to `runtime.submitted`
 and the GPU timings. Offscreen lists have no presentation number.
@@ -422,7 +421,8 @@ by elapsed seconds. It returns no rate for missing or lost runtime data.
 
 Standard recording batches event counts and dispatch time between
 updates as `runtime.events` and `runtime.dispatch_ns`. Individual event
-timings require both `profiling-runtime-detail` and
+timings require `profiling-runtime-detail`. Request them with
+`LAMBDA_PROFILE_DETAIL=runtime` or, for an explicit handle,
 `ProfilerBuilder::with_detail(&[ProfileStream::Runtime])`. Detail is off
 by default, even in `profiling-all`. Each event adds a category scope.
 Each listener, attach, or detach callback adds a component scope. Instance
@@ -432,7 +432,7 @@ To check a manual capture, run the [profiler demo](../demos/README.md#profiler-d
 for six updates. Set `session` to the directory printed after `Saved session`
 before running the verifier. Omit `--frames N` to close the window manually.
 Append `--fail-first-update` to both commands to verify the error path.
-Use `--smoke` in place of `--capture` to run without recording.
+For a control run, use `--smoke` and leave `LAMBDA_PROFILE` unset.
 
 ```sh
 cargo run -p lambda-demos-profiler --bin profiler \
@@ -479,30 +479,25 @@ submission for backend errors. Checks are off by default. Look for
 check produces a gap. A reported error excludes that list from handoff
 counts and identifies the phase and error category.
 
-In automatic mode the instancing demo pauses for 80 ms on update four
-and exits after eight updates. Find `instanced.demo_hitch` in the capture
-and check for one indexed draw with 100 instances. Add
-`lambda-rs/profiling-render-errors` to the features and append
-`-- --render-errors` to repeat with diagnostics.
+To inspect a grid of 100 instances, run eight updates with render detail.
 
 ```sh
-LAMBDA_PROFILE=automatic cargo run -p lambda-demos-render --bin \
-  instanced_quads --features \
-  lambda-rs/profiling-render,lambda-rs/profiling-runtime
+LAMBDA_PROFILE=manual LAMBDA_PROFILE_DETAIL=render \
+  cargo run -p lambda-demos-render --bin instanced_quads --features \
+  lambda-rs/profiling-render-detail,lambda-rs/profiling-runtime -- --frames 8
 ```
 
-To inspect command order, add `lambda-rs/profiling-render-detail` to the
-demo features and append `-- --render-detail`. Look for the viewport,
-pipeline, buffer bindings, and `render.command.draw_indexed` under
-`render.pass/instanced-grid`.
+Look for the viewport, pipeline, buffer bindings and one
+`render.command.draw_indexed` per update under `render.pass/instanced-grid`.
+For diagnostics, add `lambda-rs/profiling-render-errors` to the features
+and set `LAMBDA_PROFILE_DETAIL=render,render-errors`.
 
-Use the `instanced` and `offscreen` benchmark scenes for timing comparisons
-without the artificial hitch. Run `--mode off` in a default build, then
-`--mode inactive`, `--mode rolling`, and `--mode automatic` with
-`profiling-render` and `profiling-runtime`. Use `--mode errors` with
-`profiling-render-errors` for a separate rolling run with diagnostics.
-Use `--mode detail` with `profiling-render-detail` to measure command
-timings separately.
+For timing comparisons, use the `instanced` and `offscreen` benchmark
+scenes. Run `--mode off` in a default build, then `--mode inactive`,
+`--mode rolling`, and `--mode automatic` with `profiling-render` and
+`profiling-runtime`. Use `--mode errors` with `profiling-render-errors`
+for a rolling run with diagnostics. Use `--mode detail` with
+`profiling-render-detail` to measure command timings separately.
 
 Keep the benchmark window visible. Each run uses
 `RenderContext::try_render` to verify 256 warmup presentations and every
@@ -512,13 +507,12 @@ matched runs together. The extra update closes the last measured interval.
 A presentation means the renderer called `present`. It cannot confirm
 that the display showed the frame.
 
-Enable `profiling-gpu` and attach a profiler before device creation to
-measure render passes independently of CPU phase timing. The two-pass
-demo records 60 updates with this feature and prints the session path.
+Enable `profiling-gpu` to measure render passes independently of CPU
+phase timing. Launch the two-pass demo for 60 updates.
 
 ```sh
-cargo run -p lambda-demos-render --bin offscreen_post --features \
-  lambda-rs/profiling-gpu,lambda-rs/profiling-runtime
+LAMBDA_PROFILE=manual cargo run -p lambda-demos-render --bin offscreen_post \
+  --features lambda-rs/profiling-gpu,lambda-rs/profiling-runtime -- --frames 60
 ```
 
 Inspect `gpu` in `summary.json` for counts and total nanoseconds per label.
@@ -529,28 +523,26 @@ recording. The worker allows up to 250 ms for final readbacks and reports
 timeouts, invalid results, exhausted queries, and failed maps separately.
 A full handoff queue or capture buffer produces a gap.
 
-Append `-- --no-timestamps` to exercise
-`ProfilerBuilder::with_gpu_timestamps(false)`. The demo keeps the CPU
-trace and marks pass timing disabled. An adapter without timestamp
-support reports unsupported passes. Use `-- --inactive` to prepare a
-device without recording. The optional `--frames N` argument also prints
-update intervals for comparison with a build that omits profiling.
+For a CPU-only comparison, omit `profiling-gpu` and enable
+`profiling-render`. An explicitly attached profiler can use
+`ProfilerBuilder::with_gpu_timestamps(false)` to report disabled timing
+on a GPU-enabled build. An adapter without timestamp support reports
+unsupported passes. Set `LAMBDA_PROFILE=off` to run without recording.
 
-Enable `profiling-gpu-detail` and select
-`ProfilerBuilder::with_detail(&[ProfileStream::Gpu])` to time individual
+Enable `profiling-gpu-detail` and select `gpu` detail to time individual
 draws on supported devices. The feature enables `profiling-gpu`. The
-runtime requests the extra capability at device creation. To profile
-the same two-pass scene, run
+runtime requests the extra capability at device creation.
 
 ```sh
-cargo run -p lambda-demos-render --bin offscreen_post --features \
-  lambda-rs/profiling-gpu-detail -- --gpu-detail
+LAMBDA_PROFILE=manual LAMBDA_PROFILE_DETAIL=gpu \
+  cargo run -p lambda-demos-render --bin offscreen_post \
+  --features lambda-rs/profiling-gpu-detail -- --frames 60
 ```
 
 Read `PassStatistics::draw_support` through `ProfileSnapshot::gpu_pass`,
 or look for `draw_support` alongside each pass in the summary and trace.
 Without a detail request the field is absent. A pass-only device reports
-`unsupported` alongside its measured pass duration. `--no-timestamps`
+`unsupported` alongside its measured pass duration. Disabling timestamps
 reports `disabled`. An unusable clock reports `invalid_period` and a label
 with different reports across devices shows `mixed` in aggregates.
 `available` confirms device support. Only valid pairs contribute to
@@ -594,22 +586,22 @@ ends in `physics.collisions` before the application reads them.
 including fixed and sleeping bodies. It stays at two if the same two
 bodies advance four times in one update.
 
-Enable `profiling-physics-detail` and select
-`.with_detail(&[ProfileStream::Physics])` to time each backend substep,
-point query, bounding box query, and raycast. The collision demo selects
-detail when compiled and launched in automatic mode.
+Enable `profiling-physics-detail` and set `LAMBDA_PROFILE_DETAIL=physics`
+or call `.with_detail(&[ProfileStream::Physics])` to time each backend
+substep, point query, bounding box query and raycast.
 
 ```sh
-LAMBDA_PROFILE=automatic cargo run -p lambda-demos-physics --bin \
-  physics_collision_events_2d --features \
-  lambda-rs/profiling-physics-detail,lambda-rs/profiling-runtime
+LAMBDA_PROFILE=manual LAMBDA_PROFILE_DETAIL=physics \
+  cargo run -p lambda-demos-physics --bin physics_collision_events_2d \
+  --features lambda-rs/profiling-physics-detail,lambda-rs/profiling-runtime \
+  -- --frames 90
 ```
 
-Find `physics.demo_hitch` in update 60 of the 90-update capture. The demo
-pauses for 80 ms before four world steps. Each step contains four
-`physics.substep` spans. The delay falls outside those spans. Update 75
-launches the ball so the trace includes contact and separation. Without
-automatic capture the demo keeps its interactive controls.
+The demo advances by elapsed time. Count four `physics.substep` spans per
+`physics.step` and compare the number of steps across updates. Omit
+`--frames 90` to play interactively. Press Space once the ball settles
+to inspect the contact and separation events. The demo follows the same
+controls and timing in automatic mode.
 
 For a repeatable headless comparison, run the `profiler_overhead` benchmark
 with `--scene physics --frames 10000`. Build with `physics-2d` for
@@ -634,9 +626,9 @@ Neither audio profiling feature enables a decoder or opens a device.
   Confirm an underrun separately with the output backend.
 - With `audio-playback`, `audio.plays` counts accepted play and resume
   commands. `audio.queue_failures` counts rejected commands, including
-  best-effort controls. Enable `profiling-audio-detail` and select
-  `.with_detail(&[ProfileStream::Audio])` to time individual playback
-  calls, including volume, pitch, looping, and transport controls.
+  best-effort controls. Enable `profiling-audio-detail` and use
+  `LAMBDA_PROFILE_DETAIL=audio` or `.with_detail(&[ProfileStream::Audio])`
+  to time volume, pitch, looping, and transport controls.
 
 The callback checks one flag while inactive. While recording, it reads
 the clock twice and publishes a fixed-size record. The worker computes
@@ -646,8 +638,10 @@ and reports an audio gap. Four separate buffers allow a new session to
 begin while older sessions drain. If all four are busy, wait for a
 previous recording to finish before starting another.
 
-Run a windowless manual recording to hear a two-second 440 Hz tone. The
-demo closes the device and prints the session directory after publication.
+Record the two-second 440 Hz tone without a window. Device enumeration
+starts the session. Lambda includes device setup and callback timings in
+the same recording and publishes it at normal exit. Inspect the saved
+session with `lambda-profile summary latest`.
 
 ```sh
 LAMBDA_PROFILE=manual cargo run -p lambda-demos-audio --bin sine_wave \
@@ -1044,6 +1038,8 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.59 (2026-12-22) — Run ordinary demos with native launch settings,
+  optional diagnostics and explicit frame limits.
 - 0.1.58 (2026-12-22) — Describe launch modes and selection of standard and
   detailed native probes without application setup.
 - 0.1.57 (2026-12-22) — Run component capture and event timing checks

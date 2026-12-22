@@ -355,13 +355,13 @@ impl Default for IndexedMultiBufferExample {
   }
 }
 
-/// Run the indexed multi-buffer demo with the requested profiling settings.
+/// Run the indexed multi-buffer demo with an optional frame limit.
 ///
 /// # Returns
 /// Success after the demo finishes.
 ///
 /// # Errors
-/// Propagates launch, runtime and recording failures.
+/// Propagates invalid frame limits and bounded runtime failures.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
   let builder =
     ApplicationRuntimeBuilder::new("Indexed Multi-Vertex-Buffer Example")

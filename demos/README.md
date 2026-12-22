@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-22T18:54:35Z"
-version: "0.4.0"
+last_updated: "2026-12-22T19:19:04Z"
+version: "0.4.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "f334c48c0362982205b05288e617fcb59a22fc0e"
+repo_commit: "9b42557bcc5ea0515adfd74b758ce0de0a246e70"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -43,8 +43,8 @@ demos/
 ## Running Demos
 
 The [minimal demo](minimal/src/bin/minimal.rs) opens a window and creates
-a render context. Close the window to exit. For fixed update counts and
-recordings, use the [profiler demo](#profiler-demo).
+a render context. Close the window to exit. Use the
+[profiler demo](#profiler-demo) to exercise application probes.
 
 ```bash
 cargo run -p lambda-demos-minimal --bin minimal
@@ -88,6 +88,47 @@ Render demos with validation enabled (feature passthrough to `lambda-rs`):
 cargo run -p lambda-demos-render --bin triangle --features validation
 cargo run -p lambda-demos-render --bin triangle --features validation-strict
 cargo run -p lambda-demos-render --bin triangle --features validation-all
+```
+
+### Native profiling
+
+Select engine features and a launch mode to record a regular demo.
+The same code runs with profiling off. Recording leaves simulation,
+controls and run length unchanged.
+
+```sh
+LAMBDA_PROFILE=manual cargo run -p lambda-demos-render --bin triangle \
+  --features lambda-rs/profiling -- --frames 8
+cargo run -p lambda-profile-tool -- summary latest
+```
+
+Choose `automatic` for intermittent stalls, `rolling` for the final
+window or `continuous` for longer traces. Unset `LAMBDA_PROFILE` or set
+it to `off` to disable recording. Sessions default to
+`.cache/lambda/profiles`. Use `LAMBDA_PROFILE_DIR` to change the directory.
+The [feature guide](../docs/features.md#profiling) covers
+`LAMBDA_PROFILE_DETAIL`, GPU controls and individual audio and physics
+examples. Use the [hitch example](../crates/lambda-rs/examples/profile_hitch.rs)
+for a deliberate delay and the [benchmarks](#bounded-runs) for independent
+frame timing.
+
+To reproduce the [native checks](../scripts/verify_native_profiling.py),
+keep the windows visible and use a device with pass timestamps and audio
+output. The script runs one demo at a time, caps each at 30 seconds and
+768 MiB of sampled resident memory, and plays a two-second tone. It checks
+that inactive launches write no recordings, verifies draw, pass, physics
+and callback measurements, and checks automatic mode for injected work.
+Temporary sessions are removed after each check.
+
+```sh
+cargo build -p lambda-demos-render --bin offscreen_post --bin instanced_quads \
+  --features lambda-rs/profiling,lambda-rs/profiling-render-detail \
+  --features lambda-rs/profiling-gpu-detail,lambda-rs/profiling-render-errors
+cargo build -p lambda-demos-physics --bin physics_collision_events_2d \
+  --features lambda-rs/profiling,lambda-rs/profiling-physics-detail
+cargo build -p lambda-demos-audio --bin sine_wave \
+  --features lambda-rs/profiling-audio
+python3 -B scripts/verify_native_profiling.py target/debug
 ```
 
 ### Profiler demo
@@ -250,9 +291,8 @@ selection on each wakeup. Continuous motion requires regular updates.
 Pass `--frames N` to the profiler demo, physics demos, or rendering demos
 to stop after `N` update cycles. The interactive `camera_2d` and
 `input_mapping` demos have separate controls and do not accept this flag.
-Hidden windows still count updates. A frame limit
-overrides the collision demo's automatic 90-update default. Without the
-flag, the demo keeps its normal interactive or scripted behavior.
+Hidden windows still count updates. Without an explicit limit the
+render and physics demos stay interactive in every recording mode.
 
 On macOS and Linux, run batches from the workspace root with Python 3.
 Build first and pass the executable paths directly so the supervisor
@@ -284,6 +324,8 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.1 (2026-12-22) — Use native profiling for ordinary demos and separate
+  explicit frame limits from recording modes.
 - 0.4.0 (2026-12-22) — Move component profiling, launch options and
   shutdown verification from the minimal demo to the profiler demo.
 

@@ -9,20 +9,12 @@
 //! - `CollisionEventKind::Ended` is logged after Space launches the ball away.
 //! - The ball tint switches while floor contact is active.
 //!
-//! Set `LAMBDA_PROFILE=automatic` with runtime and physics probes to run
-//! 90 fixed updates. Update 60 injects a hitch and four catch-up steps.
-//! Update 75 launches the ball so both transitions appear in one capture.
-//!
 //! Controls:
 //! - Space: launch the ball upward after it has settled on the floor
 //!
 //! The ball and floor use the same orthographic camera throughout contact.
 
-use std::{
-  num::NonZeroU64,
-  ops::Range,
-  time::Duration,
-};
+use std::ops::Range;
 
 use lambda::{
   component::Component,
@@ -41,11 +33,6 @@ use lambda::{
     RigidBody2D,
     RigidBody2DBuilder,
     RigidBodyType,
-  },
-  profiling::{
-    self,
-    ProfileStream,
-    ProfilerBuilder,
   },
   render::{
     bind::{
@@ -170,8 +157,6 @@ pub struct CollisionEvents2DDemo {
   physics_world: PhysicsWorld2D,
   physics_accumulator_seconds: f32,
   pending_launch_impulse: bool,
-  /// Number of scripted updates completed in the automatic capture scenario.
-  scripted_update: Option<u32>,
 
   ball_body: RigidBody2D,
   floor_body: RigidBody2D,
@@ -193,7 +178,7 @@ pub struct CollisionEvents2DDemo {
 }
 
 impl CollisionEvents2DDemo {
-  /// Use the same gameplay and event delivery in both modes.
+  /// Apply a pending launch and advance the world by one fixed timestep.
   ///
   /// # Returns
   /// Success after stepping the world and processing the collision events.
@@ -223,37 +208,6 @@ impl CollisionEvents2DDemo {
       }
     }
 
-    return Ok(());
-  }
-
-  /// Inject the delay outside physics so the capture can distinguish the
-  /// cause of the hitch from the four subsequent world steps.
-  ///
-  /// # Arguments
-  /// - `update` - One-based simulation update number used to schedule the
-  ///   hitch.
-  ///
-  /// # Returns
-  /// Success after completing all steps scheduled for this update.
-  ///
-  /// # Errors
-  /// Propagates any failed simulation step.
-  fn scripted_update(&mut self, update: u32) -> Result<(), String> {
-    let steps = if update == 60 {
-      profiling::marker!("physics.demo_hitch");
-      std::thread::sleep(Duration::from_millis(80));
-      4
-    } else {
-      1
-    };
-    self.pending_launch_impulse = update == 75;
-    for _ in 0..steps {
-      self.advance_step()?;
-    }
-    let world = &self.physics_world;
-    std::hint::black_box(world.query_point([0.0, FLOOR_Y]));
-    std::hint::black_box(world.query_aabb([-1.0, -1.0], [1.0, 1.0]));
-    std::hint::black_box(world.raycast([0.0, 1.0], [0.0, -1.0], 2.0));
     return Ok(());
   }
 
@@ -557,15 +511,20 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
     return Ok(());
   }
 
+  /// Advance the simulation using the elapsed time from the runtime.
+  ///
+  /// # Arguments
+  /// - `last_frame` - Time since the previous update.
+  ///
+  /// # Returns
+  /// Success after consuming all complete timesteps.
+  ///
+  /// # Errors
+  /// Reports a failed velocity change or launch impulse.
   fn on_update(
     &mut self,
     last_frame: &std::time::Duration,
   ) -> Result<ComponentResult, String> {
-    if let Some(previous) = self.scripted_update {
-      self.scripted_update = Some(previous + 1);
-      self.scripted_update(previous + 1)?;
-      return Ok(ComponentResult::Success);
-    }
     self.physics_accumulator_seconds += last_frame.as_secs_f32();
 
     let timestep_seconds = self.physics_world.timestep_seconds();
@@ -697,7 +656,6 @@ impl Default for CollisionEvents2DDemo {
       physics_world,
       physics_accumulator_seconds: 0.0,
       pending_launch_impulse: false,
-      scripted_update: None,
 
       ball_body,
       floor_body,
@@ -717,34 +675,21 @@ impl Default for CollisionEvents2DDemo {
   }
 }
 
-/// Run the collision event demo with the requested profiling settings.
+/// Run the interactive collision event demo.
 ///
 /// # Returns
 /// Success after the demo finishes.
 ///
 /// # Errors
-/// Propagates launch, runtime and recording failures.
+/// Propagates invalid frame limits and bounded runtime failures.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let mut builder =
-    ApplicationRuntimeBuilder::new("Physics: 2D Collision Events");
-  let automatic = std::env::var("LAMBDA_PROFILE").as_deref() == Ok("automatic");
-  if automatic {
-    let mut settings = ProfilerBuilder::from_env();
-    if profiling::PHYSICS_DETAIL_COMPILED {
-      settings = settings.with_detail(&[ProfileStream::Physics]);
-    }
-    builder = builder
-      .with_profiler(settings.build()?)
-      .with_frame_limit(NonZeroU64::new(90).unwrap());
-  }
-  let builder = builder
+  let builder = ApplicationRuntimeBuilder::new("Physics: 2D Collision Events")
     .with_window_configured_as(move |window_builder| {
       return window_builder
         .with_dimensions(WINDOW_WIDTH, WINDOW_HEIGHT)
         .with_name("Physics: 2D Collision Events");
     })
-    .with_component(move |runtime, mut demo: CollisionEvents2DDemo| {
-      demo.scripted_update = automatic.then_some(0);
+    .with_component(|runtime, demo: CollisionEvents2DDemo| {
       return (runtime, demo);
     });
 

@@ -700,13 +700,13 @@ impl Default for RigidBodies2DDemo {
   }
 }
 
-/// Run the rigid body demo with the requested profiling settings.
+/// Run the rigid body demo with an optional frame limit.
 ///
 /// # Returns
 /// Success after the demo finishes.
 ///
 /// # Errors
-/// Propagates launch, runtime and recording failures.
+/// Propagates invalid frame limits and bounded runtime failures.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
   let builder = ApplicationRuntimeBuilder::new("Physics: 2D Rigid Bodies")
     .with_renderer_configured_as(move |render_context_builder| {

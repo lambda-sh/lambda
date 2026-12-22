@@ -8,12 +8,6 @@
 //! `RenderCommand::DrawIndexed` with a non-trivial instance range.
 //! One camera projects the grid after applying each instance offset.
 
-use std::{
-  error::Error,
-  num::NonZeroU64,
-  time::Duration,
-};
-
 use lambda::{
   component::Component,
   events::{
@@ -21,11 +15,6 @@ use lambda::{
     WindowEvent,
   },
   logging,
-  profiling::{
-    CaptureMode,
-    ProfileStream,
-    ProfilerBuilder,
-  },
   render::{
     buffer::{
       BufferBuilder,
@@ -57,7 +46,6 @@ use lambda::{
     RenderContext,
     ResourceId,
   },
-  runtime::Runtime,
   runtimes::{
     application::ComponentResult,
     ApplicationRuntimeBuilder,
@@ -135,8 +123,6 @@ pub struct InstancedQuadsExample {
   width: u32,
   /// Current physical target height. Zero suspends the pass.
   height: u32,
-  /// Updates remaining before the scripted hitch, absent in normal play.
-  hitch_countdown: Option<u32>,
 }
 
 impl Component<ComponentResult, String> for InstancedQuadsExample {
@@ -302,18 +288,20 @@ impl Component<ComponentResult, String> for InstancedQuadsExample {
     return Ok(());
   }
 
+  /// Keep the static scene unchanged between renders.
+  ///
+  /// # Arguments
+  /// - `_last_frame` - Elapsed time since the previous update, unused here.
+  ///
+  /// # Returns
+  /// Success without advancing any simulation.
+  ///
+  /// # Errors
+  /// This static scene has no fallible update work.
   fn on_update(
     &mut self,
     _last_frame: &std::time::Duration,
   ) -> Result<ComponentResult, String> {
-    // Exercise automatic capture once without changing the scene or its draw.
-    if let Some(remaining) = self.hitch_countdown {
-      self.hitch_countdown = remaining.checked_sub(1);
-      if remaining == 0 {
-        lambda::profiling::marker!("instanced.demo_hitch");
-        std::thread::sleep(Duration::from_millis(80));
-      }
-    }
     return Ok(ComponentResult::Success);
   }
 
@@ -403,56 +391,19 @@ impl Default for InstancedQuadsExample {
       camera: None,
       width: 0,
       height: 0,
-      hitch_countdown: None,
     };
   }
 }
 
-/// Keep interactive launches unchanged. Automatic launches inject an 80 ms
-/// hitch on update four and exit after eight updates unless overridden.
+/// Run the instanced grid demo.
 ///
 /// # Returns
-/// Success when the runtime finishes the interactive or scripted demo.
+/// Success after the demo finishes.
 ///
 /// # Errors
-/// Reports invalid demo arguments, profiler configuration errors or runtime
-/// failure.
-fn main() -> Result<(), Box<dyn Error>> {
-  let mut arguments = std::env::args().skip(1);
-  let mut frames: Option<NonZeroU64> = None;
-  let mut errors = false;
-  let mut detail = false;
-  while let Some(argument) = arguments.next() {
-    match argument.as_str() {
-      "--frames" if frames.is_none() => {
-        frames = Some(arguments.next().ok_or("missing frame count")?.parse()?);
-      }
-      "--render-errors" => errors = true,
-      "--render-detail" => detail = true,
-      _ => return Err(format!("unexpected argument {argument}").into()),
-    }
-  }
-  let mut builder = ApplicationRuntimeBuilder::new("Instanced Quads Example");
-  let mut automatic = false;
-  if std::env::var_os("LAMBDA_PROFILE").is_some() || errors || detail {
-    let profiler = ProfilerBuilder::from_env()
-      .with_detail(if detail {
-        &[ProfileStream::Render]
-      } else {
-        &[]
-      })
-      .with_render_error_tracking(errors)
-      .build()?;
-    automatic = profiler.mode() == CaptureMode::Automatic;
-    if automatic {
-      frames = frames.or(NonZeroU64::new(8));
-    }
-    builder = builder.with_profiler(profiler);
-  }
-  if let Some(limit) = frames {
-    builder = builder.with_frame_limit(limit);
-  }
-  builder
+/// Propagates invalid frame limits and bounded runtime failures.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let builder = ApplicationRuntimeBuilder::new("Instanced Quads Example")
     .with_window_configured_as(|window_builder| {
       return window_builder
         .with_dimensions(800, 600)
@@ -461,11 +412,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     .with_renderer_configured_as(|render_builder| {
       return render_builder.with_render_timeout(1_000_000_000);
     })
-    .with_component(|runtime, mut example: InstancedQuadsExample| {
-      example.hitch_countdown = automatic.then_some(3);
+    .with_component(|runtime, example: InstancedQuadsExample| {
       return (runtime, example);
-    })
-    .build()
-    .run()?;
-  return Ok(());
+    });
+
+  return lambda_demos_render::run_demo(builder);
 }

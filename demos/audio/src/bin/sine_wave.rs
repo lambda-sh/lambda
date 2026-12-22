@@ -8,54 +8,20 @@ use std::{
   time::Duration,
 };
 
-use lambda::{
-  audio::{
-    enumerate_output_devices,
-    AudioError,
-    AudioOutputDeviceBuilder,
-  },
-  profiling::{
-    ProfileStream,
-    ProfilerBuilder,
-  },
+use lambda::audio::{
+  enumerate_output_devices,
+  AudioError,
+  AudioOutputDeviceBuilder,
 };
 
-/// Close the device before stopping capture so the worker can drain
-/// complete buffers even if a device operation returns an error.
-///
-/// # Returns
-/// Success after playback and any requested recording have finished.
-///
-/// # Errors
-/// Propagates errors configuring or finalizing the profiler and opening or
-/// using the audio device.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let recording = if std::env::var("LAMBDA_PROFILE").as_deref() == Ok("manual")
-  {
-    let profiler = ProfilerBuilder::from_env()
-      .with_streams(&[ProfileStream::Audio])
-      .build()?;
-    Some(profiler.start()?)
-  } else {
-    None
-  };
-  let result = play();
-  if let Some(recording) = recording {
-    let directory = recording.stop()?.wait()?;
-    println!("Saved session {}", directory.display());
-  }
-  result?;
-  return Ok(());
-}
-
-/// Play the same two seconds of interleaved samples in either mode.
+/// Play two seconds of interleaved samples on the default device.
 ///
 /// # Returns
 /// Success after playing the tone and releasing the output device.
 ///
 /// # Errors
 /// Reports device enumeration or output stream creation failures.
-fn play() -> Result<(), AudioError> {
+fn main() -> Result<(), AudioError> {
   let devices = enumerate_output_devices()?;
 
   println!("Available output devices:");
