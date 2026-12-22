@@ -3,13 +3,13 @@ title: "Textured Cube: 3D Immediates + 2D Sampling"
 document_id: "textured-cube-tutorial-2025-11-10"
 status: "draft"
 created: "2025-11-10T00:00:00Z"
-last_updated: "2026-12-22T04:14:17Z"
+last_updated: "2026-12-22T04:24:51Z"
 version: "0.4.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c56419b606e7e831b21d880786d31dff642b414c"
+repo_commit: "c4985cb0dcc0956078463b22a65db87aaecbe347"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "3d", "immediates", "textures", "samplers", "rust", "wgpu"]
@@ -69,19 +69,13 @@ Reference implementation: `demos/render/src/bin/textured_cube.rs`.
 ## Data Flow <a name="data-flow"></a>
 
 ```
-CPU (mesh + pixels, elapsed time)
-   │ build cube, checkerboard
-   ▼
-TextureBuilder (2D sRGB) + SamplerBuilder (linear clamp)
-   │
-   ▼
-BindGroup(set0): binding1=texture2D, binding2=sampler
-   │                                 ▲
-   ▼                                 │
-Render Pipeline (vertex: immediates, fragment: sampling)
-   │  MVP + model (immediates)       │
-   ▼                                 │
-Render Pass (depth enabled, back‑face culling) → Draw 36 vertices
+CPU mesh data → vertex buffer
+CPU checkerboard → texture + sampler → bind group (set 0)
+PerspectiveView + model transforms → transpose MVP and model
+  → RenderCommand::Immediates → vertex shader
+
+BeginRenderPass → SetPipeline → SetBindGroup (0) → BindVertexBuffer
+  → Immediates → Draw → EndRenderPass
 ```
 
 ## Implementation Steps <a name="implementation-steps"></a>

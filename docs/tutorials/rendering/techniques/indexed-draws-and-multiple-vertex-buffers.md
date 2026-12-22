@@ -3,13 +3,13 @@ title: "Indexed Draws and Multiple Vertex Buffers"
 document_id: "indexed-draws-multiple-vertex-buffers-tutorial-2025-11-22"
 status: "draft"
 created: "2025-11-22T00:00:00Z"
-last_updated: "2026-12-22T04:04:42Z"
+last_updated: "2026-12-22T04:24:51Z"
 version: "0.4.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "4148c073d957eec948a04269ea96a51d1afaa712"
+repo_commit: "c4985cb0dcc0956078463b22a65db87aaecbe347"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "indexed-draws", "vertex-buffers", "rust", "wgpu"]
@@ -270,7 +270,7 @@ fn on_attach(
     render_context.depth_format(),
   );
 
-  // Quad composed from two triangles in clip space.
+  // Quad composed from two triangles in world space.
   let positions: Vec<PositionVertex> = vec![
     PositionVertex {
       position: [-0.5, -0.5, 0.0],

@@ -3,13 +3,13 @@ title: "Uniform Buffers: Build a Spinning Triangle"
 document_id: "uniform-buffers-tutorial-2025-10-17"
 status: "draft"
 created: "2025-10-17T00:00:00Z"
-last_updated: "2026-12-22T04:14:17Z"
+last_updated: "2026-12-22T04:24:51Z"
 version: "0.6.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c56419b606e7e831b21d880786d31dff642b414c"
+repo_commit: "c4985cb0dcc0956078463b22a65db87aaecbe347"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "uniform-buffers", "rust", "wgpu"]
@@ -68,20 +68,16 @@ Reference implementation: `demos/render/src/bin/uniform_buffer_triangle.rs`.
 
 ## Data Flow <a name="data-flow"></a>
 
-- CPU writes → UBO → bind group (set 0) → pipeline layout → vertex shader.
-- A single UBO MAY be reused across multiple draws and pipelines.
-
-ASCII diagram
+The CPU uses `triangle_frame` to obtain a physical viewport and a
+column-major model-view-projection matrix. The uniform buffer object (UBO)
+provides that matrix to the vertex shader.
 
 ```
-CPU (matrix calc)
-   │  write_value
-   ▼
-Uniform Buffer (UBO)
-   │  binding 0, set 0
-   ▼
-Bind Group ──▶ Pipeline Layout ──▶ Render Pipeline ──▶ Vertex Shader
+PerspectiveView + model → model-to-clip columns → try_write_value
+  → Uniform Buffer (set 0, binding 0) → BindGroup → vertex shader
 ```
+
+The component reuses the buffer and group for subsequent animation frames.
 
 ## Implementation Steps <a name="implementation-steps"></a>
 

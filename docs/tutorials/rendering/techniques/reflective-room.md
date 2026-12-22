@@ -3,13 +3,13 @@ title: "Reflective Floor: Stencil‑Masked Planar Reflections"
 document_id: "reflective-room-tutorial-2025-11-17"
 status: "draft"
 created: "2025-11-17T00:00:00Z"
-last_updated: "2026-12-22T04:14:17Z"
+last_updated: "2026-12-22T04:24:51Z"
 version: "0.5.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c56419b606e7e831b21d880786d31dff642b414c"
+repo_commit: "c4985cb0dcc0956078463b22a65db87aaecbe347"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "stencil", "depth", "msaa", "mirror", "3d", "immediates", "wgpu", "rust"]
@@ -76,20 +76,15 @@ Reference implementation: `demos/render/src/bin/reflective_room.rs`.
 ## Data Flow <a name="data-flow"></a>
 
 ```
-CPU (meshes, elapsed time, toggles)
-  │
-  ├─ Build/attach render passes (mask, color) with MSAA
-  ├─ Build pipelines (mask → reflected → floor → normal)
-  ▼
-Pass 1: Depth/Stencil‑only (no color) — write stencil where floor covers
-  │  stencil = 1 inside floor, 0 elsewhere; depth write off
-  ▼
-Pass 2: Color (with depth/stencil) — draw reflected cube with stencil test == 1
-  │  culling front faces; depth compare configurable
-  ▼
-Pass 3: Color — draw tinted floor (alpha) to show reflection
-  ▼
-Pass 4: Color — draw normal cube above the floor
+CPU meshes, elapsed time, toggles and physical surface size
+  → PerspectiveView + inverse pitch → view-projection
+  → normal, reflected and floor model-to-clip matrices
+
+Optional mask pass: depth/stencil only, write stencil = 1 where floor covers
+  → color pass using same camera viewport
+    → reflected cube (if stencil enabled, stencil == 1)
+    → translucent floor (unless mirror mode enabled)
+    → normal cube (depth testing according to settings)
 ```
 
 ## Implementation Steps <a name="implementation-steps"></a>

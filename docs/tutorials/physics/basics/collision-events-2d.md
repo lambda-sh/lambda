@@ -3,13 +3,13 @@ title: "Physics 2D: Collision Events"
 document_id: "physics-collision-events-2d-2026-04-01"
 status: "draft"
 created: "2026-04-01T00:00:00Z"
-last_updated: "2026-12-22T04:18:39Z"
+last_updated: "2026-12-22T04:24:51Z"
 version: "0.3.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "1a11b513c9dcd746086827cc7fc879f88457d415"
+repo_commit: "c4985cb0dcc0956078463b22a65db87aaecbe347"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "physics", "2d", "collision-events", "fixed-timestep"]
@@ -65,6 +65,9 @@ while preserving world coordinates and body proportions through resizes.
 - The `physics-2d` feature is enabled for the physics demos crate.
 - You are comfortable reading a `Component` implementation and a small amount
   of render setup code.
+
+- Complete [Basic Triangle](../../rendering/basics/basic-triangle.md) for
+  the shared camera and physical viewport setup.
 
 ## Implementation Steps <a name="implementation-steps"></a>
 

@@ -3,19 +3,32 @@ title: "Tutorials Index"
 document_id: "tutorials-index-2025-10-17"
 status: "living"
 created: "2025-10-17T00:20:00Z"
-last_updated: "2026-04-01T00:00:00Z"
-version: "0.10.0"
+last_updated: "2026-12-22T04:24:51Z"
+version: "0.11.0"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "28.0.0"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "7273183d923e78273b77b7f924bc8d6abc734cb9"
+winit_version: "0.29.15"
+repo_commit: "c4985cb0dcc0956078463b22a65db87aaecbe347"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["index", "tutorials", "docs"]
 ---
 
-This index lists tutorials that teach specific `lambda-rs` tasks through complete, incremental builds.
+This index lists tutorials that teach specific `lambda-rs` tasks through
+incremental builds based on the runnable demos.
+
+Start with [Basic Triangle](rendering/basics/basic-triangle.md) to learn the
+shared orthographic camera, world coordinates, and physical viewport handling.
+The 2D rendering and physics tutorials specify how their scene and object
+bindings work together. The [Uniform Buffers](rendering/resources/uniform-buffers.md)
+tutorial introduces the demo perspective adapter used by the 3D examples.
+[Offscreen Post](rendering/techniques/offscreen-post.md) demonstrates how to
+project a scene once and present its texture in a separate pass.
+
+For interactive camera controls, see the [2D camera demo instructions](../../demos/README.md#2d-camera).
+The [camera specification](../specs/rendering/camera-2d.md) describes the
+public `Camera`, `Camera2DBuilder`, and `CameraBinding` interfaces.
 
 ## Rendering
 
@@ -51,6 +64,7 @@ Browse all tutorials under `physics/`.
 
 Changelog
 
+- 0.11.0 (2026-12-22): Link the shared camera tutorial and perspective path and synchronize the index with migrated demos.
 - 0.10.0 (2026-04-01): Add the 2D collision events physics tutorial.
 - 0.9.0 (2026-02-13): Add rigid bodies physics tutorial.
 - 0.8.0 (2026-02-07): Add physics tutorial section and first physics demo.
