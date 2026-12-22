@@ -3,28 +3,33 @@ title: "Tutorials Index"
 document_id: "tutorials-index-2025-10-17"
 status: "living"
 created: "2025-10-17T00:20:00Z"
-last_updated: "2026-12-22T04:24:51Z"
-version: "0.11.0"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.11.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c4985cb0dcc0956078463b22a65db87aaecbe347"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["index", "tutorials", "docs"]
 ---
 
-This index lists tutorials that teach specific `lambda-rs` tasks through
-incremental builds based on the runnable demos.
+These tutorials teach practical rendering and physics tasks in `lambda-rs`
+through incremental builds based on the runnable demos.
 
-Start with [Basic Triangle](rendering/basics/basic-triangle.md) to learn the
-shared orthographic camera, world coordinates, and physical viewport handling.
-The 2D rendering and physics tutorials specify how their scene and object
-bindings work together. The [Uniform Buffers](rendering/resources/uniform-buffers.md)
-tutorial introduces the demo perspective adapter used by the 3D examples.
-[Offscreen Post](rendering/techniques/offscreen-post.md) demonstrates how to
-project a scene once and present its texture in a separate pass.
+Start with [Basic Triangle](rendering/basics/basic-triangle.md) to understand
+how a camera preserves a scene's shape across different window sizes.
+Continue through the 2D tutorials to learn how multiple objects reuse that
+camera while supplying their own transforms, colors, or textures.
+
+For scenes with depth, [Uniform Buffers](rendering/resources/uniform-buffers.md)
+introduces the perspective adapter used in the 3D examples. When a rendering
+effect needs access to the completed scene image, [Offscreen Post](rendering/techniques/offscreen-post.md)
+shows how to render the scene to a texture and present it in a second pass.
+
+The physics tutorials use the same camera to display world-space simulation
+state, from fixed-timestep motion to rigid bodies and collision transitions.
 
 For interactive camera controls, see the [2D camera demo instructions](../../demos/README.md#2d-camera).
 The [camera specification](../specs/rendering/camera-2d.md) describes the
@@ -64,6 +69,7 @@ Browse all tutorials under `physics/`.
 
 Changelog
 
+- 0.11.1 (2026-12-22): Clarify the learning paths through the rendering and physics tutorials.
 - 0.11.0 (2026-12-22): Link the shared camera tutorial and perspective path and synchronize the index with migrated demos.
 - 0.10.0 (2026-04-01): Add the 2D collision events physics tutorial.
 - 0.9.0 (2026-02-13): Add rigid bodies physics tutorial.

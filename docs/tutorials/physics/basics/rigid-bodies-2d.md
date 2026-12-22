@@ -3,13 +3,13 @@ title: "Physics 2D: Rigid Bodies (No Collisions)"
 document_id: "physics-rigid-bodies-2d-no-collisions-2026-02-13"
 status: "draft"
 created: "2026-02-13T00:00:00Z"
-last_updated: "2026-12-22T04:18:39Z"
-version: "0.2.0"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.2.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "1a11b513c9dcd746086827cc7fc879f88457d415"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "physics", "2d", "rigid-bodies", "fixed-timestep", "uniform-buffers"]
@@ -17,10 +17,16 @@ tags: ["tutorial", "physics", "2d", "rigid-bodies", "fixed-timestep", "uniform-b
 
 ## Overview <a name="overview"></a>
 
-This tutorial builds a render demo that showcases 2D rigid bodies in
-`PhysicsWorld2D`. The simulation does not define collision shapes, so bodies do
-not collide. Instead, simple boundary rules clamp and bounce bodies within fixed world boundaries. The shared camera frames this
-scene as the viewport changes size.
+The falling quad calculates position and velocity explicitly. When a scene
+contains several bodies, each may need a different mass, motion, and
+response to forces. `PhysicsWorld2D` manages this rigid-body state and
+integrates it on every fixed tick.
+
+Create two dynamic bodies, a kinematic body, and a static reference.
+Use manual world-space boundary rules to constrain motion while exploring
+the body types without collision shapes. Render the bodies from their
+simulation transforms through a shared camera so the world remains
+consistent when the physical viewport changes.
 
 Reference implementation: `demos/physics/src/bin/physics_rigid_bodies_2d.rs`.
 
@@ -75,17 +81,12 @@ Reference implementation: `demos/physics/src/bin/physics_rigid_bodies_2d.rs`.
 
 ## Data Flow <a name="data-flow"></a>
 
-- Fixed ticks apply:
-  - A constant wind force (dynamic bodies).
-  - A pending impulse on input (dynamic bodies).
-  - A kinematic rotation update and kinematic velocity (kinematic body).
-  - One `PhysicsWorld2D::step()`.
-  - Manual boundary bounce and clamp logic (dynamic and kinematic bodies).
-- Each render frame queries rigid body transforms and writes them to per-body
-  uniform buffers used by the vertex shader. The shared camera projects world
-  positions to the viewport.
-
-ASCII diagram
+The simulation and rendering paths run at different rates. On each fixed
+tick, apply wind and any pending impulse to the dynamic bodies, update the
+kinematic rotation, step the world, and enforce the manual boundary rules.
+During rendering, query the resulting body transforms and write them to
+per-body uniforms. The camera projects the resulting world positions into
+the physical viewport.
 
 ```
 Variable frame time
@@ -108,13 +109,16 @@ Per-frame:
   └─ draw the same quad mesh per body
 ```
 
+The same simulation can therefore be displayed through a different camera
+viewport without modifying the forces, velocities, or world boundaries.
+
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Add a Demo Binary Entry <a name="step-1"></a>
 
-Add a new binary to the physics demos crate.
-
-Update `demos/physics/Cargo.toml`:
+The falling quad and this rigid body example use different simulation
+setups. Register a separate binary in `demos/physics/Cargo.toml` so each
+can be built and run with its own entry point.
 
 ```toml
 [[bin]]
@@ -123,13 +127,20 @@ path = "src/bin/physics_rigid_bodies_2d.rs"
 required-features = ["physics-2d"]
 ```
 
-After this step, `cargo build -p lambda-demos-physics` SHOULD still succeed.
+The physics demo crate now exposes the rigid-body example independently.
+Verify that `cargo build -p lambda-demos-physics` succeeds with its source
+file in place.
 
 ### Step 2 — Define Shader and Uniform Contract <a name="step-2"></a>
 
-Define the object shader and the uniform layout. Rotate local quad vertices
-by radians and translate them into world space using the object block at set 0,
-binding 0. Apply the separate camera view-projection at set 1, binding 0.
+Each body provides a position and rotation from the physics world. Although
+the bodies can share local quad vertices, those vertices must be transformed
+by the state of the current body before projection. The object shader also
+needs a tint to distinguish the body types.
+
+Define an object block at set 0, binding 0 for the translation, rotation
+in radians, and color. Apply the camera's view-projection matrix from set 1,
+binding 0 to the transformed world position.
 
 ```rust
 const VERTEX_SHADER_SOURCE: &str = r#"
@@ -183,7 +194,8 @@ void main() {
 // ---------------------------- UNIFORM STRUCTURE ------------------------------
 ```
 
-Mirror the per-body block in Rust and make it suitable for typed uploads.
+The CPU will construct this object block for every body. Mirror the shader's
+layout in Rust and make the record suitable for typed uploads.
 
 ```rust
 #[repr(C)]
@@ -198,14 +210,19 @@ unsafe impl lambda::pod::PlainOldData for QuadGlobalsUniform {}
 // -------------------------------- DEMO TYPES ---------------------------------
 ```
 
-The rotation, position and tint vary per body, while the camera binding is
-shared by all bodies in the scene.
+Each body can now supply its own rotation, position, and tint through set 0,
+while every draw uses the same camera binding at set 1.
 
 ### Step 3 — Define Component State <a name="step-3"></a>
 
-Define the component’s simulation parameters, body handles, per-body render
-records and shared camera state. The camera and surface size are rendering
-state. Boundary positions, velocities and forces remain in world units.
+A rigid-body handle identifies an object in the physics world, while the
+renderer needs to know which uniform buffer and color to use for that object.
+Associate these values in a render record so the draw can obtain the current
+transform from the world.
+
+Define the component's body handles, simulation parameters, per-body records,
+and shared camera. Keep forces, velocities, and boundary positions in world
+units and physical dimensions in rendering state.
 
 ```rust
 use lambda::{
@@ -309,14 +326,19 @@ pub struct RigidBodies2DDemo {
 }
 ```
 
-The render record associates each body with a tint, uniform buffer and
-bind group. All bodies reuse the same quad vertices. The component retains a single camera for the pass.
+Each record links a specific body to its tint, uniform buffer, and bind
+group. All four body draws can reuse the quad vertices and shared camera.
 
 ### Step 4 — Create the Physics World and Bodies <a name="step-4"></a>
 
-Create two dynamic bodies with different masses, a kinematic body, and a
-static reference. Store fixed manual boundary rules for this demo. Use the
-physics builder and body builders in `Default`.
+To observe the different body types, give the two dynamic bodies unequal
+masses and controlled initial positions. Dynamic bodies respond to forces
+and impulses, the kinematic body follows prescribed motion, and the static
+body supplies a stationary reference.
+
+Construct the world and bodies using the builders in `Default`. Set manual
+floor, ceiling, and wall positions to establish fixed world boundaries for
+the demonstration.
 
 ```rust
 impl Default for RigidBodies2DDemo {
@@ -396,16 +418,21 @@ impl Default for RigidBodies2DDemo {
 }
 ```
 
-The physics scene starts without collision shapes. The camera is unset and
-the surface dimensions remain zero until attachment. The manual boundaries
-are world coordinates independent of the surface size.
+The physics world now contains bodies with different motion rules and no
+collision shapes. Its boundary positions remain fixed world coordinates.
+The camera is unset and physical dimensions remain zero until attachment.
 
 ### Step 5 — Build GPU Resources and Per-Body Uniform Buffers <a name="step-5"></a>
 
-In `on_attach`, read the physical surface dimensions and create the shared
-camera. Build the quad mesh and object layout at set 0. Allocate a uniform
-buffer and bind group for each body, then create the pipeline with both
-layouts in shader set order.
+During a render frame, each body's position and rotation can differ. If all
+draws read a single uniform buffer containing the latest transform, they
+could read the same body state. Allocate one object uniform and bind group
+per body so each draw has its own data.
+
+In `on_attach`, read the physical dimensions, create the camera, and build
+the shared quad mesh. Allocate the body resources with the set 0 object
+layout and build the pipeline with that layout followed by the camera at
+set 1.
 
 ```rust
 fn on_attach(
@@ -564,17 +591,22 @@ fn on_attach(
 }
 ```
 
-Each body retains its own GPU uniform resources and tint. The same
-camera layout at set 1 and vertex buffer are used for all body draws.
+Each body has independent uniform resources and a tint, while every
+`Draw` shares the vertex buffer and camera. This lets the render callback
+update all transforms before recording the scene.
 
 ### Step 6 — Implement Fixed-Timestep Stepping and Controls <a name="step-6"></a>
 
-Implement the boundary helpers from `impl RigidBodies2DDemo`:
+The world needs to demonstrate different motion types while keeping the
+bodies inside readable boundaries. Because this example has no collision
+shapes, enforce the floor, ceiling, and walls with explicit position clamps
+and velocity changes.
+
+Implement the helpers from `impl RigidBodies2DDemo`:
 `apply_wall_bounce`, `apply_floor_bounce`, `apply_ceiling_bounce`, and
-`clamp_kinematic_within_walls`. Their implementation clamps world positions
-and changes velocity according to the existing restitution and direction.
-The boundary locations do not depend on the viewport. Use these helpers in
-the fixed tick update.
+`clamp_kinematic_within_walls`. Apply the same wind force to the dynamic
+bodies, consume a pending impulse if present, update the kinematic rotation,
+step the world, and enforce the boundaries on each fixed tick.
 
 ```rust
 fn on_update(
@@ -631,12 +663,13 @@ fn on_update(
 }
 ```
 
-The dynamic bodies receive wind forces, respond to a pending impulse, and
-bounce off manual boundaries. The kinematic body advances and rotates. The
-static body stays fixed.
+The light and heavy bodies respond differently to the same force and
+impulse because their masses differ. The kinematic body follows its
+configured motion, and the static body remains fixed.
 
-Subscribe to window and keyboard events. A Space press arms an impulse for
-the next fixed update. On resize retain the physical dimensions.
+Input can arrive between physics ticks. Subscribe to window and keyboard
+events and let Space arm an impulse for consumption during the next tick.
+Retain the physical dimensions from resize events for the camera.
 
 ```rust
 fn event_mask(&self) -> EventMask {
@@ -666,14 +699,19 @@ fn on_keyboard_event(&mut self, event: &Key) -> Result<(), String> {
 }
 ```
 
-Neither callback changes world bounds. The next render prepares the camera
-for the new physical viewport.
+Keyboard input now affects simulation at a fixed-tick boundary. Resizing
+only updates the dimensions used to prepare the view, leaving the manual
+world boundaries and body states intact.
 
 ### Step 7 — Write Uniforms and Render Bodies <a name="step-7"></a>
 
-Prepare the fitted camera for the full surface at set 1. Read each body’s
-world transform, upload its object uniform, bind the camera once, then draw
-each body with its own set 0 group.
+The simulation holds each body's latest transform, but the GPU reads the
+corresponding object uniform at draw time. Update every uniform from its
+handle and prepare a camera for the current physical viewport so all bodies
+share the same view.
+
+Bind the camera once at set 1. Select each body's own set 0 group before
+drawing its quad.
 
 ```rust
 fn on_render(
@@ -746,9 +784,10 @@ fn on_render(
 }
 ```
 
-The shader projects the translated and rotated local geometry. A suspended
-or failed camera preparation skips the pass without changing the simulation.
-The component can use the same camera after any usable resize.
+The shader rotates and translates the mesh to match the physics body,
+then projects that world position through the camera. An unavailable camera
+or empty viewport skips the render pass while the simulation state remains
+available for subsequent updates.
 
 Start the runtime with the reference entry point.
 
@@ -772,9 +811,14 @@ fn main() {
 }
 ```
 
-The runtime connects this world and its rendering resources to the window.
+The application can now display the different body types and expose their
+motion through a window that can resize independently of the world.
 
 ## Validation <a name="validation"></a>
+
+Observe how the two masses respond to the same wind and impulse and how
+the prescribed kinematic motion differs from the dynamic bodies. Resize
+during motion to verify the bodies keep their world-space boundary rules.
 
 - Build: `cargo build -p lambda-demos-physics --bin physics_rigid_bodies_2d`
 - Run: `cargo run -p lambda-demos-physics --bin physics_rigid_bodies_2d`
@@ -799,10 +843,11 @@ The runtime connects this world and its rendering resources to the window.
 
 ## Conclusion <a name="conclusion"></a>
 
-This tutorial demonstrates how to create and step 2D rigid bodies using
-`PhysicsWorld2D` and render them by writing per-body uniform buffers. The demo
-uses dynamic, kinematic, and static bodies and applies forces and impulses to
-validate basic rigid body integration without relying on collision shapes.
+The example uses rigid-body handles to apply forces, impulses, and
+kinematic movement through `PhysicsWorld2D`. Each body's uniform carries its
+current transform to the shader, with one shared camera for the scene.
+Manual boundaries provide a controlled environment for learning these
+motion types before introducing actual collision shapes and events.
 
 ## Exercises <a name="exercises"></a>
 
@@ -818,5 +863,6 @@ validate basic rigid body integration without relying on collision shapes.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.2.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.2.0 (2026-12-22): Project rigid body world transforms through one shared camera and preserve manual boundaries.
 - 0.1.0 (2026-02-13): Initial tutorial for `physics_rigid_bodies_2d`.

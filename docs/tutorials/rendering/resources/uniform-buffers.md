@@ -3,13 +3,13 @@ title: "Uniform Buffers: Build a Spinning Triangle"
 document_id: "uniform-buffers-tutorial-2025-10-17"
 status: "draft"
 created: "2025-10-17T00:00:00Z"
-last_updated: "2026-12-22T04:24:51Z"
-version: "0.6.0"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.6.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c4985cb0dcc0956078463b22a65db87aaecbe347"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "uniform-buffers", "rust", "wgpu"]
@@ -17,7 +17,14 @@ tags: ["tutorial", "graphics", "uniform-buffers", "rust", "wgpu"]
 
 ## Overview <a name="overview"></a>
 
-Uniform buffer objects (UBOs) are a standard mechanism to pass per‑frame or per‑draw constants to shaders. This document demonstrates a minimal 3D spinning triangle that uses a UBO to provide a model‑view‑projection matrix to the vertex shader.
+A spinning triangle requires a new transformation each frame. Hard-coding
+positions in a shader makes it difficult to change that transformation from
+application state. A uniform buffer object (UBO) gives the CPU a reusable
+way to send the current transformation to the shader.
+
+Build a 3D triangle that rotates about its center and uses a perspective
+camera to determine how it appears on screen. Store the model-view-projection
+matrix in a uniform buffer and update its contents as the animation advances.
 
 Reference implementation: `demos/render/src/bin/uniform_buffer_triangle.rs`.
 
@@ -68,24 +75,31 @@ Reference implementation: `demos/render/src/bin/uniform_buffer_triangle.rs`.
 
 ## Data Flow <a name="data-flow"></a>
 
-The CPU uses `triangle_frame` to obtain a physical viewport and a
-column-major model-view-projection matrix. The uniform buffer object (UBO)
-provides that matrix to the vertex shader.
+Each frame needs a transform that combines the object's rotation and the
+camera's perspective. The CPU obtains a viewport and column-major
+model-view-projection matrix from `triangle_frame` and writes the matrix to
+the uniform buffer. The vertex shader reads that buffer when it transforms
+the mesh.
 
 ```
 PerspectiveView + model → model-to-clip columns → try_write_value
   → Uniform Buffer (set 0, binding 0) → BindGroup → vertex shader
 ```
 
-The component reuses the buffer and group for subsequent animation frames.
+The changing matrix can be uploaded to the same buffer and bind group on
+subsequent frames.
 
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Runtime and Component Skeleton <a name="step-1"></a>
 
-Define `UniformBufferExample` to retain elapsed time, shaders, mesh, resource
-IDs and an object uniform buffer. Import `triangle_frame` from the demo’s
-perspective module. The current surface size is initialized during attachment.
+A rotating object needs to retain elapsed time and GPU resources across
+frames so its animation can advance while reusing its mesh and uniform
+buffer. The surface dimensions must also be available when the perspective
+camera is computed.
+
+Define `UniformBufferExample` with the required state and import
+`triangle_frame` from the demo's perspective module.
 
 ```rust
 use lambda::{
@@ -186,7 +200,8 @@ impl Default for UniformBufferExample {
 ```
 
 The default constructor compiles the shaders described in Step 2. Create a
-runtime and register the component.
+runtime and register the component so attachment can initialize the
+physical dimensions and allocate the GPU resources.
 
 ```rust
 fn main() {
@@ -208,13 +223,18 @@ fn main() {
 }
 ```
 
-The runtime calls the lifecycle methods to allocate resources, advance
-elapsed time and render the triangle.
+The runtime then supplies update and render callbacks so the same component
+state can advance the animation and draw each frame.
 
 ### Step 2 — Vertex and Fragment Shaders <a name="step-2"></a>
 
-Define the shader sources in `uniform_buffer_triangle.rs`. The vertex shader
-receives the model-to-clip matrix through a uniform at set 0, binding 0.
+The vertex shader receives positions in the triangle's local coordinate
+system. For a spinning object viewed through a perspective camera, those
+positions must undergo a model, view, and projection transformation before
+the GPU renders them.
+
+Define the shaders in `uniform_buffer_triangle.rs`. Use the uniform block
+at set 0, binding 0 for the combined model-to-clip matrix.
 
 ```rust
 const VERTEX_SHADER_SOURCE: &str = r#"
@@ -254,13 +274,18 @@ void main() {
 /// Combined transform consumed by the vertex shader.
 ```
 
-The fragment shader outputs the interpolated color. The vertex stage uses
-the complete model-view-projection transform for this single object.
+The shader now needs only one matrix to project the object's vertices, and
+the fragment shader outputs the interpolated vertex color. The following
+steps connect the shader's uniform to data computed by the application.
 
 ### Step 3 — Mesh Data and Vertex Layout <a name="step-3"></a>
 
-Start `on_attach` by creating the render pass and three vertices. Match the
-shader’s position, normal and color locations when defining mesh attributes.
+The triangle's local geometry remains fixed as the object rotates, so the
+same vertex buffer can be used throughout the animation. The mesh must
+provide the position, normal, and color attributes at the locations
+expected by the shader.
+
+Start `on_attach` by creating a render pass and a mesh of three vertices.
 
 ```rust
 let render_pass = RenderPassBuilder::new().build(
@@ -325,12 +350,17 @@ let mesh = vertices
 logging::trace!("mesh: {:?}", mesh);
 ```
 
-Keep the render pass and mesh in scope for the pipeline built in Step 7.
+Keep the render pass and mesh available for the pipeline in Step 7. The
+uniform matrix will transform these same local positions during every draw.
 
 ### Step 4 — Uniform Data Layout in Rust <a name="step-4"></a>
 
-Mirror the shader’s uniform block with a `#[repr(C)]` Rust type. The matrix
-contains four columns, as expected by GLSL.
+A uniform buffer stores the bytes the vertex shader reads as its matrix. If
+Rust arranges the matrix differently from GLSL, a valid upload can still
+produce an incorrect transform.
+
+Mirror the shader block with a `#[repr(C)]` type containing four matrix
+columns.
 
 ```rust
 #[repr(C)]
@@ -343,12 +373,17 @@ pub struct GlobalsUniform {
 unsafe impl lambda::pod::PlainOldData for GlobalsUniform {}
 ```
 
-The `PlainOldData` implementation allows typed upload of the fixed-size matrix.
+Implementing `PlainOldData` lets the typed upload place the fixed-size
+matrix in the buffer using the layout the shader expects.
 
 ### Step 5 — Bind Group Layout at Set 0 <a name="step-5"></a>
 
-In `on_attach`, declare a uniform visible to the vertex stage at binding 0.
-Its position in the pipeline layouts will determine set 0.
+Creating a uniform buffer alone does not tell the GPU which shader
+resource should read it. A bind group layout describes the binding
+locations and shader stages allowed to access each resource.
+
+In `on_attach`, declare a vertex-stage uniform at binding 0. Put this
+layout first when constructing the pipeline to select set 0.
 
 ```rust
 // Create a bind group layout with a single uniform buffer at binding 0.
@@ -357,14 +392,19 @@ let layout = BindGroupLayoutBuilder::new()
   .build(render_context.gpu());
 ```
 
-This layout matches the shader’s `Globals` declaration.
+This matches the shader's `Globals` block from Step 2. The bind group in the
+next step will supply an actual buffer for that declaration.
 
 ### Step 6 — Create the Uniform Buffer and Bind Group <a name="step-6"></a>
 
-Read the physical surface size in `on_attach`. The shared `triangle_frame`
-helper uses it to compute the same model-to-clip matrix as the animated
-render path. For an empty target, seed the buffer with a zero matrix. The
-first usable frame replaces this placeholder before drawing.
+The uniform buffer needs an initial matrix before it can be attached to a
+bind group. The camera's perspective depends on the physical aspect ratio,
+so read the render context's surface dimensions before computing it.
+
+Use the shared `triangle_frame` helper to compute the initial model-to-clip
+matrix by the same route as the animated frames. Seed the buffer with a
+zero matrix when the target is empty. The first usable frame will replace
+that placeholder before a draw.
 
 ```rust
 (self.width, self.height) = render_context.surface_size();
@@ -389,15 +429,19 @@ let bind_group = BindGroupBuilder::new()
   .build(render_context.gpu());
 ```
 
-The buffer permits CPU-visible uniform updates and the group binds it at
-binding 0. The camera transform is included in the object matrix, so no
-separate camera binding is necessary.
+The resulting uniform buffer supports CPU-visible updates, and the group
+makes it accessible at binding 0. Because the object matrix includes its
+camera transform, this example's shader obtains the complete projection
+from that single uniform.
 
 ### Step 7 — Build the Render Pipeline <a name="step-7"></a>
 
-Build the pipeline using the vertex buffer and uniform layout. Disable
-culling to show both sides of the spinning triangle. Register the resources
-and complete `on_attach`.
+The mesh and uniform buffer are ready, but the GPU needs a pipeline that
+connects their layouts to the shaders. The triangle also rotates far enough
+to reveal its back face, so configure culling to keep both sides visible.
+
+Build the pipeline from the vertex buffer and uniform layout, register the
+resources, and finish `on_attach`.
 
 ```rust
 let pipeline = RenderPipelineBuilder::new()
@@ -425,22 +469,26 @@ self.bind_group = Some(render_context.attach_bind_group(bind_group));
 return Ok(ComponentResult::Success);
 ```
 
-The component retains the mesh, uniform buffer, and resource IDs needed to
-write and draw each frame.
+The component retains the mesh, uniform buffer, and resource IDs for each
+animation frame, enabling updates to the matrix without rebuilding the
+pipeline.
 
 ### Step 8 — Per‑Frame Update and Write <a name="step-8"></a>
 
-A perspective camera accounts for depth and field of view. The rendering
-demos share `PerspectiveView` in `demos/render/src/perspective.rs`. It adapts
-`SimpleCamera` and the existing scene-math functions to the public `Camera`
-interface. Its `new` method returns `None` for a zero-sized physical target.
-`Camera::view_projection_matrix()` supplies the projection multiplied by the
-view matrix.
+As the triangle turns, its model transform changes. The camera must also
+account for depth, field of view, and the window's aspect ratio to produce
+a consistent perspective. A camera computed for an old surface size could
+distort the next frame.
 
-The spinning triangle demos share the following helper from that module.
-It computes a model transformation about the triangle centroid, with a
-rotation about Y and scale 0.5, then combines it with the camera. The matrix
-is transposed once to column-major form for GLSL.
+The shared `PerspectiveView` in `demos/render/src/perspective.rs` adapts
+`SimpleCamera` and scene-math functions to the public `Camera` interface.
+Its `new` method returns `None` for a zero-sized physical target, and
+`Camera::view_projection_matrix()` combines the projection and view matrices.
+
+Use the shared `triangle_frame` helper to place the rotation around the
+triangle's centroid. It scales the triangle by 0.5, rotates it about Y,
+combines the model with the camera, and transposes the matrix once into
+GLSL's column-major form for upload.
 
 ```rust
 const TRIANGLE_CAMERA: SimpleCamera = SimpleCamera {
@@ -468,8 +516,9 @@ pub fn triangle_frame(
 }
 ```
 
-The result includes the matching viewport and upload-ready matrix. Advance
-the elapsed time in the component’s update callback.
+The helper returns both the correct viewport and an upload-ready matrix.
+This keeps the projection tied to the render target. Advance the elapsed
+time in the update callback to drive the next model transform.
 
 ```rust
 fn on_update(
@@ -481,14 +530,19 @@ fn on_update(
 }
 ```
 
-`on_render` uses this elapsed time to rotate the triangle at 0.12 turns
-per second. The initial and animated matrix follow the same path.
+At 0.12 turns per second, `on_render` can compute a new rotation from
+elapsed time. Initial attachment and later frames use the same transformation
+helper, which keeps the object pivot and framing consistent.
 
 ### Step 9 — Issue Draw Commands <a name="step-9"></a>
 
-Request the viewport and upload-ready matrix from `triangle_frame`, then
-write the uniform before drawing. Skip the frame if the surface is empty,
-the uniform is missing or its update fails.
+The camera helper computes the matrix on the CPU, but the GPU will continue
+reading the existing uniform until its contents are updated. Write the
+new matrix before submitting the draw so the vertex shader sees the current
+animation state and perspective.
+
+Request the viewport and matrix from `triangle_frame`. Skip the frame if the
+surface is empty, the uniform is missing, or an upload fails.
 
 ```rust
 fn on_render(
@@ -552,14 +606,19 @@ fn on_render(
 }
 ```
 
-The pass sets its viewport and scissor automatically. Bind the object uniform
-at set 0 and its vertex buffer before drawing. The shader applies the
-model-to-clip matrix and the vertex colors remain attached to the triangle.
+The pass establishes its viewport and scissor, and the following commands
+bind the object uniform at set 0 and the vertex buffer. The draw then
+uses the updated model-to-clip matrix while the mesh retains its vertex
+colors.
 
 ### Step 10 — Handle Window Resize <a name="step-10"></a>
 
-Subscribe to window resize events and retain physical dimensions, including
-zero.
+Perspective depends on the ratio between the width and height of the
+physical target. When the user changes the window shape, the next frame
+needs the current ratio to project the triangle correctly.
+
+Subscribe to resize events and keep their physical dimensions, including
+zero while the target is unavailable.
 
 ```rust
 fn event_mask(&self) -> EventMask {
@@ -581,10 +640,14 @@ fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
 }
 ```
 
-The next frame computes perspective with the new aspect ratio. This preserves
-the object pivot through a resize without changing animation state.
+The next call to `triangle_frame` computes a projection for those dimensions.
+The object keeps the same world pivot and animation state through a resize.
 
 ## Validation <a name="validation"></a>
+
+Compare the uniform-buffer demo with the immediates example using the
+shared transformation helper. Matching rotation and framing demonstrate
+that both paths deliver the same model-to-clip matrix to the vertex shader.
 
 - Build: `cargo build -p lambda-demos-render --bin uniform_buffer_triangle`
 - Run: `cargo run -p lambda-demos-render --bin uniform_buffer_triangle`
@@ -604,13 +667,11 @@ the object pivot through a resize without changing animation state.
 
 ## Conclusion <a name="conclusion"></a>
 
-This tutorial produced a spinning triangle that reads a model‑view‑projection
-matrix from a uniform buffer. The implementation aligned the shader and Rust
-layouts, created shaders and a mesh, defined a bind group layout and uniform
-buffer, built a render pipeline, wrote per‑frame matrix updates from the CPU,
-and recorded draw commands with resize‑aware projection. The result establishes
-a minimal, reusable path for per‑frame data via uniform buffers that scales to
-multiple objects and passes.
+The spinning triangle now obtains its model-to-clip transform from a
+reusable uniform buffer. Each frame updates the buffer with the latest
+rotation and perspective, while the mesh, pipeline, and bind group remain
+available. The same technique can send larger or additional shader data as
+a scene grows.
 
 ## Exercises <a name="exercises"></a>
 
@@ -646,6 +707,7 @@ multiple objects and passes.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.6.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.6.0 (2026-12-22): Use the perspective adapter and shared triangle frame for initial and animated uniform uploads.
 - 0.5.4 (2026-02-05): Update demo commands and reference paths for `demos/`.
 - 0.5.3 (2026-01-24): Move `PlainOldData` to `lambda::pod::PlainOldData`.

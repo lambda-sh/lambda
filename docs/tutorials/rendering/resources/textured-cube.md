@@ -3,13 +3,13 @@ title: "Textured Cube: 3D Immediates + 2D Sampling"
 document_id: "textured-cube-tutorial-2025-11-10"
 status: "draft"
 created: "2025-11-10T00:00:00Z"
-last_updated: "2026-12-22T04:24:51Z"
-version: "0.4.0"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.4.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c4985cb0dcc0956078463b22a65db87aaecbe347"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "3d", "immediates", "textures", "samplers", "rust", "wgpu"]
@@ -17,7 +17,13 @@ tags: ["tutorial", "graphics", "3d", "immediates", "textures", "samplers", "rust
 
 ## Overview <a name="overview"></a>
 
-This tutorial builds a spinning 3D cube that uses immediates to provide model‑view‑projection (MVP) and model matrices to the vertex shader, and samples a 2D checkerboard texture in the fragment shader. Depth testing and back‑face culling are enabled so hidden faces do not render.
+Rendering a textured object in three dimensions introduces two problems
+beyond drawing a textured quad: the camera must project depth, and the GPU
+must determine which surfaces are visible when they overlap.
+
+Build a rotating cube with a checkerboard texture. Supply the
+model-view-projection (MVP) and model matrices through immediates and use
+depth testing and back-face culling to render the visible surfaces.
 
 Reference implementation: `demos/render/src/bin/textured_cube.rs`.
 
@@ -68,6 +74,10 @@ Reference implementation: `demos/render/src/bin/textured_cube.rs`.
 
 ## Data Flow <a name="data-flow"></a>
 
+Two sets of inputs describe the cube each frame. The retained mesh, texture,
+and sampler provide the geometry and appearance. The changing model and
+camera matrices describe its current orientation and perspective.
+
 ```
 CPU mesh data → vertex buffer
 CPU checkerboard → texture + sampler → bind group (set 0)
@@ -78,14 +88,20 @@ BeginRenderPass → SetPipeline → SetBindGroup (0) → BindVertexBuffer
   → Immediates → Draw → EndRenderPass
 ```
 
+Immediates deliver the two transforms at draw time while the texture bind
+group gives the fragment shader access to the checkerboard.
+
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Runtime and Component Skeleton <a name="step-1"></a>
 
-Create `TexturedCubeExample` with the shader handles, mesh, registered
-resources and elapsed time. Import the shared demo `PerspectiveView` adapter
-and public `Camera` trait. Physical dimensions start at zero and are supplied
-by `RenderContext` during attachment.
+A spinning textured cube needs static mesh and sampling resources, plus
+elapsed time and the physical dimensions that drive its changing view.
+Keep these values in component state so each frame can use them to compute
+the next draw.
+
+Create `TexturedCubeExample` and import the shared `PerspectiveView` adapter
+and public `Camera` trait.
 
 ```rust
 use lambda::{
@@ -184,7 +200,8 @@ impl Default for TexturedCubeExample {
 ```
 
 The default constructor creates the shader objects described in Step 2.
-Register the component with the runtime.
+Register the component with a runtime so the GPU and actual surface
+dimensions become available during attachment.
 
 ```rust
 fn main() {
@@ -202,15 +219,19 @@ fn main() {
 }
 ```
 
-The runtime dispatches lifecycle and resize callbacks and records commands
-from the component each frame.
+The runtime drives the component's lifecycle, including animation,
+rendering, and resizing the surface.
 
 ### Step 2 — Shaders with Immediates <a name="step-2"></a>
 
-Define the GLSL shaders in `textured_cube.rs`. The vertex stage consumes
-two immediate matrices: the model-to-clip transform and the model matrix.
-The fragment shader projects texture coordinates from the model-space normal
-and position and samples the texture at set 0.
+As the cube rotates, its vertex positions must be projected through the
+camera and its normals must follow the object's orientation. Supply the
+combined model-to-clip transform and the model matrix together in an
+immediate block so both are consistent for the current draw.
+
+Define the GLSL shaders in `textured_cube.rs`. The fragment shader derives
+texture coordinates from the model-space position and normal to sample the
+checkerboard through set 0.
 
 ```rust
 const VERTEX_SHADER_SOURCE: &str = r#"
@@ -283,7 +304,9 @@ void main() {
 "#;
 ```
 
-Define the matching immediate-data block and conversion helper.
+The immediate declaration determines how the vertex shader reads the two
+matrices. Create a matching Rust data layout and conversion helper so the
+draw can supply their bytes in that order.
 
 ```rust
 #[repr(C)]
@@ -303,14 +326,20 @@ pub fn immediate_data_to_bytes(immediate_data: &ImmediateData) -> &[u32] {
 }
 ```
 
-The matrices occupy 128 bytes of immediate data. The model transforms normals,
-while the combined transform places vertices in clip space.
+The two matrices occupy 128 bytes. The combined matrix projects the cube's
+vertices into clip space and the model matrix transforms its normals.
+Together they describe the cube at the selected point in the animation.
 
 ### Step 3 — Cube Mesh and Vertex Layout <a name="step-3"></a>
 
-In `on_attach`, record the physical dimensions and create a depth-enabled
-render pass and the shader objects. Build a unit cube with six faces and
-outward normals, using two triangles per face.
+A cube has six faces, and each face can be formed from two triangles. The
+normal identifies the orientation of each surface and helps the shader
+derive texture coordinates. Overlapping faces also require depth information
+to resolve their visibility.
+
+During `on_attach`, record the physical dimensions, create a depth-enabled
+render pass and the shader objects, and construct the unit cube with outward
+normals.
 
 ```rust
 (self.width, self.height) = render_context.surface_size();
@@ -442,13 +471,19 @@ let mesh = verts
   .build();
 ```
 
-The mesh has 36 vertices. Its location 0 supplies position, location 1 supplies
-normal, and location 2 carries an unused color attribute. Retain the local
-mesh, render pass and shaders until Step 7.
+The completed mesh has 36 vertices with position at location 0, normal
+at location 1, and an unused color attribute at location 2. Retain the
+mesh, render pass, and shaders for Step 7, where the pipeline will connect
+these inputs to the shader.
 
 ### Step 4 — Build a 2D Checkerboard Texture <a name="step-4"></a>
 
-Generate a checkerboard and create the texture in `on_attach`.
+The cube's faces have geometry, but the fragment shader needs an image to
+sample. A checkerboard makes each face's orientation and rotation easy to
+see without loading an external image.
+
+Generate the checkerboard pixels and create the sRGB texture during
+`on_attach`.
 
 ```rust
 // 2D checkerboard texture used on all faces
@@ -475,11 +510,16 @@ let texture2d = TextureBuilder::new_2d(TextureFormat::Rgba8UnormSrgb)
   .expect("Failed to create 2D texture");
 ```
 
-The sRGB texture stores the checkerboard pattern used by all cube faces.
+All faces can sample the same image. The texture's sRGB format decodes the
+stored color values for rendering.
 
 ### Step 5 — Create a Sampler <a name="step-5"></a>
 
-Create a sampler that uses linear filtering and clamps at texture edges.
+As the cube spins, each face changes its projected size. The sampler
+determines how to filter the checkerboard when its pixels map to different
+numbers of screen fragments.
+
+Create a sampler with linear filtering and clamp-to-edge addressing.
 
 ```rust
 let sampler = SamplerBuilder::new()
@@ -487,12 +527,15 @@ let sampler = SamplerBuilder::new()
   .build(render_context.gpu());
 ```
 
-This provides consistent edge behavior and filtering for the projected UVs.
+The sampler interpolates texture values during scaling and keeps the
+projected UV samples within the image at its edges.
 
 ### Step 6 — Bind Group Layout and Bind Group <a name="step-6"></a>
 
-Create the texture and sampler layout and its group. Preserve set 0,
-bindings 1 and 2, independently of the camera transformation in immediates.
+The fragment shader declares where to find the texture and sampler.
+Provide a layout and group that make the created resources available at
+set 0, bindings 1 and 2. The two transform matrices arrive separately as
+immediate data.
 
 ```rust
 let layout = BindGroupLayoutBuilder::new()
@@ -506,13 +549,19 @@ let bind_group = BindGroupBuilder::new()
   .build(render_context.gpu());
 ```
 
-The texture group matches the fragment shader and is bound before drawing.
+The texture group now matches the sampling interface and can be reused
+while the matrices change between draws.
 
 ### Step 7 — Render Pipeline with Depth and Culling <a name="step-7"></a>
 
-Build the pipeline for the mesh, declare the immediate range and texture
-layout, and enable depth and back-face culling. The pass from Step 3 supplies
-the depth attachment. Attach the resources to complete `on_attach`.
+When several cube faces overlap on screen, the GPU needs to determine which
+fragments are closest to the camera. Enable depth testing so nearer
+fragments occlude farther ones, and cull the back-facing triangles of the
+cube to restrict rendering to its visible exterior.
+
+Build the pipeline with the mesh layout, immediate range, and texture
+layout. Use the depth attachment from Step 3 and register the resources to
+complete `on_attach`.
 
 ```rust
 let immediate_data_size = std::mem::size_of::<ImmediateData>() as u32;
@@ -544,19 +593,25 @@ self.shader_fs = shader_fs;
 return Ok(ComponentResult::Success);
 ```
 
-Both the shader layout and immediate-data size are now declared. The depth
-test allows nearer faces to hide farther faces.
+The pipeline now describes both the shader inputs and the visibility rules
+needed to render the cube. Depth testing prevents hidden surfaces from
+showing through visible faces.
 
 ### Step 8 — Per‑Frame Camera and Transforms <a name="step-8"></a>
 
-Use `PerspectiveView` from `demos/render/src/perspective.rs` to adapt a
-`SimpleCamera` to the public `Camera` interface. The adapter creates a view
-and a projection from the physical surface size. It returns `None` when either
-dimension is zero. The [Uniform Buffers](uniform-buffers.md#step-8) tutorial
-introduces the same perspective adapter.
+As the animation rotates the cube, the model matrix changes. The appearance
+of that rotation also depends on the camera's perspective and the physical
+aspect ratio of the render target.
 
-Inside `on_render`, construct the perspective camera, use elapsed time to
-compose yaw and pitch, and multiply the view-projection by the model matrix.
+Use `PerspectiveView` from `demos/render/src/perspective.rs` to adapt
+`SimpleCamera` to the public `Camera` interface. It constructs the view
+and projection for the actual surface dimensions and returns `None` if
+either dimension is zero. The [Uniform Buffers](uniform-buffers.md#step-8)
+tutorial introduces the same adapter.
+
+In `on_render`, construct the perspective camera, use elapsed time to
+compose yaw and pitch, and multiply the camera's view-projection matrix
+by the model matrix.
 
 ```rust
 // Camera and rotation
@@ -595,15 +650,19 @@ model = lambda::math::matrix::rotate_matrix(
 let model_to_clip = camera.view_projection_matrix().multiply(&model);
 ```
 
-The model rotates about X then Y. The camera computes the projection based
-on the physical aspect ratio, keeping the perspective and camera position
-consistent as the window changes size.
+The model rotates about X and then Y. The camera projection follows the
+physical aspect ratio, so changing the window shape adjusts the view while
+the cube's position and animation remain consistent.
 
 ### Step 9 — Record Draw Commands with Immediates <a name="step-9"></a>
 
-Continue `on_render` with the selected pipeline, texture bind group and mesh
-vertex count. Use the camera’s viewport and upload the two matrices as
-immediates, transposing each once to GLSL column-major form.
+The CPU has computed the matrices for this animation frame. To apply them
+to the cube, the draw must deliver both in the layout expected by the
+vertex shader, along with the texture sampling resources.
+
+Continue `on_render` using the camera's viewport, the selected pipeline,
+the texture bind group, and mesh vertex count. Transpose each matrix once
+to GLSL column-major form before supplying the immediate block.
 
 ```rust
 let pipeline = self.render_pipeline.expect("pipeline not set");
@@ -641,13 +700,16 @@ return vec![
 ];
 ```
 
-`BeginRenderPass` uses the camera viewport. The draw projects the model
-through the explicit immediate matrix and samples the checkerboard from set 0.
-The camera adapter requires no new GPU binding for this example.
+The GPU can now project the cube using the immediate model-to-clip
+transform and sample the checkerboard through set 0. Since the camera
+matrix is included in the immediate data, the texture remains the only
+bind group required by this shader.
 
 ### Step 10 — Handle Window Resize <a name="step-10"></a>
 
-Track physical resize dimensions and advance animation in `on_update`.
+The animation's timing and the camera's aspect ratio can change
+independently. Track elapsed time in `on_update` and update the physical
+dimensions when the window resizes so the next frame uses both values.
 
 ```rust
 fn event_mask(&self) -> EventMask {
@@ -671,10 +733,14 @@ fn on_update(
 }
 ```
 
-The next `on_render` rebuilds the perspective view for the new physical aspect
-ratio, or skips the draw when the viewport is empty.
+The next render computes a new perspective for the changed aspect ratio.
+An empty target suspends drawing until valid dimensions become available.
 
 ## Validation <a name="validation"></a>
+
+As the cube rotates, its faces should occlude one another and sample the
+checkerboard consistently. Resize the window during motion to check that the
+updated perspective and model matrices continue to describe the same cube.
 
 - Build: `cargo build -p lambda-demos-render --bin textured_cube`
 - Run: `cargo run -p lambda-demos-render --bin textured_cube`
@@ -694,13 +760,11 @@ ratio, or skips the draw when the viewport is empty.
 
 ## Conclusion <a name="conclusion"></a>
 
-This tutorial delivered a rotating, textured cube with depth testing and
-back‑face culling. It compiled shaders that use a vertex immediate data block
-for model‑view‑projection and model matrices, built a cube mesh and vertex
-layout, created an sRGB texture and sampler, and constructed a pipeline with
-depth and culling. Per‑frame transforms were computed and uploaded via immediates,
-and draw commands were recorded. The result demonstrates immediates for per‑draw
-transforms alongside 2D sampling in a 3D render path.
+The cube now rotates and samples a shared checkerboard while depth testing
+and culling resolve its visible faces. The immediate block carries the
+per-draw matrices and the texture group continues to supply the image. This
+illustrates how to combine a perspective camera, 3D geometry, and 2D
+sampling in the same render path.
 
 ## Putting It Together <a name="putting-it-together"></a>
 
@@ -726,6 +790,7 @@ transforms alongside 2D sampling in a 3D render path.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.4.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.4.0 (2026-12-22): Use PerspectiveView for the cube with the existing immediate matrices and texture layout.
 - 0.3.4 (2026-02-05): Update demo commands and reference paths for `demos/`.
 - 0.3.2 (2026-01-16): Replace `on_event` resize handling with `event_mask()` and `on_window_event`.

@@ -3,13 +3,13 @@ title: "Physics 2D: Collision Events"
 document_id: "physics-collision-events-2d-2026-04-01"
 status: "draft"
 created: "2026-04-01T00:00:00Z"
-last_updated: "2026-12-22T04:24:51Z"
-version: "0.3.0"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.3.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c4985cb0dcc0956078463b22a65db87aaecbe347"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "physics", "2d", "collision-events", "fixed-timestep"]
@@ -17,15 +17,18 @@ tags: ["tutorial", "physics", "2d", "collision-events", "fixed-timestep"]
 
 ## Overview <a name="overview"></a>
 
-This tutorial builds the `physics_collision_events_2d` demo that now exists in
-`demos/physics/src/bin/physics_collision_events_2d.rs`. The finished example
-creates a static floor and a dynamic ball, advances a 2D physics world on a
-fixed timestep, drains `PhysicsWorld2D::collision_events()` after each step,
-and changes the ball tint while contact with the floor is active.
+A game often needs to know when two bodies begin or end contact. Checking
+their positions manually can miss the collision transitions produced by
+the physics engine. `PhysicsWorld2D::collision_events()` provides those
+transitions after stepping the world.
 
-The tutorial focuses on the gameplay-facing side of the API. The rendering
-path uses a shared orthographic camera to make collision state visible
-while preserving world coordinates and body proportions through resizes.
+Build a scene with a static floor and a dynamic ball. Advance the simulation
+on a fixed timestep, drain collision events after each step, and change the
+ball's tint as it enters or leaves contact with the floor. Use a shared
+orthographic camera so the ball's shape and the floor's dimensions remain
+consistent as the window resizes.
+
+Reference implementation: `demos/physics/src/bin/physics_collision_events_2d.rs`.
 
 ## Table of Contents
 
@@ -65,7 +68,6 @@ while preserving world coordinates and body proportions through resizes.
 - The `physics-2d` feature is enabled for the physics demos crate.
 - You are comfortable reading a `Component` implementation and a small amount
   of render setup code.
-
 - Complete [Basic Triangle](../../rendering/basics/basic-triangle.md) for
   the shared camera and physical viewport setup.
 
@@ -73,9 +75,11 @@ while preserving world coordinates and body proportions through resizes.
 
 ### Step 1 — Register the Demo Binary <a name="step-1"></a>
 
-Add a new binary entry to `demos/physics/Cargo.toml`. Keeping collision events
-in a dedicated binary prevents the broader collider demo from becoming a second
-physics tutorial with competing goals.
+The rigid-body tutorial explores motion using manual boundaries. This
+example needs its own binary so actual collision shapes and event handling
+can be developed and tested independently.
+
+Register the collision-events binary in `demos/physics/Cargo.toml`.
 
 ```toml
 [[bin]]
@@ -84,16 +88,19 @@ path = "src/bin/physics_collision_events_2d.rs"
 required-features = ["physics-2d"]
 ```
 
-This step gives Cargo a focused entry point for the tutorial. From this point
-on, you can build and run the example independently from the other physics
-demos.
+Cargo now has an entry point for building and running this example without
+launching the other physics demos.
 
 ### Step 2 — Define Constants, Shaders, and Uniforms <a name="step-2"></a>
 
-Set up `physics_collision_events_2d.rs` with its imports, world constants,
-window request, object uniform, and camera. The shader applies the per-body
-rotation and translation in world coordinates, then the camera at set 1,
-binding 0. Set 0, binding 0 stays dedicated to the body’s transform and tint.
+The floor and ball need geometry that matches their simulated shapes and
+a color that reflects the current contact state. Each body's uniform must
+carry its world transform and tint, while the scene camera projects both
+bodies consistently through the current viewport.
+
+Set up `physics_collision_events_2d.rs` with the imports, world constants,
+window request, and shader sources. Keep the body transform and tint at
+set 0, binding 0, and the camera's view-projection at set 1, binding 0.
 
 ```rust
 use std::ops::Range;
@@ -221,7 +228,9 @@ void main() {
 "#;
 ```
 
-The `ContactDemoUniform` mirrors the object block at set 0.
+The shader's per-body block determines the bytes expected for each object.
+Mirror it with `ContactDemoUniform` so the application can upload values
+derived from the simulation.
 
 ```rust
 #[repr(C)]
@@ -234,14 +243,19 @@ struct ContactDemoUniform {
 unsafe impl lambda::pod::PlainOldData for ContactDemoUniform {}
 ```
 
-The shaders use the separate view-projection matrix to fit geometry to the
-physical viewport while retaining simulation units and collision state.
+The object uniform can change the ball's color and transform without
+affecting the projection. The camera can change the view without affecting
+the collision state or shape dimensions.
 
 ### Step 3 — Add Render and Gameplay State <a name="step-3"></a>
 
-Keep the floor and ball body handles and collision-derived state alongside the
-per-body render records. The render records hold geometry ranges and GPU
-resources; contact tint is derived when requested using the `tint` helper.
+Collision events identify their participants by body handles. The application
+must remember which handles belong to the floor and ball and retain whether
+their contact is currently active. The renderer also needs a record
+identifying each body's geometry range and GPU resources.
+
+Store the physics handles, contact state, per-body render records, and
+shared scene camera in the component.
 
 ```rust
 struct RenderBody {
@@ -276,15 +290,20 @@ pub struct CollisionEvents2DDemo {
 }
 ```
 
-`ball_contact_active` records the event transition. The `camera` field holds
-the scene’s view independently of the physics state and the render records.
+`ball_contact_active` tracks the most recent collision transition. The
+render records use that state through the `tint` helper, while the camera
+tracks the projection independently.
 
 ### Step 4 — Add Geometry and Event Helpers <a name="step-4"></a>
 
-Implement helpers for the combined floor and ball geometry and collision
-handling. The pair filter checks both event body orders. The tint helper uses
-the floor’s fixed color and selects the ball’s color from `ball_contact_active`.
-The event handler updates the gameplay state and logs transitions.
+The floor and ball have different shapes, so the shared vertex buffer must
+contain separate vertex ranges for their rectangle and circle geometry.
+Collision events can also report the two body handles in either order,
+making it necessary to recognize both orderings of the ball-floor pair.
+
+Implement helpers that append each shape, filter events for that pair,
+update the active contact flag, and select the matching tint. Log the
+transition and any contact details carried by the event.
 
 ```rust
 impl CollisionEvents2DDemo {
@@ -412,15 +431,19 @@ impl CollisionEvents2DDemo {
 }
 ```
 
-The helper functions keep both shape construction and collision handling
-clear. `tint(body)` provides the same color selection during attachment and
-rendering.
+The geometry helpers return the range for each shape. When a contact starts,
+the event handler records the active state, and when it ends the flag is
+cleared. Both attachment and rendering use `tint(body)` so the ball's
+color follows that state consistently.
 
 ### Step 5 — Build the Default Physics Scene <a name="step-5"></a>
 
-Create a static floor and dynamic ball. Use their world positions and
-collider dimensions to set up the physics world, then compile the shader
-sources and initialize render resources and camera state.
+To observe contact events, the world needs collision shapes that can touch
+and separate. Give the floor a static rectangle and the ball a dynamic
+circle positioned above it. Gravity carries the ball toward the floor.
+
+Build the bodies and colliders at their world positions and dimensions,
+compile the shaders, and initialize the remaining component state.
 
 ```rust
 impl Default for CollisionEvents2DDemo {
@@ -493,16 +516,20 @@ impl Default for CollisionEvents2DDemo {
 }
 ```
 
-The ball begins above the floor and will settle into contact. The initial
-contact flag is false and the camera is initialized only when attaching GPU
-resources.
+The simulation begins with the ball separated from the floor, so the contact
+flag is false. As it falls, the physics world can produce a collision-started
+event. The render camera will be created later during attachment.
 
 ### Step 6 — Attach Resources and Process Events <a name="step-6"></a>
 
-Attach the render resources. Read the physical surface size, create a camera,
-and build a combined mesh. The two render entries consist of a body handle
-and its vertex range. Give each entry an object uniform and bind group, and
-include both the body and camera layouts in the pipeline.
+The renderer must make the simulated floor and ball visible while allowing
+their transforms and colors to change independently. Construct a combined
+mesh with one vertex range per body, and associate a separate object
+uniform and group with each range.
+
+In `on_attach`, read the physical dimensions, create the camera, build the
+mesh, and configure the pipeline with the object and camera layouts in set
+order.
 
 ```rust
 fn on_attach(
@@ -641,11 +668,13 @@ fn on_attach(
 }
 ```
 
-Initial per-body colors come from `tint(body)` and their transforms come from
-physics. Rendering retains a single camera and per-body resources.
+The initial transforms come from the physics world and colors from
+`tint(body)`. The two object groups and shared scene camera remain
+available for rendering after attachment.
 
-Subscribe to window and keyboard events. Only arm a launch on Space when the
-ball is already touching the floor.
+To observe the end of a collision, give the player a way to launch the ball
+from the floor. Subscribe to window and keyboard events and arm a launch on
+Space when the current contact flag is active.
 
 ```rust
 fn event_mask(&self) -> EventMask {
@@ -683,8 +712,10 @@ fn on_keyboard_event(&mut self, event: &Key) -> Result<(), String> {
 }
 ```
 
-The resize updates physical dimensions and does not alter contact state.
-Drive the physics and event handling from a fixed-step loop.
+A launch request now waits for a fixed simulation tick, while a resize only
+records physical dimensions for the camera. Drive the world and event
+processing from the fixed-step loop so every step can consume its own
+collision transitions.
 
 ```rust
 fn on_update(
@@ -724,16 +755,22 @@ fn on_update(
 }
 ```
 
-Resetting velocity before the launch impulse makes the separation readable.
-Drain collision events immediately after each world step and update contact
-state before the next render.
+Resetting velocity before the launch impulse makes the ball separate
+visibly from the floor. Drain the collision events immediately after each
+world step and apply the ball-floor transitions to the contact flag. The
+next render can then use the latest tint.
 
 ### Step 7 — Render the Bodies and Start the Runtime <a name="step-7"></a>
 
-Prepare the scene camera once using the physical viewport and camera set 1.
-Write a fresh `ContactDemoUniform` for each body using its world position,
-rotation and `tint(body.body)`. Bind the shared camera before the per-body
-set 0 groups and vertex ranges.
+Collision state is useful to gameplay, but the player needs a way to observe
+the transition. Render the ball using a tint derived from its current contact
+flag and each body's current transform. The camera should provide the same
+view to the floor and ball.
+
+Prepare the camera for the physical viewport at set 1. For each body,
+write its position, rotation, and `tint(body.body)` into its
+`ContactDemoUniform`. Bind the shared camera once, then select each body's
+set 0 group and vertex range when drawing.
 
 ```rust
 fn on_render(
@@ -805,10 +842,12 @@ fn on_render(
 }
 ```
 
-The ball’s tint tracks collision events independently of viewport framing.
-When the viewport is unusable, skip the render pass and preserve the current
-simulation and contact state. Start the application runtime with the demo
-component.
+Whenever contact changes, the next draw displays the corresponding ball
+color. If camera preparation fails or the viewport is empty, the scene
+skips rendering while the physics contact state remains available.
+
+Start the runtime with the demo component so it can drive the simulation,
+draw the bodies, and receive keyboard input.
 
 ```rust
 fn main() {
@@ -827,10 +866,15 @@ fn main() {
 }
 ```
 
-The application displays ball/floor geometry and emits the collision event
-messages described in Validation.
+The window now displays the floor and ball, and the logs report when their
+contact starts or ends. The validation steps exercise these transitions.
 
 ## Validation <a name="validation"></a>
+
+Use the ball's tint and the terminal's collision messages to connect visible
+contact with event transitions. A launch from the floor creates separation,
+allowing both the end of one contact and the start of the next to be
+observed.
 
 Build the demo:
 
@@ -874,20 +918,16 @@ Expected behavior:
   point, normal, or penetration value exists.
 - The tutorial SHOULD keep the scene to one body pair. That makes event
   transitions easy to inspect while validating the API.
-- The render path MAY stay minimal. The purpose of this demo is to show how
-  gameplay code reacts to collision events, not to demonstrate advanced
-  rendering patterns.
+- The render path MAY stay minimal to keep attention on how gameplay code
+  reacts to collision events.
 
 ## Conclusion <a name="conclusion"></a>
 
-You now have a complete collision-events reference demo that matches the code
-checked into the repository. The example shows the intended pattern for
-gameplay integration: use a fixed timestep, step the world, drain transition
-events immediately, and derive simple game state from those transitions.
-
-Because the scene stays small, the tutorial also serves as a clean starting
-point for later experiments with multiple bodies, collision filters, and query
-APIs.
+The application now converts collision-started and collision-ended events
+into visible gameplay state. Draining transitions after every fixed step
+keeps that state synchronized with the simulation, and the uniform updates
+display the latest tint alongside each body's transform. The same pattern
+can support reactions to other body pairs as a scene grows.
 
 ## Exercises <a name="exercises"></a>
 
@@ -904,6 +944,7 @@ APIs.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.3.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.3.0 (2026-12-22): Project collision geometry through the shared camera and derive tint from existing event state.
 - 0.2.0 (2026-04-01): Rewrite the tutorial to match the implemented
   `physics_collision_events_2d` demo and document the real build sequence.

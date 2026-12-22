@@ -3,13 +3,13 @@ title: "Textured Quad: Sample a 2D Texture"
 document_id: "textured-quad-tutorial-2025-11-01"
 status: "draft"
 created: "2025-11-01T00:00:00Z"
-last_updated: "2026-12-22T04:04:42Z"
-version: "0.5.0"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.5.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "4148c073d957eec948a04269ea96a51d1afaa712"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "textures", "samplers", "rust", "wgpu"]
@@ -17,7 +17,15 @@ tags: ["tutorial", "graphics", "textures", "samplers", "rust", "wgpu"]
 
 ## Overview <a name="overview"></a>
 
-This tutorial builds a textured quad using a sampled 2D texture and sampler. It covers creating pixel data on the central processing unit (CPU), uploading to a graphics processing unit (GPU) texture, defining a sampler, wiring a bind group layout, and sampling the texture in the fragment shader.
+Vertex colors can give a quad a smooth gradient, but a detailed checkerboard
+would require many additional vertices to represent every square. Sampling
+a texture lets the fragment shader obtain that detail from an image while
+the geometry remains a simple quad.
+
+Generate checkerboard pixels on the central processing unit (CPU), upload
+them to a graphics processing unit (GPU) texture, and sample the image
+through a texture and sampler bind group. Use a separate camera group so the
+quad maintains its shape as the window resizes.
 
 Reference implementation: `demos/render/src/bin/textured_quad.rs`.
 
@@ -68,6 +76,11 @@ Reference implementation: `demos/render/src/bin/textured_quad.rs`.
 
 ## Data Flow <a name="data-flow"></a>
 
+Rendering the image requires two independent inputs. The camera places the
+mesh in the window, and the texture group supplies the image sampled by
+each fragment. Organize them into two bind groups so the camera can update
+with the viewport while the checkerboard stays available.
+
 ```
 CPU pixels → TextureBuilder → GPU texture
 SamplerBuilder → GPU sampler
@@ -79,12 +92,18 @@ Render pass → SetPipeline → SetBindGroup (0) → SetBindGroup (1)
   → BindVertexBuffer → Draw (fragment samples texture)
 ```
 
+The shader locations and pipeline layout order connect these two groups to
+the stages that consume them.
+
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Runtime and Component Skeleton <a name="step-1"></a>
 
-The component stores its shaders, mesh, GPU resource identifiers, and camera.
-Import the demo camera and retain it until the component detaches.
+The quad's mesh, texture, and sampler remain useful between frames, while
+the camera responds to the size of the render target. Keep the resources
+in component state so the renderer can reuse them whenever it draws.
+
+Create the example component and import the shared demo camera.
 
 ```rust
 use lambda::{
@@ -186,8 +205,10 @@ impl Default for TexturedQuadExample {
 }
 ```
 
-The `Default` constructor creates shader objects (Step 2) and initializes
-physical dimensions to zero. Start the windowed runtime with the component.
+The `Default` constructor creates the shader objects described in Step 2 and
+initializes the physical dimensions to zero. Register the component with
+a windowed runtime so attachment can take place once the GPU and surface
+are ready.
 
 ```rust
 fn main() {
@@ -205,14 +226,19 @@ fn main() {
 }
 ```
 
-The runtime calls `on_attach` to build the GPU resources before rendering.
+After `on_attach` creates the GPU resources, the component can use its
+retained state to render the textured quad and respond to resize events.
 
 ### Step 2 — Vertex and Fragment Shaders <a name="step-2"></a>
 
-Define the vertex and fragment shaders in `textured_quad.rs`. The vertex
-shader projects the world position through set 1, binding 0 and forwards UV
-(texture coordinates). The fragment shader retains the texture and sampler at
-set 0, bindings 1 and 2.
+To associate an image with geometry, each vertex needs texture coordinates
+(UV), which identify a location in the texture. The vertex shader projects
+the position and passes UV to the fragment shader, allowing each fragment
+to sample the corresponding part of the image.
+
+Define the shaders in `textured_quad.rs`. Reserve set 0, bindings 1 and 2,
+for the texture and sampler. The camera occupies set 1, binding 0, so these
+resources can be configured independently.
 
 ```rust
 const VERTEX_SHADER_SOURCE: &str = r#"
@@ -249,8 +275,10 @@ void main() {
 "#;
 ```
 
-At the start of `on_attach`, get physical dimensions, create the camera and
-render pass, and compile the two shaders used by the pipeline.
+The shader declarations now describe the resources that the pipeline
+expects. At the start of `on_attach`, obtain the physical surface
+dimensions, create the shared camera and render pass, and compile the
+shaders for pipeline construction.
 
 ```rust
 logging::info!("Attaching TexturedQuadExample");
@@ -282,13 +310,19 @@ let shader_fs = shader_builder.build(VirtualShader::Source {
 });
 ```
 
-Keep `camera`, `render_pass`, `shader_vs`, and `shader_fs` in scope through
-Steps 3–7. The shader layout indices will match the pipeline layouts.
+Keep `camera`, `render_pass`, `shader_vs`, and `shader_fs` in scope
+through Steps 3–7. The next steps supply the geometry and texture
+resources expected by these shaders.
 
 ### Step 3 — Mesh Data and Vertex Layout <a name="step-3"></a>
 
-Build two triangles forming a quad in world space. The vertex attributes
-carry UV in location 2, packed into the color field’s `.xy`.
+The fragment shader can sample the checkerboard only when it receives the
+correct coordinates across the quad. Give each corner a world-space
+position and matching UV so interpolation covers the texture between the
+corners.
+
+Build two triangles to form the quad. The mesh type carries texture
+coordinates in the `.xy` components of the color attribute at location 2.
 
 ```rust
 // Quad vertices (two triangles), uv packed into vertex.color.xy
@@ -360,13 +394,17 @@ let mesh = vertices
   .build();
 ```
 
-`mesh` contains the six vertices and attribute descriptors. Keep the local
-mesh until pipeline creation in Step 7, then store it on the component.
+The resulting mesh contains six vertices and their attribute descriptors.
+Keep it available until pipeline creation in Step 7, then store it on the
+component for drawing.
 
 ### Step 4 — Build a 2D Texture (Checkerboard) <a name="step-4"></a>
 
-Generate 64 × 64 checkerboard pixels on the CPU and upload them as an sRGB
-texture to the GPU.
+The quad now describes where to sample an image, but it needs actual
+pixel data. A procedurally generated checkerboard provides a recognizable
+pattern that makes it easy to verify texture orientation and filtering.
+
+Generate a 64 × 64 checkerboard on the CPU and upload it as an sRGB texture.
 
 ```rust
 // Create a small checkerboard texture
@@ -393,12 +431,17 @@ let texture = TextureBuilder::new_2d(TextureFormat::Rgba8UnormSrgb)
   .expect("Failed to create texture");
 ```
 
-The texture builder uploads four bytes per pixel. The sRGB format lets the
-sampler convert color data to linear space.
+The texture builder uploads four bytes for each pixel. Choosing an sRGB
+format allows sampling to decode the stored color values into linear
+space for rendering.
 
 ### Step 5 — Create a Sampler <a name="step-5"></a>
 
-Create a sampler with linear filtering and clamp-to-edge addressing.
+As the quad grows or shrinks on screen, several fragments can sample
+between the texture's pixels. A sampler determines how those values are
+filtered and what happens at the edges of the image.
+
+Create a sampler using linear filtering and clamp-to-edge addressing.
 
 ```rust
 let sampler = SamplerBuilder::new()
@@ -407,11 +450,15 @@ let sampler = SamplerBuilder::new()
   .build(render_context.gpu());
 ```
 
-The sampler smooths scaling and avoids wrapping at the texture edges.
+Linear filtering interpolates neighboring samples when the image is
+scaled. Clamping keeps samples near the boundary within the checkerboard.
 
 ### Step 6 — Bind Group Layout and Bind Group <a name="step-6"></a>
 
-Create the texture and sampler group at set 0, matching the fragment shader.
+The texture and sampler exist as GPU resources, but the fragment shader
+can access them only through the binding locations it declared in Step 2.
+Create a layout describing the texture and sampler and a bind group
+containing their actual resources.
 
 ```rust
 // Layout: binding(1) texture2D, binding(2) sampler
@@ -427,14 +474,18 @@ let bind_group = BindGroupBuilder::new()
   .build(render_context.gpu());
 ```
 
-The texture and sampler share one group. The camera supplies its own layout
-and binding for set 1.
+The two resources now occupy set 0, bindings 1 and 2. Reserve set 1 for the
+camera's separate layout so updating the camera can leave the sampling
+group in place.
 
 ### Step 7 — Create the Render Pipeline <a name="step-7"></a>
 
-Build the pipeline from the local mesh, shaders and render pass. Include the
-texture layout first and the camera layout second. Attach the resources and
-store the camera on the component to complete `on_attach`.
+The pipeline needs to know how the GPU will receive both kinds of data for
+the draw. Assemble the mesh layout, render pass, and compiled shaders,
+then provide the texture layout first and the camera layout second to
+match their declared set indices.
+
+Attach the resources and retain the camera to complete `on_attach`.
 
 ```rust
 let pipeline = RenderPipelineBuilder::new()
@@ -465,14 +516,21 @@ self.camera = Some(camera);
 return Ok(ComponentResult::Success);
 ```
 
-The pipeline now matches both shader groups. The mesh, shader handles and
-registered resource IDs persist with the component.
+The pipeline now accepts the texture group at set 0 and the camera group
+at set 1. The component retains the mesh, shader handles, and registered
+resources so each frame can select them by ID.
 
 ### Step 8 — Record Draw Commands <a name="step-8"></a>
 
-Compute a centered square physical target from the smaller surface dimension.
-Use the raw dimensions to allow suspension on a zero-size target. Prepare the
-camera at set 1, then bind it with the set 0 texture group before drawing.
+A rectangular target could stretch a quad if its horizontal and vertical
+scales differed. This demo uses a centered square render area within the
+physical surface so its sampling demonstration stays centered on either
+a wide or tall window.
+
+Calculate the square using the smaller physical dimension. Prepare the
+camera for that target, including its offset, and allow an empty surface
+to suspend rendering. Bind set 0 for sampling and set 1 for the camera
+before drawing the quad.
 
 ```rust
 fn on_render(
@@ -520,13 +578,18 @@ fn on_render(
 }
 ```
 
-The camera uses the centered square target (including its origin), preserving
-the quad’s shape and position. The fragment shader samples the checkerboard
-using the selected filtering.
+The camera projects the quad into the centered square target while the
+fragment shader samples the checkerboard across its surface. The target
+origin is accounted for by the camera and viewport, keeping the quad centered
+as the window changes shape.
 
 ### Step 9 — Handle Window Resize <a name="step-9"></a>
 
-Subscribe to resize events and retain the physical surface dimensions.
+The square viewport calculation depends on the current size of the surface.
+When the user resizes the window, record the physical dimensions so the
+next draw can recalculate the square and its center.
+
+Subscribe to window events and retain the reported size.
 
 ```rust
 fn event_mask(&self) -> EventMask {
@@ -542,10 +605,15 @@ fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
 }
 ```
 
-Each render uses the changed dimensions to center the target and refit the
-camera. An empty target produces no commands until a valid size returns.
+Each frame can now prepare the camera for the new centered target. If the
+target temporarily becomes empty, the component returns no draw commands
+until a usable size is available again.
 
 ## Validation <a name="validation"></a>
+
+The checkerboard makes texture orientation, filtering, and the quad's aspect
+ratio easy to inspect. Compare the scene across window sizes to verify the
+camera and sampling groups work together.
 
 - Build: `cargo build -p lambda-demos-render --bin textured_quad`
 - Run: `cargo run -p lambda-demos-render --bin textured_quad`
@@ -563,12 +631,11 @@ camera. An empty target produces no commands until a valid size returns.
 
 ## Conclusion <a name="conclusion"></a>
 
-This tutorial implemented a complete 2D sampling path. It generated a
-checkerboard on the CPU, uploaded it as an sRGB texture, created a
-linear‑clamp sampler, and defined matching binding layouts. Shaders forwarded
-UV and sampled the texture; a mesh and render pipeline were built; commands
-were recorded using a camera and a centered square viewport. The result renders a textured quad
-with correct color space handling and filtering.
+A simple six-vertex mesh now displays a detailed checkerboard through a
+texture and sampler group. The sampling resources determine the image's
+appearance, while the camera and centered square viewport determine where
+the quad appears. Those responsibilities remain separate when the window
+resizes.
 
 ## Putting It Together <a name="putting-it-together"></a>
 
@@ -592,6 +659,7 @@ with correct color space handling and filtering.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.5.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.5.0 (2026-12-22): Add camera set 1 while retaining the texture group and centered square viewport.
 - 0.4.2 (2026-02-05): Update demo commands and reference paths for `demos/`.
 - 0.4.1 (2026-01-16): Replace `on_event` resize handling with `event_mask()` and `on_window_event`.

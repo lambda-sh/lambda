@@ -3,13 +3,13 @@ title: "Instanced Rendering: Grid of Colored Quads"
 document_id: "instanced-quads-tutorial-2025-11-25"
 status: "draft"
 created: "2025-11-25T00:00:00Z"
-last_updated: "2026-12-22T04:04:42Z"
-version: "0.3.0"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.3.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "4148c073d957eec948a04269ea96a51d1afaa712"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "instancing", "vertex-buffers", "rust", "wgpu"]
@@ -17,7 +17,14 @@ tags: ["tutorial", "graphics", "instancing", "vertex-buffers", "rust", "wgpu"]
 
 ## Overview <a name="overview"></a>
 
-This tutorial builds an instanced rendering example using the `lambda-rs` crate. The final application renders a grid of 2D quads that all share the same geometry but read per-instance offsets and colors from a second vertex buffer. The example demonstrates how to configure per-vertex and per-instance buffers, construct an instanced render pipeline, and issue draw commands with a multi-instance range.
+Rendering a grid of 100 quads with individual draw commands would repeat
+the same corner geometry and require one command per quad. Each copy differs
+only in its world offset and color.
+
+Instancing allows the GPU to draw the shared mesh repeatedly using one
+instance record per copy. Build a 10 × 10 grid with a vertex buffer for the
+quad, an index buffer for its two triangles, an instance buffer for the
+offsets and colors, and one camera for the entire grid.
 
 Reference implementation: `demos/render/src/bin/instanced_quads.rs`.
 
@@ -68,10 +75,10 @@ Reference implementation: `demos/render/src/bin/instanced_quads.rs`.
 
 ## Data Flow <a name="data-flow"></a>
 
-A vertex buffer stores local quad corners. The instance buffer stores world offsets and colors for the 10 × 10 grid. The index buffer describes two triangles shared by each quad.
-
-The shared orthographic camera fits the scene to the physical target. One
-camera bind group projects all vertices through the same view.
+A single quad describes the corner positions and two triangles shared by
+all 100 copies. The instance buffer supplies the different world offsets
+and colors. Adding the offset to the local vertex places each quad in the
+grid before the camera projects it into the physical viewport.
 
 ```
 CPU geometry and attribute data → vertex and index buffers
@@ -79,13 +86,20 @@ SceneCamera::prepare → BeginRenderPass → SetPipeline → SetBindGroup (0)
   → BindVertexBuffer (0, 1) → BindIndexBuffer → DrawIndexed → EndRenderPass
 ```
 
+The vertex and index buffers are reused as the GPU advances through the
+instance records, so the whole grid requires a single indexed draw.
+
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Shaders and Attribute Layout <a name="step-1"></a>
 
-Define the shader interface in `instanced_quads.rs`. The vertex shader adds
-an instance offset to a local quad vertex before applying the camera at
-set 0, binding 0. The fragment shader uses each instance’s color.
+All quads need the same corner positions, but each instance must supply
+its own location and color. The shader must distinguish the data that
+changes per vertex from the data that changes per instance.
+
+Define the interface in `instanced_quads.rs`. Add the instance's offset to
+the local corner, project the result through the shared camera at set 0,
+binding 0, and pass the instance color to the fragment shader.
 
 ```rust
 const VERTEX_SHADER_SOURCE: &str = r#"
@@ -123,14 +137,19 @@ void main() {
 // ------------------------------- VERTEX TYPES --------------------------------
 ```
 
-The per-vertex location 0 and instance locations 1 and 2 correspond to the
-pipeline attributes for positions, offsets and colors.
+Location 0 receives a corner position. Locations 1 and 2 receive the
+offset and color for the current instance. These locations guide the vertex
+and instance buffer layouts in the pipeline.
 
 ### Step 2 — Vertex and Instance Types and Component State <a name="step-2"></a>
 
-Mirror those attributes with Rust types and store the camera alongside the
-render resources and instance count. The `PlainOldData` implementations
-allow typed buffer uploads using `BufferBuilder`.
+The GPU needs to interpret two kinds of records from Rust: positions for
+the shared quad and the offset and color for every copy. Define types with
+matching shader attributes and implement `PlainOldData` to support typed
+uploads through `BufferBuilder`.
+
+Store the camera, render resource IDs, and instance count alongside the
+compiled shaders for reuse between frames.
 
 ```rust
 use lambda::{
@@ -253,13 +272,19 @@ impl Default for InstancedQuadsExample {
 }
 ```
 
-The camera begins as `None` and the dimensions as zero. The component
-initializes them during attachment using the actual render target.
+The camera begins as `None` and the dimensions as zero because attachment
+is responsible for initializing them from the actual render target. The
+component can then use the retained resources for every frame of the grid.
 
 ### Step 3 — Render Pass, Geometry, Instances, and Buffers <a name="step-3"></a>
 
-Implement `on_attach` to initialize physical dimensions and create the camera
-before pipeline construction. A vertex buffer stores local quad corners. The instance buffer stores world offsets and colors for the 10 × 10 grid. The index buffer describes two triangles shared by each quad.
+To place 100 quads, the application needs 100 offsets and colors, but all
+100 can share four corners and six indices. Create the quad geometry once
+and generate the 10 × 10 grid of instance records.
+
+In `on_attach`, read the physical surface dimensions, create the camera,
+and configure the pipeline with a per-vertex layout and a per-instance
+layout. This tells the GPU when to advance each stream.
 
 ```rust
 fn on_attach(
@@ -403,14 +428,20 @@ fn on_attach(
 }
 ```
 
-The pipeline includes the camera layout at set 0 and vertex buffer layouts.
-The index buffer is attached separately. Keep the camera and resource identifiers
-for use during drawing.
+The pipeline now describes the shared camera at set 0, the local vertex
+stream, and the instance stream. Retain the index buffer and the instance
+count so the draw can request all copies of the same quad.
 
 ### Step 4 — Resize Handling and Updates <a name="step-4"></a>
 
-Subscribe to window events, write the physical dimensions received from a
-resize (including zero), and retain the callback for frame updates.
+A differently shaped window should change the view of the grid while
+keeping the individual quads square and evenly spaced. The camera can
+provide the new projection without rebuilding the static mesh or its
+instance data.
+
+Subscribe to window events and store the physical dimensions from each
+resize, including zero. Retain the frame update callback for future changes
+to the instance data.
 
 ```rust
 fn event_mask(&self) -> EventMask {
@@ -435,14 +466,18 @@ fn on_update(
 }
 ```
 
-When the target changes, the next frame prepares the corresponding camera.
-The mesh data is independent of the window size.
+During the next frame, the camera prepares the projection for the new
+viewport. The offsets still identify the same positions in the world.
 
 ### Step 5 — Render Commands and Runtime Entry Point <a name="step-5"></a>
 
-Prepare a camera for the physical viewport and bind it once before binding
-the two vertex streams and index buffer. If the viewport is empty or camera
-preparation fails, skip the pass.
+The grid's buffers define the data, but the draw must specify how much
+geometry to reuse and how many copies to render. Prepare a camera for the
+physical viewport, then bind the pipeline, camera, vertex and instance
+streams, and index buffer. Skip the pass if the viewport or camera is
+unavailable.
+
+Request the indices of one quad and the full range of the instance records.
 
 ```rust
 fn on_render(
@@ -500,9 +535,9 @@ fn on_render(
 }
 ```
 
-The selected pipeline and camera are shared by the indexed draw. The index
-range selects the mesh; the instance range determines how many copies to
-render. Start the reference application with its runtime entry point.
+The GPU uses the same index range for every instance, advancing through the
+offset and color records for each copy. Start the runtime to render the grid
+and respond to window events.
 
 ```rust
 fn main() {
@@ -525,9 +560,14 @@ fn main() {
 }
 ```
 
-The runtime drives component attachment, window events, updates and draws.
+The application can now render all 100 quads with a single draw command
+per frame through one shared camera.
 
 ## Validation <a name="validation"></a>
+
+Inspect the grid to verify that the instance ranges and attribute layouts
+produce all 100 copies with their expected offsets and colors. Change the
+window shape to check that the shared camera keeps the grid proportional.
 
 - Build: `cargo build -p lambda-demos-render --bin instanced_quads`
 - Run: `cargo run -p lambda-demos-render --bin instanced_quads`
@@ -543,7 +583,10 @@ The runtime drives component attachment, window events, updates and draws.
 
 ## Conclusion <a name="conclusion"></a>
 
-This tutorial demonstrates how the `lambda-rs` crate uses per-vertex and per-instance vertex buffers to render a grid of quads with shared geometry and per-instance colors. The `instanced_quads` example serves as a concrete reference for applications that require instanced rendering of repeated geometry with varying per-instance attributes.
+The grid shares a quad mesh and supplies only its varying data per
+instance. This reduces repeated geometry and draw commands while allowing
+each copy to have its own position and color. Resizing remains a camera
+operation for the whole grid.
 
 ## Exercises <a name="exercises"></a>
 
@@ -557,6 +600,7 @@ This tutorial demonstrates how the `lambda-rs` crate uses per-vertex and per-ins
 
 ## Changelog <a name="changelog"></a>
 
+- 0.3.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.3.0 (2026-12-22): Use the shared camera layout and fitted physical viewport for indexed scene draws.
 - 2026-02-05 (v0.2.4) — Update reference paths for `demos/`.
 - 2026-01-24 (v0.2.3) — Move `PlainOldData` to `lambda::pod::PlainOldData`.

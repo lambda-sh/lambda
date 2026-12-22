@@ -3,13 +3,13 @@ title: "Physics 2D: Falling Quad (Kinematic)"
 document_id: "physics-falling-quad-kinematic-2026-02-07"
 status: "draft"
 created: "2026-02-07T00:00:00Z"
-last_updated: "2026-12-22T04:18:39Z"
-version: "0.2.0"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.2.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "1a11b513c9dcd746086827cc7fc879f88457d415"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "physics", "2d", "fixed-timestep", "uniform-buffers"]
@@ -17,15 +17,17 @@ tags: ["tutorial", "physics", "2d", "fixed-timestep", "uniform-buffers"]
 
 ## Overview <a name="overview"></a>
 
-This tutorial builds a minimal physics-enabled render demo that shows a single
-2D quad falling under gravity using a fixed-timestep update loop. The quad’s
-motion is integrated with simple kinematics and written to a uniform buffer as
-a world-space offset applied before orthographic projection in the vertex
-shader. A shared camera preserves the quad’s proportions across resizes.
+A quad that falls under gravity needs to update its position over time.
+Using the time between individual rendered frames directly for simulation
+can make motion vary with frame timing. A fixed-timestep accumulator lets
+the application advance physics in consistent increments.
 
-The physics world is stepped each tick to validate fixed timestep and sub-step
-behavior for an empty world. The demo does not define rigid bodies or collision
-shapes.
+Build a falling quad by integrating velocity and position in world units and
+passing the resulting height to the vertex shader through a uniform buffer.
+The shared camera preserves the quad's proportions when the window resizes.
+The demo advances an empty physics world on every tick and uses a numerical
+bounce limit to demonstrate kinematics before introducing rigid bodies or
+collision shapes.
 
 Reference implementation: `demos/physics/src/bin/physics_falling_quad.rs`.
 
@@ -80,6 +82,11 @@ Reference implementation: `demos/physics/src/bin/physics_falling_quad.rs`.
 
 ## Data Flow <a name="data-flow"></a>
 
+The simulation must advance independently of the renderer. Accumulate elapsed
+time, consume fixed ticks, and integrate the quad's height and velocity in
+world units. Each draw reads the latest height and supplies it to the object
+uniform while the camera supplies the projection for the physical viewport.
+
 ```
 Variable frame duration → fixed timestep accumulator
   → step empty PhysicsWorld2D → integrate velocity and position in world units
@@ -89,14 +96,19 @@ on_render → prepare scene camera for physical viewport → write offset unifor
   → local quad + world offset → camera view-projection → clip space
 ```
 
+A resized window affects the camera and viewport. The next fixed tick
+continues using the same gravity, timestep, and bounce limit.
+
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Create a Physics Demos Crate <a name="step-1"></a>
 
-Use the existing `demos/physics/` crate in the workspace. It isolates
-physics-oriented demos and enables `physics-2d` by default.
+Physics demos use the engine's optional 2D physics feature. Grouping these
+examples in a dedicated Cargo crate allows them to share that configuration
+and be launched individually.
 
-The relevant entries in `demos/physics/Cargo.toml` are:
+Use the existing `demos/physics/` crate, whose default features enable
+`physics-2d`. The relevant manifest entries follow.
 
 ```toml
 [package]
@@ -119,23 +131,28 @@ path = "src/bin/physics_falling_quad.rs"
 required-features = ["physics-2d"]
 ```
 
-The root `Cargo.toml` includes `demos/physics` in the workspace. The crate
-also exports the shared camera helper in `demos/physics/src/lib.rs`:
+The root `Cargo.toml` includes the crate as a workspace member. The
+falling quad also needs the same scene framing as earlier rendering
+tutorials, so the physics crate exposes the shared camera helper in
+`demos/physics/src/lib.rs`.
 
 ```rust
 #[path = "../../shared/camera.rs"]
 pub mod camera;
 ```
 
-This allows physics demos to share the fitted view with rendering demos.
-
-After this step, `cargo build -p lambda-demos-physics` SHOULD succeed.
+Both demo crates can now use the same view-fitting logic. Verify that
+`cargo build -p lambda-demos-physics` succeeds before continuing.
 
 ### Step 2 — Runtime and Component Skeleton <a name="step-2"></a>
 
-Create `demos/physics/src/bin/physics_falling_quad.rs`. Import physics and
-render APIs as well as the `SceneCamera` helper. Retain camera state and
-physical dimensions separately from world state and accumulated time.
+The quad needs to remember its position and velocity between physics ticks.
+The renderer independently needs the physical dimensions, camera, and
+GPU resource IDs for each draw. Store both sets of state so a window size
+change can affect the view without changing the motion.
+
+Create `demos/physics/src/bin/physics_falling_quad.rs`. Import the physics
+and rendering APIs and the shared `SceneCamera` helper.
 
 ```rust
 use lambda::{
@@ -261,9 +278,10 @@ impl Default for FallingQuadDemo {
 }
 ```
 
-Initialize the empty physics world with gravity and a center height of 0.8
-world units. The default constructor compiles the shaders from Step 3.
-Physical dimensions start at zero and the camera is created on attachment.
+Initialize an empty physics world with gravity and set the quad's initial
+center height to 0.8 world units. The constructor compiles the shaders from
+Step 3 and leaves the camera and physical dimensions to be initialized when
+the render context is available.
 
 Register the component with the application runtime.
 
@@ -288,14 +306,19 @@ fn main() {
 }
 ```
 
-The runtime creates the window and calls the component hooks. World state
-stays independent of the requested logical window dimensions.
+The runtime provides the callbacks that advance the simulation and render
+its current state. The logical dimensions requested for the initial window
+only affect the rendering setup.
 
 ### Step 3 — Shaders and Uniform Contract <a name="step-3"></a>
 
-Define the inline vertex and fragment shader constants. The quad’s local
-position is translated by the world-space offset in set 0, binding 0, then
-projected through the camera uniform at set 1, binding 0.
+The geometry defines a quad centered at its local origin, but the simulation
+needs to place it at a changing height. Supply that world-space translation
+as an object uniform and apply it before projecting the result through the
+camera.
+
+Define inline shaders with the object offset at set 0, binding 0, and
+the camera at set 1, binding 0.
 
 ```rust
 const VERTEX_SHADER_SOURCE: &str = r#"
@@ -337,7 +360,8 @@ void main() {
 // ---------------------------- UNIFORM STRUCTURE ------------------------------
 ```
 
-Mirror the object uniform in Rust.
+To let Rust supply the offset to the vertex shader, define a uniform type
+whose field layout mirrors the shader declaration.
 
 ```rust
 #[repr(C)]
@@ -349,16 +373,19 @@ pub struct QuadGlobalsUniform {
 unsafe impl lambda::pod::PlainOldData for QuadGlobalsUniform {}
 ```
 
-The object uniform receives the simulated world offset. The shared camera
-layout provides the separate view-projection matrix. Together they match the
-shader interface.
+The object uniform conveys the height calculated by the simulation.
+The separate camera uniform converts the translated geometry into clip
+space for the current physical viewport.
 
 ### Step 4 — Quad Mesh and Render Pipeline <a name="step-4"></a>
 
-Create a centered quad mesh with the reference vertex attributes in
-`on_attach`. Initialize the camera from the physical target size. Build the
-object uniform and bind group at set 0, and include the camera layout at set 1
-when building the pipeline.
+As the quad falls, its local square geometry remains constant. Create this
+mesh once and use a uniform buffer to send the updated world height during
+each draw. A second binding gives the shader access to the shared camera.
+
+In `on_attach`, read the physical target size, create the camera, build the
+centered quad mesh, and construct the object uniform and group at set 0.
+When creating the pipeline, include the camera layout at set 1.
 
 ```rust
 fn on_attach(
@@ -493,15 +520,21 @@ fn on_attach(
 }
 ```
 
-The object uniform and camera binding are retained with the render resources.
-The cameras of other components have no effect on this scene. Implement
-`on_detach` as a successful no-op, as in the reference demo.
+The component can now reuse the mesh, object uniform, and camera binding
+throughout the simulation. This scene owns its camera, so its projection
+can be controlled independently. Implement `on_detach` as a successful
+no-op, as in the reference demo.
 
 ### Step 5 — Fixed-Timestep Update and Kinematics <a name="step-5"></a>
 
-Use a fixed timestep from the physics world to step the empty world and
-integrate velocity and position explicitly. Gravity and the manual bounce
-limit are in world units.
+Frame intervals vary with rendering speed. To integrate gravity consistently,
+accumulate elapsed frame time and advance the simulation in increments of
+the timestep configured on the physics world.
+
+For each tick, step the empty world, use gravity to integrate velocity, and
+use that velocity to update the quad's position. Clamp its center to the
+world-space floor limit and reverse the velocity with restitution when it
+crosses that height.
 
 ```rust
 fn on_update(
@@ -531,15 +564,21 @@ fn on_update(
 }
 ```
 
-This motion is independent of render size and uses the configured timestep.
-The floor is a numerical center-height limit, not a rendered object or a
-collider in the physics world.
+The floor limit produces a numerical bounce of the quad's center. Its value
+is independent of window dimensions, and the demo has no rendered floor or
+collider. The next tutorial uses rigid bodies to manage more of this state.
 
 ### Step 6 — Uniform Writes and Draw Commands <a name="step-6"></a>
 
-Prepare the fitted scene camera at set 1 before updating the object uniform.
-Store the current world-space height in `QuadGlobalsUniform.offset`. If the
-viewport is empty or camera preparation fails, skip the render pass.
+The simulation has calculated the next height, but the GPU still needs to
+receive that value before drawing. Write it to the object uniform so the
+vertex shader can translate the quad from its local origin. Prepare the
+shared camera for the physical viewport to make the resulting world
+position visible.
+
+Use the camera at set 1 and write the height to
+`QuadGlobalsUniform.offset`. Skip the render pass when the viewport or
+camera is unavailable.
 
 ```rust
 fn on_render(
@@ -594,14 +633,18 @@ fn on_render(
 }
 ```
 
-The render pass binds the camera once and the object group at set 0. The
-quad’s translation follows the fixed tick state and the camera projects it
-into the physical viewport. The shader applies both operations.
+The camera binding is shared for the pass and the object group at set 0
+provides the current translation. As the fixed ticks update the height, the
+shader projects that motion into the window.
 
 ### Step 7 — Resize Handling <a name="step-7"></a>
 
-Subscribe to window events and record the resized physical dimensions,
-including zero.
+A resize can change the number of pixels used to represent a world unit,
+but gravity and the bounce height describe the simulation itself. Record
+the physical dimensions for the camera without modifying the physics state.
+
+Subscribe to window events and store the reported dimensions, including
+zero.
 
 ```rust
 fn event_mask(&self) -> EventMask {
@@ -621,10 +664,15 @@ fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
 }
 ```
 
-The next frame refits the camera and keeps the same world-space simulation
-bounds. The camera suspends the render pass on a zero-sized viewport.
+The next frame prepares a view for those dimensions while the quad continues
+to fall and bounce within its existing world bounds. Camera preparation
+suspends rendering on a zero-sized viewport.
 
 ## Validation <a name="validation"></a>
+
+Observe the falling quad across window sizes to check that the camera changes
+the view independently of the fixed-tick motion. The focused test verifies
+the world-space bounce limit through resize.
 
 - Build: `cargo build -p lambda-demos-physics --bin physics_falling_quad`
 - Run: `cargo run -p lambda-demos-physics --bin physics_falling_quad`
@@ -649,12 +697,10 @@ bounds. The camera suspends the render pass on a zero-sized viewport.
 
 ## Conclusion <a name="conclusion"></a>
 
-This tutorial used the physics demo crate to implement a falling
-quad demo that uses a fixed-timestep accumulator loop. The implementation
-constructed a `PhysicsWorld2D` via its builder, stepped the physics world each
-tick, integrated kinematic motion using configured gravity and timestep values,
-and rendered motion by writing a world-space uniform offset consumed by
-the vertex shader and projected by the camera.
+The quad now follows fixed-timestep kinematics and displays its current
+height through a uniform buffer. Stepping the world and integrating motion
+remain independent of camera projection, so the same simulation behaves
+consistently as the window changes shape.
 
 ## Exercises <a name="exercises"></a>
 
@@ -677,6 +723,7 @@ the vertex shader and projected by the camera.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.2.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.2.0 (2026-12-22): Render world-space kinematic motion through the shared camera and preserve the floor height on resize.
 - 0.1.0 (2026-02-07): Initial draft aligned with
   `demos/physics/src/bin/physics_falling_quad.rs`.

@@ -3,13 +3,13 @@ title: "Offscreen Post: Render to a Texture and Sample to the Surface"
 document_id: "offscreen-post-tutorial-2025-12-29"
 status: "draft"
 created: "2025-12-29T00:00:00Z"
-last_updated: "2026-12-22T04:07:02Z"
-version: "0.3.0"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.3.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "f9b0bf57cec9d0c99c692a28558db312ef85aac2"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "offscreen", "render-targets", "multipass", "post-processing", "texture", "sampler", "wgpu", "rust"]
@@ -17,11 +17,14 @@ tags: ["tutorial", "graphics", "offscreen", "render-targets", "multipass", "post
 
 ## Overview <a name="overview"></a>
 
-This tutorial renders a triangle into an offscreen render target, then samples
-that target in a second pass to present the result on the window surface. The
-implementation demonstrates multi-pass rendering, an orthographic camera
-for the scene pass, bind groups for texture sampling, and resource
-replacement during window resize.
+Drawing a scene directly to the window is sufficient when the scene is ready
+for presentation. Effects that operate on the resulting image need access
+to the scene's rendered pixels before they reach the surface.
+
+Render a world-space triangle into an offscreen texture, then sample that
+texture in a second pass using a fullscreen quad. This divides camera-based
+scene rendering from image presentation and introduces the render targets
+and sampling resources that must follow the physical window size.
 
 Reference implementation: `demos/render/src/bin/offscreen_post.rs`.
 
@@ -81,6 +84,11 @@ Reference implementation: `demos/render/src/bin/offscreen_post.rs`.
 
 ## Data Flow <a name="data-flow"></a>
 
+The first pass draws scene geometry through the camera into a texture.
+The second pass treats that image as its input and presents it on the
+window. Both passes need compatible resource layouts, but only the first
+pass needs to project world-space geometry.
+
 ```
 Component::on_attach
   OffscreenTargetBuilder → offscreen target
@@ -93,13 +101,21 @@ Component::on_render
   Pass B (surface): color texture → fullscreen quad → surface
 ```
 
+When the physical target changes, replace the offscreen resources before
+drawing either pass and prepare the camera using the new target dimensions.
+
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Imports and Shader Sources <a name="step-1"></a>
 
-Import the render APIs and shared demo camera. The scene pass reuses
-`demos/render/src/shaders/triangle.vert`, which declares the camera at set 0,
-binding 0, and `crates/lambda-rs/assets/shaders/triangle.frag`.
+The first pass needs the same world-to-clip transform used by the Basic
+Triangle demo. Reuse its shader interface and the shared camera so the
+scene can retain its proportions in the offscreen target.
+
+Import the rendering APIs and camera. Use the vertex shader from
+`demos/render/src/shaders/triangle.vert` with its camera at set 0, binding 0,
+and the fragment shader from
+`crates/lambda-rs/assets/shaders/triangle.frag`.
 
 ```rust
 use lambda::{
@@ -157,9 +173,10 @@ use lambda::{
 use lambda_demos_render::camera::SceneCamera;
 ```
 
-The post vertex shader uses clip-space position directly because its job is
-to present the already projected scene. Invert the Y texture coordinate so
-texture row zero maps to the top of the rendered image.
+Once the triangle has been projected into a texture, the post pass must
+display the resulting image across the full surface. Define its vertex
+positions in clip space and invert the Y texture coordinate so texture
+row zero is displayed at the top of the image.
 
 ```rust
 const POST_VERTEX_SHADER_SOURCE: &str = r#"
@@ -192,13 +209,20 @@ void main() {
 "#;
 ```
 
-The post fragment shader samples the rendered texture at set 0, binding 1
-with the sampler at binding 2. Each pipeline uses its own set 0 layout.
+The post fragment shader samples from set 0, binding 1, using the sampler
+at binding 2. These resources belong to the post pipeline's set 0, while
+the scene pipeline's set 0 supplies the camera.
 
 ### Step 2 — Component State <a name="step-2"></a>
 
-Define the component with separate scene and post resources. Store one scene
-camera and keep the post layout to rebuild its sampling group on resize.
+Two passes depend on resources with different purposes and lifetimes.
+The scene pipeline needs a camera and an offscreen destination, while the
+post pipeline needs a group that samples the resulting color texture.
+Resizing can change that texture and therefore the sampling group must be
+recreated alongside it.
+
+Store the two sets of resource IDs, one scene camera, and the post bind
+group layout in the component.
 
 ```rust
 pub struct OffscreenPostExample {
@@ -224,14 +248,15 @@ pub struct OffscreenPostExample {
 }
 ```
 
-Resource IDs identify attached resources. The camera binding prepares only
-the scene pass.
+The retained layout allows the sampling group to be rebuilt for a different
+color texture. The camera binding stays available to prepare the first pass.
 
 ### Step 3 — Compile Shaders in `Default` <a name="step-3"></a>
 
-Compile the scene and post shaders in `Default`. Use the scene vertex
-shader from the demo shader directory and the fragment shader from the
-workspace asset directory.
+Each pass executes its own shaders, so both shader pairs must be compiled
+before the corresponding pipelines can be built. Create the four shader
+objects in `Default` using the scene vertex source from the demo shader
+directory and fragment source from the workspace asset directory.
 
 ```rust
 impl Default for OffscreenPostExample {
@@ -292,15 +317,20 @@ impl Default for OffscreenPostExample {
 }
 ```
 
-The camera and resource IDs begin unset. Physical dimensions begin at zero
-and will be initialized on attachment.
+The camera and resource IDs begin unset and physical dimensions begin at
+zero. The runtime's attachment callback initializes them after the renderer
+is available.
 
 ### Step 4 — Implement `Component` and Build Resources <a name="step-4"></a>
 
-In `on_attach`, create the offscreen target at the current physical surface
-size, then build a scene pipeline with the camera layout. Build the post
-pipeline separately with the sampled texture and sampler layout. Use the
-quad mesh helper from Step 5.
+Pass A must produce a texture that Pass B can read. Create an offscreen
+target at the physical surface size, and use its color texture when
+constructing the sampling group. The two pipelines have different interfaces:
+the scene pipeline needs the camera layout, and the post pipeline needs
+the texture and sampler layout.
+
+Build these resources during `on_attach` and use the quad mesh helper from
+Step 5 for the second pass.
 
 ```rust
 fn on_attach(
@@ -406,16 +436,21 @@ fn on_attach(
 }
 ```
 
-The registered offscreen color texture is available to the sampling bind
-group, and both pipelines have compatible layouts. `on_detach` and `on_update`
-return `Ok(ComponentResult::Success)` in the reference demo. Event and render
-callbacks are described in Steps 6 and 7.
+The first pass can now write to the offscreen color texture and the sampling
+group can read that texture during the second. In the reference demo,
+`on_detach` and `on_update` return `Ok(ComponentResult::Success)`. The
+render and event callbacks in Steps 6 and 7 handle the frame and resize
+operations.
 
 ### Step 5 — Fullscreen Quad Mesh <a name="step-5"></a>
 
-Create a fullscreen quad with coordinates from −1 to +1 in clip space. The
-color attribute carries texture coordinates used by the post vertex shader.
-Add this associated helper to `impl OffscreenPostExample`.
+The second pass must cover the surface with the completed scene image.
+A fullscreen quad spanning −1 to +1 in clip space provides that coverage.
+Its texture coordinates identify which part of the offscreen image each
+fragment should sample.
+
+Add the following mesh helper to `impl OffscreenPostExample`. Use the color
+attribute to carry the texture coordinates expected by the post vertex shader.
 
 ```rust
 fn build_fullscreen_quad_mesh() -> Mesh {
@@ -487,16 +522,20 @@ fn build_fullscreen_quad_mesh() -> Mesh {
 }
 ```
 
-The quad covers the post pass viewport and samples the entire scene texture.
-It is already in clip space, so changing the camera affects only the triangle
-rendered in pass A.
+The quad fills the post pass viewport and samples the entire scene image.
+The camera can change the triangle's placement in Pass A while Pass B
+continues to present the complete texture.
 
 ### Step 6 — Record Commands in `on_render` <a name="step-6"></a>
 
-Check for an empty physical target or missing resources. Resize the offscreen
-target when needed, and prepare the camera against the target’s resulting
-size (not a stale window extent). The surface pass uses the current surface
-rectangle and its own sampling group.
+The post pass depends on the scene texture produced during the same frame.
+If the physical target changes size, the offscreen texture and its sampling
+group must agree before Pass A writes and Pass B reads. Preparing the camera
+for an old size would also produce an incorrect projection.
+
+Check the physical dimensions and required resources, replace the offscreen
+target when necessary, and prepare the scene camera for the resulting
+target size. Use the current surface rectangle for the post pass.
 
 ```rust
 fn on_render(
@@ -576,15 +615,22 @@ fn on_render(
 }
 ```
 
-In pass A, `BeginRenderPassTo` selects the offscreen color destination. Bind
-camera set 0 and draw the triangle. In pass B, `BeginRenderPass` selects the
-window surface. Bind the texture group at set 0 and draw the six-vertex
-fullscreen quad without another projection. Either an invalid target or an
-unsuccessful update suppresses both passes.
+In Pass A, `BeginRenderPassTo` selects the offscreen destination, the
+camera group at set 0 supplies its projection, and the draw renders the
+triangle. In Pass B, `BeginRenderPass` selects the window surface and the
+post pipeline's set 0 supplies the scene texture and sampler to the
+six-vertex quad. A failure during target or camera preparation suppresses
+both passes until a later frame can produce a valid image.
 
 ### Step 7 — Resize Events and Resource Replacement <a name="step-7"></a>
 
-Subscribe to window events and preserve physical sizes, including zero.
+If the window grows or shrinks, the offscreen texture from the previous
+frame may have the wrong dimensions. Continuing to sample it could stretch
+the image or leave the camera working with inconsistent viewport bounds.
+
+Subscribe to window events and keep the reported physical dimensions.
+Preserve zero dimensions so rendering can suspend while the window target
+is unavailable.
 
 ```rust
 fn event_mask(&self) -> EventMask {
@@ -600,10 +646,14 @@ fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
 }
 ```
 
-`on_render` avoids recording commands until dimensions are usable. Add the
-following associated function in `impl OffscreenPostExample`. It compares the
-actual target size to the surface size, builds the replacement target and
-sampling group, then replaces the group before the target.
+During rendering, a usable size may require both a replacement target and
+a replacement sampling group. The existing resource IDs identify these
+objects in the render commands, so retain the IDs while updating their
+contents.
+
+Add the following helper to `impl OffscreenPostExample`. Compare the
+actual target dimensions with the surface, build the replacement resources,
+and replace the sampling group before the target.
 
 ```rust
 fn resize_target(
@@ -642,13 +692,16 @@ fn resize_target(
 }
 ```
 
-This retains the stable resource IDs while the data behind them changes. Any
-failure propagates to `on_render`, which skips both passes and retries on a
-later frame. The camera refits to the replacement target before the next draw.
+Both passes continue to reference stable resource IDs. A failure propagates
+to `on_render`, which skips the frame and retries later. After a successful
+replacement, the camera prepares the new offscreen target before the scene
+is drawn.
 
 ### Step 8 — Main Entry Point <a name="step-8"></a>
 
-Start the runtime using the reference entry point.
+The two passes and their resize handling are implemented. Register the
+component with a windowed runtime so it can create the resources, receive
+window events, and record both passes each frame.
 
 ```rust
 fn main() {
@@ -667,10 +720,15 @@ fn main() {
 }
 ```
 
-The application renders the scene into an offscreen texture and presents the
-sampled result on the window surface.
+The runtime now renders the world-space scene into the offscreen texture
+and presents that image on the surface. The camera affects the scene, while
+the fullscreen quad presents the result.
 
 ## Validation <a name="validation"></a>
+
+Compare the post-processed image with the directly rendered triangle.
+Matching orientation and proportions verify that the first pass projects
+the scene and the second pass presents its texture correctly.
 
 - Build: `cargo build -p lambda-demos-render --bin offscreen_post`
 - Run: `cargo run -p lambda-demos-render --bin offscreen_post`
@@ -692,10 +750,10 @@ sampled result on the window surface.
 
 ## Conclusion <a name="conclusion"></a>
 
-This tutorial demonstrates a minimal multi-pass post path in `lambda-rs`:
-render into an offscreen texture, then sample that texture to the surface using
-a fullscreen quad and a bind group. The world-space camera is applied once
-while drawing the scene.
+The scene is rendered into an offscreen texture before being presented on
+the surface. This creates an opportunity for the second pass to process
+the rendered image. The first pass controls world-space camera projection,
+and the second controls image sampling and presentation.
 
 ## Exercises <a name="exercises"></a>
 
@@ -721,6 +779,7 @@ while drawing the scene.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.3.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.3.0 (2026-12-22): Apply the camera only to the offscreen scene and update target replacement and sampling orientation.
 - 0.2.2 (2026-02-05): Update demo commands and reference paths for `demos/`.
 - 0.2.1 (2026-01-16): Replace `on_event` resize handling with `event_mask()` and `on_window_event`.

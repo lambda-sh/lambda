@@ -3,13 +3,13 @@ title: "Reflective Floor: Stencil‑Masked Planar Reflections"
 document_id: "reflective-room-tutorial-2025-11-17"
 status: "draft"
 created: "2025-11-17T00:00:00Z"
-last_updated: "2026-12-22T04:24:51Z"
-version: "0.5.0"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.5.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c4985cb0dcc0956078463b22a65db87aaecbe347"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "stencil", "depth", "msaa", "mirror", "3d", "immediates", "wgpu", "rust"]
@@ -17,7 +17,17 @@ tags: ["tutorial", "graphics", "stencil", "depth", "msaa", "mirror", "3d", "imme
 
 ## Overview <a name="overview"></a>
 
-This tutorial builds a reflective floor using the stencil buffer with an optional depth test and 4× multi‑sample anti‑aliasing (MSAA). The scene renders in four phases: a floor mask into stencil, a mirrored cube clipped by the mask, a translucent lit floor surface, and a normal cube above the plane. The camera looks down at a moderate angle so the reflection is clearly visible.
+A mirrored copy of a cube can create the appearance of a floor reflection,
+but drawing that copy alone would let parts of it appear wherever they
+project onto the window. The reflection must be visible only within the
+floor's shape.
+
+Use the stencil buffer to mark the floor region, draw the mirrored cube
+inside that region, blend a translucent floor over it, and draw the normal
+cube above the plane. Optional depth testing and 4× multi-sample
+anti-aliasing (MSAA) allow the visibility and edge behavior to be explored.
+The perspective camera looks down at a moderate angle so the reflection is
+clearly visible.
 
 Reference implementation: `demos/render/src/bin/reflective_room.rs`.
 
@@ -75,6 +85,12 @@ Reference implementation: `demos/render/src/bin/reflective_room.rs`.
 
 ## Data Flow <a name="data-flow"></a>
 
+The reflection depends on the order of the draws. First mark the projected
+floor region in stencil. Then use that stencil value to restrict the
+reflected cube, blend the floor surface over it, and render the normal cube.
+Each model requires its own transform, but all must use the same camera
+projection to remain aligned.
+
 ```
 CPU meshes, elapsed time, toggles and physical surface size
   → PerspectiveView + inverse pitch → view-projection
@@ -87,13 +103,21 @@ Optional mask pass: depth/stencil only, write stencil = 1 where floor covers
     → normal cube (depth testing according to settings)
 ```
 
+The mask and color passes use that same perspective viewport and compatible
+depth-stencil and multisample settings.
+
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Runtime and Component Skeleton <a name="step-1"></a>
 
-Store the meshes, shaders, registered pass/pipeline IDs, physical surface
-size, elapsed motion time, and camera/floor settings. The demo uses the
-shared perspective adapter `PerspectiveView` and public `Camera` trait.
+A reflective scene uses several pipelines and draws, each with its own
+geometry and render state. The component must retain these resources and
+track the settings that can change their configuration, including stencil,
+depth, and multisampling.
+
+Store the meshes, shaders, resource IDs, elapsed time, physical dimensions,
+and camera and floor settings. Import the shared perspective adapter
+`PerspectiveView` and the public `Camera` trait.
 
 ```rust
 use lambda::{
@@ -238,9 +262,11 @@ impl Default for ReflectiveRoomExample {
 }
 ```
 
-`Default` configures the initial camera pose and render toggles. On attachment,
-read the physical surface dimensions and build resources using the same
-`rebuild_resources` path used when changing render settings.
+The default constructor defines the initial camera pose and render toggles.
+Changing depth, stencil, or sample count can require new pass and pipeline
+resources, so use the same `rebuild_resources` method at attachment and
+when those settings change. Obtain the physical surface dimensions during
+attachment.
 
 ```rust
 fn on_attach(
@@ -263,7 +289,8 @@ fn on_attach(
 }
 ```
 
-Register the component with the runtime.
+Register the component with the runtime so the application can build
+resources and update its animation and controls.
 
 ```rust
 fn main() {
@@ -283,14 +310,18 @@ fn main() {
 }
 ```
 
-The runtime initializes the component and starts the frame loop.
+The runtime starts the frame loop with the configured view and render
+settings.
 
 ### Step 2 — Shaders and Immediates <a name="step-2"></a>
 
+The floor, normal cube, and reflected cube have different model transforms,
+but must appear in the same perspective view. Send the combined
+model-view-projection (MVP) and model matrices as per-draw immediates so
+each can provide its geometry transformation and transformed normals.
+
 Define one vertex shader and two fragment shaders in `reflective_room.rs`.
-The immediate block carries the model-view-projection (MVP) matrix and the
-model matrix. The shader transforms positions and rotates normals into
-world space. The translucent floor is shaded separately from the cube.
+Use a separate translucent floor shader to control the surface's appearance.
 
 ```rust
 const VERTEX_SHADER_SOURCE: &str = r#"
@@ -352,7 +383,9 @@ void main() {
 // (No extra fragment shaders needed; the floor mask uses a vertex-only pipeline.)
 ```
 
-The following structure and word conversion helper mirror the GLSL layout.
+The immediate block determines how each shader draw receives its matrices.
+Mirror the GLSL layout in Rust and define a helper for converting the record
+into words consumed by the immediate command.
 
 ```rust
 #[repr(C)]
@@ -372,20 +405,24 @@ pub fn immediate_data_to_words(immediate_data: &ImmediateData) -> &[u32] {
 }
 ```
 
-The same vertex shader and immediate-data layout are shared by the floor
-mask, reflected cube, floor overlay and normal cube.
+All four drawing phases now share the vertex shader and immediate-data
+layout. Their transforms and fragment shaders determine the different visual
+roles of the mask, reflected cube, floor, and normal cube.
 
 ### Step 3 — Meshes: Cube and Floor <a name="step-3"></a>
 
-Use the `build_unit_cube_mesh` and `build_floor_quad_mesh` helpers in the
-reference binary to create a unit cube (36 vertices) and a flat floor
-(six vertices). The floor lies in the XZ plane and the cube is centered at
-its own origin. The render-time model transformations position them.
+The floor must describe the same region in the stencil mask and the
+visible floor overlay. The reflected cube must also reuse the normal
+cube's geometry so the mirrored image matches its shape.
+
+Use `build_unit_cube_mesh` and `build_floor_quad_mesh` from the reference
+binary to construct the 36-vertex cube and six-vertex floor. The floor lies
+in the XZ plane, and the cube is centered at its local origin. Per-draw
+model transforms will position them.
 
 Define `rebuild_resources` as an associated method taking `&mut self` and
 `&mut RenderContext` and returning `Result<(), String>`. Clear the rebuild
-flag at the start. Retain the meshes and use their attributes in the render
-pipelines. Steps 3–8 make up the method body.
+flag and retain the meshes. Steps 3–8 form its method body.
 
 ```rust
 self.needs_rebuild = false;
@@ -402,15 +439,20 @@ let floor_mesh = self.floor_mesh.as_ref().unwrap();
 let immediate_data_size = std::mem::size_of::<ImmediateData>() as u32;
 ```
 
-The mask and floor-visual pipelines use the floor mesh. The normal and
-reflected pipelines use the cube mesh. Both provide vertex positions and
-normals at the shader’s declared locations.
+The mask and floor-visual pipelines reuse the floor mesh, while the normal
+and reflected cube pipelines reuse the cube mesh. Each supplies the
+position and normal locations required by the vertex shader.
 
 ### Step 4 — Render Passes: Mask and Color <a name="step-4"></a>
 
-In `rebuild_resources`, create an optional mask pass that clears stencil
-and depth and omits color. Create a color pass with appropriate depth and
-stencil load/clear operations. Both use the selected multisample count.
+The color pass needs access to the stencil values produced by the earlier
+floor mask. Those values must survive the transition between passes.
+Configure a mask pass with stencil and depth cleared and no color target.
+Configure a color pass whose load and clear operations preserve the mask
+when stencil is enabled.
+
+Create both pass descriptions in `rebuild_resources` using the selected
+multisample count.
 
 ```rust
 // Build pass descriptions locally first
@@ -452,14 +494,18 @@ let rp_color_desc = rp_color_builder.build(
 );
 ```
 
-When stencil is disabled the mask pass is omitted. If stencil is enabled
-and depth testing disabled, a depth-stencil attachment is still required.
+Disabling stencil omits the mask pass. Enabling stencil still requires a
+depth-stencil attachment even if depth testing is disabled, because the
+color pass must read the floor mask from that attachment.
 
 ### Step 5 — Pipeline: Floor Mask (Stencil Write) <a name="step-5"></a>
 
-Build the mask pipeline only when stencil is enabled. It writes 1 to the
-stencil buffer where the floor renders, uses no fragment shader, and avoids
-depth writes and face culling.
+The GPU needs to identify which screen pixels correspond to the floor.
+Draw the floor's geometry into stencil using the same camera as the scene.
+Write a stencil value of 1 wherever the floor is rasterized.
+
+Build the mask pipeline only when stencil is enabled. Configure it to write
+stencil without a fragment shader, depth writes, or face culling.
 
 ```rust
 // Floor mask pipeline (stencil write)
@@ -515,15 +561,20 @@ self.pipe_floor_mask = if self.stencil_enabled {
 };
 ```
 
-The mask pipeline is attached for the later stencil-only pass. Its immediate
-MVP uses the same camera as the color pass.
+The projected floor now defines the stencil region available to the color
+pass. Using the same camera for the two passes ensures that the mask follows
+the floor whenever the view changes.
 
 ### Step 6 — Pipeline: Reflected Cube (Stencil Test) <a name="step-6"></a>
 
-Build the reflected cube pipeline only when stencil is enabled. Use the
-stencil-equal test and front-face culling to account for the mirror’s reversed
-winding. Skip depth writes and use `Always` depth comparison for the
-reflection, which is confined by the floor mask.
+The reflected cube should be rasterized only where the floor mask contains
+1. Mirroring also reverses the cube's vertex winding, which changes which
+faces are treated as front-facing by the GPU.
+
+Create a reflection pipeline when stencil is enabled. Use the stencil-equal
+test and front-face culling to accommodate the mirrored winding. Skip
+depth writes and use an `Always` depth comparison for the reflected cube
+because the stencil mask defines its visible region.
 
 ```rust
 // Reflected cube pipeline
@@ -581,14 +632,18 @@ self.pipe_reflected = if self.stencil_enabled {
 // No unmasked reflection pipeline in production example.
 ```
 
-The pipeline reads the mask without modifying it and shades the reflected
-cube with the lit fragment shader.
+The reflection draw can now shade the mirrored cube using the lit fragment
+shader while preserving the floor's stencil mask.
 
 ### Step 7 — Pipeline: Floor Visual (Tinted) <a name="step-7"></a>
 
-Create a translucent floor pipeline using alpha blending. Configure depth
-state according to the current toggles, and retain the floor geometry and
-immediate-data layout.
+A reflection alone would give the impression of a perfect mirror. Blending
+a tinted, translucent floor over the reflected cube makes the floor surface
+visible while allowing the reflected image to show through.
+
+Create the floor pipeline with alpha blending and depth state appropriate
+to the current toggles. Use the floor mesh and the existing immediate-data
+layout.
 
 ```rust
 // Floor visual pipeline
@@ -629,14 +684,19 @@ let floor_pipe = floor_builder.build(
 self.pipe_floor_visual = Some(render_context.attach_pipeline(floor_pipe));
 ```
 
-The floor overlay is drawn after the reflection. Mirror mode skips this
-visual draw while keeping the stencil mask.
+The overlay is drawn after the reflection, combining the tinted floor with
+the pixels already rendered. Mirror mode skips the visual overlay while
+retaining the stencil mask and reflection.
 
 ### Step 8 — Pipeline: Normal Cube <a name="step-8"></a>
 
+The scene also needs the original cube above the floor. This draw represents
+normal geometry and should use its ordinary winding and the selected depth
+test settings.
+
 Configure the normal cube pipeline with back-face culling and conditional
-depth testing. Attach the pass descriptions after creating the pipelines,
-then complete `rebuild_resources`.
+depth testing. Attach the pass descriptions after creating the pipelines to
+finish `rebuild_resources`.
 
 ```rust
 // Normal cube pipeline
@@ -689,21 +749,29 @@ logging::info!(
 return Ok(());
 ```
 
-The pass IDs and pipeline IDs are used in the draw sequence. MSAA, stencil
-and depth settings select compatible pipeline and pass descriptions.
+The resource IDs now identify the pipelines and passes used in the frame.
+Their configurations share the selected MSAA, stencil, and depth settings so
+the GPU can use them together.
 
 ### Step 9 — Per‑Frame Transforms and Reflection <a name="step-9"></a>
 
-At the start of `on_render`, rebuild pass and pipeline resources if a toggle
-requires it. Create `PerspectiveView` using `SimpleCamera` and physical
-surface dimensions. Its `with_view_rotation` applies inverse pitch about the
-translated camera center. Use `Camera::view_projection_matrix()` for every
-model; empty dimensions skip the pass.
+A reflection must respond to changes in viewpoint exactly as the original
+cube and floor do. If any of these objects uses a different view or
+projection, the mirrored image can appear disconnected from the surface.
 
-The cube model uses translation, rotation and scale in the canonical order.
-For reflection in a plane through the origin, use `R = I − 2 n n^T` with
-unit normal `n` derived from the floor tilt. Multiply the reflected model by
-the same view-projection used for the normal cube and floor.
+At the start of `on_render`, rebuild resources if a render setting changed.
+Create `PerspectiveView` from `SimpleCamera` and the physical surface
+dimensions. Apply inverse camera pitch through `with_view_rotation` so the
+view rotates about the camera center, and use
+`Camera::view_projection_matrix()` for every model. Skip the draw if the
+physical dimensions are empty.
+
+The normal cube model composes translation, rotation, and scale. To mirror
+that model across a plane through the origin, apply the reflection matrix
+`R = I − 2 n n^T`, using the unit normal `n` derived from the floor tilt.
+For a horizontal floor this reverses the cube's vertical position about
+the plane. Multiply the reflected model and the floor model by the same
+view-projection as the normal cube.
 
 ```rust
 if self.needs_rebuild {
@@ -783,17 +851,22 @@ model_floor = lambda::math::matrix::rotate_matrix(
 let floor_to_clip = view_projection.multiply(&model_floor);
 ```
 
-The camera viewport and the shared view-projection keep the reflection
-aligned when the camera pitch or physical aspect ratio changes. Each model
-continues to carry independent geometry transforms.
+The three model-to-clip transforms now use one viewport and perspective
+camera. This keeps the reflection aligned with the floor as the camera
+pitch or physical aspect ratio changes, while each object's model describes
+its own placement.
 
 ### Step 10 — Record Commands and Draw Order <a name="step-10"></a>
 
-Continue the `on_render` method by recording the optional floor mask pass,
-then the color pass. Draw the reflected cube if stencil is enabled, the
-translucent floor if mirror mode is off, and finally the normal cube. Bind
-immediate matrices with a single transpose for each matrix and use the same
-camera viewport for both passes.
+The stencil buffer restricts the reflection only after the floor mask has
+been written. In the color pass, drawing the floor before the reflection
+would also change how alpha blending combines their colors.
+
+Continue `on_render` with the optional mask pass, followed by the color
+pass. Draw the reflected cube when stencil is enabled, blend the floor if
+mirror mode is off, and then draw the normal cube. Supply the two immediate
+matrices for each draw, transposing each once, and use the camera viewport
+for both passes.
 
 ```rust
 let mut cmds: Vec<RenderCommand> = Vec::new();
@@ -926,16 +999,22 @@ cmds.push(RenderCommand::EndRenderPass);
 return cmds;
 ```
 
-The mask pass creates the reflection region. The color pass uses the mask
-for the reflection, blends the floor overlay, and draws the normal cube.
-The view-projection travels through the existing per-draw immediates; no
-separate camera bind group is introduced.
+The mask identifies the region where the reflected cube can appear, the
+floor blends over that image, and the normal cube supplies the geometry
+above the plane. Each draw receives the shared view-projection through
+its own combined immediate matrix.
 
 ### Step 11 — Input, MSAA/Depth/Stencil Toggles, and Resize <a name="step-11"></a>
 
-Implement event callbacks for physical resize and the existing controls.
-`M` toggles MSAA, `S` toggles stencil and `D` toggles depth, marking resources
-for rebuild. `F` toggles mirror mode and `I`/`K` adjust camera pitch in turns.
+Changing the depth, stencil, or multisample settings can affect which
+attachments and pipelines are compatible. Changing the camera pitch or
+physical surface dimensions instead affects the view used to compute the
+next frame.
+
+Implement the event callbacks so `M` toggles MSAA, `S` toggles stencil,
+and `D` toggles depth, marking resources for rebuild. Use `F` to toggle
+mirror mode and `I`/`K` to adjust camera pitch in turns. Store the physical
+dimensions on resize.
 
 ```rust
 fn event_mask(&self) -> EventMask {
@@ -1013,11 +1092,16 @@ fn on_update(
 }
 ```
 
-The next frame applies the requested projection and render settings. The
-camera pitch remains in the allowed range and resize uses the actual physical
-dimensions.
+The next frame applies changed render settings and prepares a perspective
+view for the actual surface. The pitch stays within its allowed range so
+the floor and its reflection remain viewable as the camera angle changes.
 
 ## Validation <a name="validation"></a>
+
+Observe the floor as the cube rotates and the camera pitch changes. The
+reflected geometry should remain within the projected floor region. The
+render settings make it possible to inspect the roles of the stencil mask,
+floor overlay, depth state, and multisampling.
 
 - Build: `cargo build -p lambda-demos-render --bin reflective_room`
 - Run: `cargo run -p lambda-demos-render --bin reflective_room`
@@ -1042,7 +1126,10 @@ dimensions.
 
 ## Conclusion <a name="conclusion"></a>
 
-The reflective floor combines a simple stencil mask with an optional depth test and MSAA to produce a convincing planar reflection. The draw order and precise stencil state are critical: write the mask first, draw the mirrored geometry with a strict stencil test, render a translucent floor, and then render normal scene geometry.
+The reflective scene now uses a floor mask to constrain where the mirrored
+cube appears. Drawing the reflection, blending the floor, and rendering the
+normal cube in that order creates the planar effect. A common perspective
+camera keeps those phases aligned as the scene rotates or the view changes.
 
 ## Putting It Together <a name="putting-it-together"></a>
 
@@ -1060,6 +1147,7 @@ The reflective floor combines a simple stencil mask with an optional depth test 
 
 ## Changelog <a name="changelog"></a>
 
+- 0.5.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.5.0 (2026-12-22): Share the perspective view across normal, reflected and floor models and align render toggles.
 - 2026-02-05, 0.4.5: Update demo commands and reference paths for `demos/`.
 - 2026-01-16, 0.4.3: Normalize event handler terminology.

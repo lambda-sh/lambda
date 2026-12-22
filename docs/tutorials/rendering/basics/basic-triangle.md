@@ -3,13 +3,13 @@ title: "Basic Triangle: Vertex‑Only Draw"
 document_id: "basic-triangle-tutorial-2025-12-16"
 status: "draft"
 created: "2025-12-16T00:00:00Z"
-last_updated: "2026-12-22T03:59:22Z"
-version: "0.3.0"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.3.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "6b25b115e3182a7c34653503904fce153cea27c8"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "triangle", "rust", "wgpu"]
@@ -17,11 +17,16 @@ tags: ["tutorial", "graphics", "triangle", "rust", "wgpu"]
 
 ## Overview <a name="overview"></a>
 
-This tutorial renders a single 2D triangle using a vertex shader that derives
-positions from `gl_VertexIndex`. The implementation uses no vertex buffers and
-demonstrates a render pass, pipeline, and shared orthographic camera in
-`lambda-rs`. The camera uniform preserves the triangle’s proportions when
-the physical surface changes size.
+A windowed graphics application needs a way to render geometry on screen.
+A single triangle is enough to learn how Lambda moves from shader code to a
+graphics processing unit (GPU) draw
+without introducing the additional work of creating and uploading vertex
+buffers.
+
+Build a triangle whose vertex shader generates positions using
+`gl_VertexIndex`. Give the scene an orthographic camera so the triangle stays
+centered and proportional as the window changes size. This establishes the
+render pass, pipeline, and camera setup used by later tutorials.
 
 Reference implementation: `demos/render/src/bin/triangle.rs`.
 
@@ -71,10 +76,12 @@ Reference implementation: `demos/render/src/bin/triangle.rs`.
 
 ## Data Flow <a name="data-flow"></a>
 
-- The CPU builds shaders, camera binding, and pipeline once in `on_attach`.
-- `on_render` prepares a physical viewport and issues the camera bind command.
-- The GPU generates world positions from `gl_VertexIndex` and projects them
-  into clip space using the camera uniform.
+The triangle's shape is defined in the vertex shader, but the GPU still needs
+to know where that shape should appear in the window. Prepare the shaders,
+pipeline, and camera binding during attachment. Each frame, prepare the view
+for the current physical viewport before issuing the draw. The vertex shader
+uses the shared view-projection matrix to transform its world positions into
+clip space.
 
 ```
 Component::on_attach
@@ -85,13 +92,20 @@ Component::on_render
     → SetBindGroup (camera) → Draw → EndRenderPass
 ```
 
+This division allows the camera to respond to a change in window size while
+the shaders and pipeline remain available for the next frame.
+
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Runtime and Component Skeleton <a name="step-1"></a>
 
-Create an `ApplicationRuntime` and register `DemoComponent`. The component
-owns its shader objects, render resource IDs, a scene camera, and physical
-surface dimensions.
+A component must retain enough state to render a frame whenever Lambda calls
+it. Shaders and GPU resources can outlive an individual frame, while the
+window dimensions can change with each resize.
+
+Create a `DemoComponent` to hold the compiled shaders, render resource IDs,
+the shared scene camera, and the physical surface dimensions. Register it
+with an `ApplicationRuntime` so Lambda can drive its lifecycle.
 
 ```rust
 use lambda::{
@@ -136,9 +150,13 @@ pub struct DemoComponent {
 }
 ```
 
-The `SceneCamera` import refers to the demo helper. Initialize `camera`, `render_pass_id`, and `render_pipeline_id` to `None` and
-both dimensions to zero in `Default`. Load the shaders in Step 3. The runtime
-creates the window and invokes the component’s lifecycle methods.
+At construction time, the runtime has yet to attach the component to the
+renderer. Initialize `camera`, `render_pass_id`, and `render_pipeline_id` to
+`None` and both dimensions to zero in `Default`. The `SceneCamera` import
+provides the demo's reusable camera helper. Load the shaders in Step 3.
+
+Configure the runtime next so it can create a window and invoke attachment,
+update, and rendering callbacks.
 
 ```rust
 fn main() {
@@ -160,14 +178,22 @@ fn main() {
 }
 ```
 
-The requested window dimensions describe the logical window. The render
-context supplies the actual physical pixel dimensions once attached.
+The requested 1200 × 600 window dimensions are logical dimensions. On a
+high-density display the actual render target may have more pixels, so the
+component will obtain its physical dimensions from the render context after
+attachment.
 
 ### Step 2 — Vertex and Fragment Shaders <a name="step-2"></a>
 
-Create `demos/render/src/shaders/triangle.vert`. The vertex shader derives
-world coordinates from `gl_VertexIndex` and uses the view-projection matrix
-at set 0, binding 0 to place them in clip space.
+A triangle requires three vertex positions. For this small example, the
+vertex shader can generate all three using `gl_VertexIndex`, which identifies
+the vertex within the draw. The coordinates define the shape in world space.
+The shader must also project them into the coordinate system the GPU can
+render.
+
+Create `demos/render/src/shaders/triangle.vert`. Declare a camera uniform at
+set 0, binding 0, and multiply each selected position by its view-projection
+matrix.
 
 ```glsl
 #version 450
@@ -187,15 +213,19 @@ void main() {
 }
 ```
 
-The draw still needs only three implicit vertices. The fragment shader in
-`crates/lambda-rs/assets/shaders/triangle.frag` supplies a constant color.
-The camera uses a uniform buffer, even though the pipeline has no vertex
-buffers.
+With a draw of three vertices, the shader produces a triangle using the
+positions array alone. The fragment shader in
+`crates/lambda-rs/assets/shaders/triangle.frag` supplies its constant color.
+The camera uniform is the only buffer this pipeline needs. Step 4 connects that uniform to the shader.
 
 ### Step 3 — Compile Shaders with `ShaderBuilder` <a name="step-3"></a>
 
-Load the demo’s vertex shader relative to `demos/render/src/bin/triangle.rs`
-and the shared fragment shader relative to the demo crate manifest.
+The shader text defines how to compute vertices and fragments. The render
+pipeline requires compiled shaders before it can execute those instructions.
+
+Load the vertex shader relative to `demos/render/src/bin/triangle.rs` and the
+shared fragment shader relative to the demo crate manifest. Compile both with
+`ShaderBuilder` during component construction.
 
 ```rust
 let triangle_vertex = VirtualShader::Source {
@@ -222,24 +252,25 @@ let vs = builder.build(triangle_vertex);
 let fs = builder.build(triangle_fragment);
 ```
 
-Store the resulting `vs` and `fs` shaders as `vertex_shader` and
-`fragment_shader` in `Default`. They will be passed to the pipeline builder
-when the runtime calls `on_attach`.
+Store `vs` and `fs` as `vertex_shader` and `fragment_shader` in `Default` so
+`on_attach` can use them to construct a pipeline after the GPU is available.
 
 ### Step 4 — Build Render Pass and Pipeline <a name="step-4"></a>
 
-World coordinates describe the scene independently of the window. Clip
-coordinates describe the region the GPU can render. The orthographic camera
-projects the first into the second while maintaining equal pixel scale on
-both axes.
+Consider what happens when rendering our triangle in an 800 × 600 window.
+If we pass the vertex positions directly into clip space, the horizontal and
+vertical axes scale differently. Resizing the window can therefore distort
+the triangle.
 
-The demos share `SceneCamera` from `demos/shared/camera.rs`, exported by
-`lambda_demos_render::camera` and `lambda_demos_physics::camera`. It uses the
-public `Camera2DBuilder` to frame a two-unit square centered at the world
-origin. Zoom is half the shorter viewport dimension, measured in physical
-pixels per world unit. For example, in an 800 × 600 viewport one world unit
-spans 300 pixels; in a 600 × 800 viewport it also spans 300 pixels. The
-longer axis reveals more of the scene.
+To solve this, we need to establish a consistent relationship between world
+units and screen pixels. Use the public `Camera2DBuilder` to create an
+orthographic camera whose zoom is determined by the shorter physical
+dimension of the viewport. The calculation frames a two-unit square centered
+at the world origin.
+
+The demos share this calculation through `SceneCamera` in
+`demos/shared/camera.rs`, exported by `lambda_demos_render::camera` and
+`lambda_demos_physics::camera`.
 
 ```rust
 pub fn fitted_camera(viewport: &Viewport) -> Result<Camera2D, Camera2DError> {
@@ -248,16 +279,23 @@ pub fn fitted_camera(viewport: &Viewport) -> Result<Camera2D, Camera2DError> {
 }
 ```
 
-`SceneCamera` owns a public `CameraBinding`. The binding supplies a single
-vertex-stage uniform at binding 0. It allocates the buffer and bind group
-once, uploads a camera’s view-projection matrix when the view changes, and
-returns the bind command for the chosen set index. See the
-[camera specification](../../../specs/rendering/camera-2d.md) for the public
-interface and matrix conventions.
+For an 800 × 600 viewport, this calculation produces a zoom of 300 physical
+pixels per world unit. Resizing to 600 × 800 produces the same zoom, allowing
+the triangle to maintain its proportions in either orientation. The longer
+axis reveals more of the scene.
 
-Create the binding before building the pipeline in `on_attach`. Initialize
-the physical dimensions from `surface_size()` and include the new layout at
-set 0, which matches the shader. Disable culling for consistent visibility.
+The vertex shader needs access to the resulting view-projection matrix. To
+provide that access, `SceneCamera` owns a public `CameraBinding`. The binding
+allocates a uniform buffer and bind group once, then uploads a different
+matrix as the view changes. Its layout exposes a vertex-stage uniform at
+binding 0, and the helper returns a bind command for the selected set index.
+See the [camera specification](../../../specs/rendering/camera-2d.md) for the
+public interface and matrix conventions.
+
+Create the camera in `on_attach` after obtaining the physical dimensions with
+`surface_size()`. Include its layout at set 0 when constructing the pipeline
+so it matches the shader declaration. Disable back-face culling because the
+triangle's vertices are clockwise.
 
 ```rust
 fn on_attach(
@@ -296,16 +334,21 @@ fn on_attach(
 }
 ```
 
-Resource IDs identify the registered pass and pipeline. The component
-retains the camera so all subsequent draws can reuse its binding.
+Registering the render pass and pipeline gives the component resource IDs
+with which to select them during a frame. Retain the camera alongside those
+IDs so each subsequent draw can use the same uniform binding.
 
 ### Step 5 — Issue Render Commands <a name="step-5"></a>
 
-Build a viewport from the stored physical dimensions and prepare the
-camera before beginning the pass. `prepare` returns the viewport and a bind
-command, or `None` for an empty viewport or failed upload. The helper caches
-the last successfully uploaded viewport and retries failed uploads on later
-frames.
+The pipeline is ready to render, but the viewport and projection must agree
+with the dimensions of the current surface. If the window changes size, the
+camera may need to upload a new matrix before the triangle can be drawn.
+
+Build a physical viewport and call `SceneCamera::prepare` before recording
+the pass. It returns the viewport and camera bind command after a successful
+preparation. An empty viewport or failed upload returns `None`, allowing the
+next frame to retry without issuing an invalid draw. The helper caches the
+last successfully uploaded viewport to avoid rewriting an unchanged matrix.
 
 ```rust
 fn on_render(
@@ -345,15 +388,20 @@ fn on_render(
 }
 ```
 
-`BeginRenderPass` establishes the viewport and scissor. Select the pipeline,
-bind its camera group, and issue the three-vertex draw. If drawing is
-suspended, return an empty command list.
+The command order mirrors the data the draw needs. Begin the pass to
+establish the viewport and scissor, select the pipeline, bind the camera
+uniform, and request three vertices. Return an empty command list when
+preparation fails so rendering can resume with a valid target.
 
 ### Step 6 — Handle Window Resize <a name="step-6"></a>
 
-Subscribe to window and keyboard events. Use the physical dimensions in
-`WindowEvent::Resize` directly, including zero when the target is suspended.
-The reference component also logs keyboard events for debugging.
+The previous step uses the stored dimensions to prepare the camera. When a
+user resizes the window, those dimensions must follow the physical render
+target. A minimized window can also temporarily report zero size.
+
+Subscribe to window and keyboard events, and store the width and height from
+`WindowEvent::Resize` directly, including zero. The reference component logs
+keyboard events to make it easier to observe runtime input.
 
 ```rust
 fn event_mask(&self) -> EventMask {
@@ -399,10 +447,16 @@ fn on_keyboard_event(&mut self, event: &Key) -> Result<(), String> {
 }
 ```
 
-The next `on_render` prepares a camera for the resized target without
-changing geometry. When usable dimensions return, the draw resumes.
+On the next `on_render`, the new dimensions drive both the viewport and the
+camera. The same three world-space vertices still define the triangle. When a
+zero-sized target becomes usable again, preparation succeeds and drawing
+resumes.
 
 ## Validation <a name="validation"></a>
+
+To verify that the camera preserves the triangle's shape, compare the scene
+in windows with different aspect ratios. The resize and restore checks also
+exercise camera preparation when the surface changes size.
 
 - Build: `cargo build -p lambda-demos-render --bin triangle`
 - Run: `cargo run -p lambda-demos-render --bin triangle`
@@ -423,9 +477,11 @@ changing geometry. When usable dimensions return, the draw resumes.
 
 ## Conclusion <a name="conclusion"></a>
 
-This tutorial demonstrates how to draw implicit vertices through a shared
-orthographic camera. The pipeline and camera binding remain reusable while
-the physical viewport and projection change with the window.
+A three-vertex draw now works in windows of different shapes and sizes. The
+vertex shader defines the triangle in world space, the shared camera
+maintains its proportions, and the render pass and pipeline provide the GPU
+state needed to draw it. This separation is the starting point for rendering
+multiple objects through the same camera in the next tutorial.
 
 ## Exercises <a name="exercises"></a>
 
@@ -450,6 +506,7 @@ the physical viewport and projection change with the window.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.3.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.3.0 (2026-12-22): Project the demo through the shared orthographic camera and document physical viewport handling.
 - 0.2.4 (2026-02-05): Update demo commands and reference paths for `demos/`.
 - 0.2.3 (2026-01-16): Normalize event handler terminology.
