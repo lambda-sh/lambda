@@ -1493,6 +1493,20 @@ impl Sink for Capture {
       }
       return Ok::<_, SessionError>((catalog.entries, catalog.error));
     });
+    let rolling = self.history.take().map(|mut history| {
+      history.poll(
+        self.summary.elapsed_ns,
+        false,
+        true,
+        Output {
+          root: &self.directory,
+          summary: &self.summary,
+          names: &self.names,
+          gpu_enabled: self.source.is_some(),
+        },
+      );
+      return history.finish(&mut self.summary);
+    });
     let enabled = self
       .publisher
       .as_ref()
@@ -1527,20 +1541,9 @@ impl Sink for Capture {
           }
           return publication.map_err(failure);
         }
-        if let Some(history) = &mut self.history {
-          history.poll(
-            self.summary.elapsed_ns,
-            false,
-            true,
-            Output {
-              root: &self.directory,
-              summary: &self.summary,
-              names: &self.names,
-              gpu_enabled: self.source.is_some(),
-            },
-          );
-          let publication = history.finish();
-          let captures = history.captures()?;
+        if let Some(outcome) = rolling {
+          let catalog = outcome?;
+          let captures = catalog.entries;
           self.summary.capture_count = captures.len();
           if let Some(publisher) = &mut self.publisher {
             self.summary.scopes = publisher.final_scope_totals();
@@ -1553,7 +1556,9 @@ impl Sink for Capture {
           }
           let directory =
             trace::save_summary(&self.directory, &self.summary, captures)?;
-          publication?;
+          if let Some(error) = catalog.error {
+            return Err(error);
+          }
           return Ok(directory);
         }
         self.summary.capture_count = 1;

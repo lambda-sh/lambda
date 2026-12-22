@@ -2,12 +2,9 @@
 //! immutable. A later overlap can still extend the same logical capture.
 
 use super::{
-  write_window,
   Entry,
   History,
-  Outcome,
   Output,
-  Pending,
   SessionError,
   VecDeque,
   Window,
@@ -102,12 +99,8 @@ pub(super) struct Automatic {
   /// Only the latest tail can overlap a future request because trigger
   /// times increase and the history duration stays fixed.
   last_completed: Option<CompletedPart>,
-  /// Publication strategy shared with manual history saves.
-  publisher: Writer,
-  /// Outstanding publication whose result must be collected before reuse.
-  writer: Option<Pending<Outcome>>,
   /// Capture failure retained for finalization.
-  error: Option<SessionError>,
+  pub(super) error: Option<SessionError>,
 }
 
 impl History {
@@ -137,10 +130,10 @@ impl History {
           false,
           output.gpu_enabled,
           output,
-          &mut self.number,
+          &mut self.writer,
         );
       } else if part.reasons.len() == self.limit {
-        automatic.seal(hitch.at_ns, true, true, output, &mut self.number);
+        automatic.seal(hitch.at_ns, true, true, output, &mut self.writer);
       }
     }
     if automatic.error.is_some() {
@@ -156,7 +149,8 @@ impl History {
     let previous = automatic
       .last_completed
       .filter(|part| requested_start < i128::from(part.end_ns));
-    let capture = previous.map_or_else(|| self.number + 1, |part| part.capture);
+    let capture =
+      previous.map_or_else(|| self.writer.number + 1, |part| part.capture);
     let covered = previous.map_or(0, |part| part.end_ns);
     let start = hitch
       .at_ns
@@ -196,20 +190,6 @@ impl History {
 }
 
 impl Automatic {
-  /// Share any prestarted writer with explicit rolling saves.
-  ///
-  /// # Arguments
-  /// - `publisher` - Writer shared with explicit history saves.
-  ///
-  /// # Returns
-  /// An idle automatic capture state using the supplied writer.
-  pub(super) fn new(publisher: Writer) -> Self {
-    return Self {
-      publisher,
-      ..Self::default()
-    };
-  }
-
   /// Split full detail on the consumer. Equal timestamps can straddle
   /// parts, so each part owns distinct records within the logical range.
   ///
@@ -217,13 +197,13 @@ impl Automatic {
   /// - `entry` - Observation to include if it falls inside the active part.
   /// - `limit` - Maximum number of observations per part.
   /// - `output` - Session context used when publishing a full part.
-  /// - `number` - Last allocated capture number, advanced on publication.
+  /// - `writer` - Ordered queue shared by all saves.
   pub(super) fn observe(
     &mut self,
     entry: &Entry,
     limit: usize,
     output: Output<'_>,
-    number: &mut u64,
+    writer: &mut Writer,
   ) {
     let Some(part) = &self.active else { return };
     let time = entry.time();
@@ -231,7 +211,7 @@ impl Automatic {
       return;
     }
     if part.items.len() == limit {
-      self.seal(time, true, true, output, number);
+      self.seal(time, true, true, output, writer);
     }
     if let Some(part) = &mut self.active {
       part.items.push_back(entry.clone());
@@ -246,59 +226,41 @@ impl Automatic {
   /// - `pending` - Whether device results may still arrive.
   /// - `finished` - Whether shutdown requires closing the tail early.
   /// - `output` - Session context for the completed part.
-  /// - `number` - Shared sequence advanced when sealing the part.
+  /// - `writer` - Ordered queue shared by all saves.
   pub(super) fn poll(
     &mut self,
     now: u64,
     pending: bool,
     finished: bool,
     output: Output<'_>,
-    number: &mut u64,
+    writer: &mut Writer,
   ) {
     if let Some(part) = &self.active {
       if finished || now >= part.end {
-        self.seal(now.min(part.end), false, pending, output, number);
+        self.seal(now.min(part.end), false, pending, output, writer);
       }
     }
   }
 
-  /// Hand off at most one part at a time. Only the background consumer
-  /// joins the prior writer. Producers always use their bounded rings.
+  /// Queue a completed part without waiting for earlier disk writes.
   ///
   /// # Arguments
   /// - `boundary` - Exclusive end of this part in session nanoseconds.
   /// - `split` - Whether to continue the capture in another part.
   /// - `pending` - Whether outstanding device results may be missing.
   /// - `output` - Publication context for the current recording.
-  /// - `number` - Shared sequence used to assign the next part number.
+  /// - `writer` - Ordered queue shared by all saves.
   fn seal(
     &mut self,
     boundary: u64,
     split: bool,
     pending: bool,
     output: Output<'_>,
-    number: &mut u64,
+    writer: &mut Writer,
   ) {
     let Some(mut part) = self.active.take() else {
       return;
     };
-    if let Err(error) = self.finish() {
-      self.error = Some(error);
-      return;
-    }
-    let Ok(names) = output.names.lock().map(|values| values.clone()) else {
-      self.error = Some(SessionError::Invalid("thread registry unavailable"));
-      return;
-    };
-
-    *number += 1;
-    let summary = output.summary.clone();
-    let directory = output
-      .root
-      .join(summary.session.0.to_string())
-      .join("captures")
-      .join(number.to_string());
-
     let items = std::mem::take(&mut part.items);
     // A late device result may have an earlier timestamp than an event
     // already in the part. Preserve all accepted records across a split.
@@ -327,9 +289,14 @@ impl Automatic {
       }),
     };
 
+    let capacity = items.capacity();
+    if let Err((_, error)) = writer.submit(output, items, window, None) {
+      self.error = Some(error);
+      return;
+    }
     if split {
-      part.previous_part = Some(*number);
-      if part.items.try_reserve_exact(items.capacity()).is_ok() {
+      part.previous_part = Some(writer.number);
+      if part.items.try_reserve_exact(capacity).is_ok() {
         self.active = Some(part);
       } else {
         self.error = Some(SessionError::Invalid(
@@ -339,36 +306,9 @@ impl Automatic {
     } else {
       self.last_completed = Some(CompletedPart {
         capture: part.capture,
-        number: *number,
+        number: writer.number,
         end_ns: part.end,
       });
     }
-
-    let catalog = self.publisher.1.clone();
-    match self.publisher.submit("lambda-hitch", move || {
-      return write_window(
-        &catalog, &directory, summary, &names, items, window,
-      );
-    }) {
-      Ok(worker) => self.writer = Some(worker),
-      Err(cause) => self.error = Some(SessionError::Recorder(cause)),
-    }
-  }
-
-  /// Report a failed part while allowing publication of the session summary.
-  ///
-  /// # Returns
-  /// Success after the final automatic writer completes.
-  ///
-  /// # Errors
-  /// Reports a worker failure or an error retained while saving a part.
-  pub(super) fn finish(&mut self) -> Result<(), SessionError> {
-    if let Some(writer) = self.writer.take() {
-      writer.finish()??;
-    }
-    if let Some(error) = self.error.take() {
-      return Err(error);
-    }
-    return Ok(());
   }
 }

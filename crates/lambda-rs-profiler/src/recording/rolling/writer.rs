@@ -1,123 +1,348 @@
-//! Keep capture writers out of allocator measurements. Normal sessions can
-//! start a thread on demand. Heap sessions reuse one prepared worker so Rust
-//! never needs to initialize a new writer thread inside the measured window.
+//! One ordered writer owns all capture files and their completed descriptors.
 
-use std::thread::JoinHandle;
+use std::{
+  sync::mpsc::TrySendError,
+  thread::JoinHandle,
+};
 
 use super::{
   sync_channel,
+  write_window,
+  BTreeMap,
+  Entry,
+  Output,
+  PathBuf,
   Receiver,
   RecorderError,
+  Request,
   SessionError,
+  Summary,
   SyncSender,
+  ThreadId,
+  Timestamp,
+  VecDeque,
+  Window,
 };
-use crate::recording::spawn_worker;
+use crate::{
+  recording::{
+    loss,
+    spawn_worker,
+  },
+  CaptureEntry,
+  Gap,
+  Stream,
+};
 
-type Job = Box<dyn FnOnce() + Send>;
+/// Bound the number of frozen parts retained during a storage stall.
+const WAITING: usize = 8;
 
-/// Pair an optional prestarted worker queue with the shared capture catalog.
-#[derive(Clone, Default)]
-pub(super) struct Writer(Option<SyncSender<Job>>, pub(super) super::Catalog);
+/// Immutable input for one explicit save or automatic part.
+struct Job {
+  /// Directory numbered in submission order.
+  directory: PathBuf,
+  /// Definitions and coverage at the time the part was sealed.
+  summary: Summary,
+  /// Producer labels frozen with this window.
+  names: BTreeMap<ThreadId, String>,
+  /// Observations limited to one history buffer.
+  items: VecDeque<Entry>,
+  /// Bounds and links to earlier parts, if any.
+  window: Window,
+  /// Explicit completion handle, absent for automatic recordings.
+  request: Option<Request>,
+}
 
-/// Background publication with a result owned by the recorder consumer.
-pub(super) enum Pending<Value> {
-  /// Result owned by a dedicated writer thread started for this save.
-  Spawned(JoinHandle<Value>),
-  /// Reply from the session's prestarted writer, used during heap tracking.
-  Queued(Receiver<Value>),
+/// Completed files remain available even when a later part fails.
+#[derive(Default)]
+pub(in crate::recording) struct Catalog {
+  /// Successfully published descriptors sorted by session time at shutdown.
+  pub(in crate::recording) entries: Vec<CaptureEntry>,
+  /// First automatic failure. Later parts cannot link across a failed write.
+  pub(in crate::recording) error: Option<SessionError>,
+}
+
+/// Single consumer endpoint shared by explicit saves and automatic captures.
+pub(super) struct Writer {
+  /// Last accepted part number, including explicit saves.
+  pub(super) number: u64,
+  /// Bounded handoff to the session worker.
+  queue: SyncSender<Box<Job>>,
+  /// Joined only after the consumer has drained the last producer.
+  worker: JoinHandle<Catalog>,
+  /// Observations rejected while the worker was unavailable.
+  losses: Vec<Gap>,
 }
 
 impl Writer {
-  /// Reserve at most one manual window and one automatic part. Each source
-  /// completes its previous publication before it submits another job.
+  /// Start the storage worker before the measured interval.
   ///
   /// # Arguments
-  /// - `heap` - Whether the writer needs a prestarted worker isolated from heap
-  ///   tracking.
+  /// - `heap` - Wait for heap accounting isolation before returning.
   ///
   /// # Returns
-  /// A publisher and its shared catalog, with a dedicated worker when
-  /// requested.
+  /// A bounded queue and the worker that owns its catalog.
   ///
   /// # Errors
-  /// Reports failure to start the isolated worker.
+  /// Reports failure to start the worker.
   pub(super) fn prepare(heap: bool) -> Result<Self, SessionError> {
-    if !heap {
-      return Ok(Self::default());
-    }
-    let (submit, jobs) = sync_channel::<Job>(2);
-    spawn_worker("lambda-capture", true, move || {
-      while let Ok(job) = jobs.recv() {
-        job();
-      }
+    let (queue, jobs) = sync_channel(WAITING);
+    let worker = spawn_worker("lambda-capture", heap, move || {
+      return publish(jobs);
     })
     .map_err(SessionError::Recorder)?;
-    return Ok(Self(Some(submit), super::Catalog::default()));
+
+    return Ok(Self {
+      number: 0,
+      queue,
+      worker,
+      losses: Vec::new(),
+    });
   }
 
-  /// Submit from the consumer only. A disconnected queue drops the job
-  /// and its completion sender, allowing waiting readers to detect failure.
+  /// Transfer a frozen window without waiting for disk or earlier jobs.
   ///
   /// # Arguments
-  /// - `name` - Thread name used when the job needs its own worker.
-  /// - `write` - Publication task that owns the frozen capture.
+  /// - `output` - Recording root, summary and registered thread names.
+  /// - `items` - Bounded observations owned by the window.
+  /// - `window` - Clipped interval and automatic links.
+  /// - `request` - Explicit completion, if a caller requested the save.
   ///
   /// # Returns
-  /// A pending result for a queued or newly spawned job.
+  /// Success once the job has a permanent sequence number.
   ///
   /// # Errors
-  /// Reports a worker startup failure or a full or disconnected submission
-  /// queue.
-  pub(super) fn submit<Value: Send + 'static>(
-    &self,
-    name: &str,
-    write: impl FnOnce() -> Value + Send + 'static,
-  ) -> Result<Pending<Value>, RecorderError> {
-    let Some(worker) = &self.0 else {
-      return spawn_worker(name, false, write).map(Pending::Spawned);
+  /// Returns the completion and failure on a registry or queue error.
+  pub(super) fn submit(
+    &mut self,
+    output: Output<'_>,
+    items: VecDeque<Entry>,
+    window: Window,
+    request: Option<Request>,
+  ) -> Result<(), (Option<Request>, SessionError)> {
+    let Ok(names) = output.names.lock().map(|names| names.clone()) else {
+      return Err((
+        request,
+        SessionError::Invalid("thread registry unavailable"),
+      ));
     };
-    let (reply, result) = sync_channel(1);
-    worker
-      .try_send(Box::new(move || {
-        let _ = reply.send(write());
-      }))
-      .map_err(|_| RecorderError::ConsumerFailed)?;
-    return Ok(Pending::Queued(result));
+    let number = self.number + 1;
+    let directory = output
+      .root
+      .join(output.summary.session.0.to_string())
+      .join("captures")
+      .join(number.to_string());
+    let job = Box::new(Job {
+      directory,
+      summary: output.summary.clone(),
+      names,
+      items,
+      window,
+      request,
+    });
+    if let Err(rejected) = self.queue.try_send(job) {
+      let (job, cause) = match rejected {
+        TrySendError::Full(job) => (
+          job,
+          SessionError::Invalid(
+            "capture writer queue full, reduce detail or save less often",
+          ),
+        ),
+        TrySendError::Disconnected(job) => {
+          (job, SessionError::Recorder(RecorderError::ConsumerFailed))
+        }
+      };
+      for item in job.items {
+        let time = Timestamp(item.time());
+        let (thread, stream) = match item {
+          Entry::Host(thread, event, _) => (thread, event.stream),
+          Entry::Device(pass) => (pass.thread, Stream::Gpu),
+        };
+        loss::record(
+          &mut self.losses,
+          Gap {
+            thread,
+            stream,
+            first: time,
+            last: time,
+            count: 1,
+            reason: None,
+          },
+        );
+      }
+      return Err((job.request, cause));
+    }
+    self.number = number;
+    return Ok(());
+  }
+
+  /// Close admission and drain every accepted window in order.
+  ///
+  /// # Arguments
+  /// - `summary` - Final recording receiving any rejected observations.
+  ///
+  /// # Returns
+  /// Completed files and any automatic storage failure.
+  ///
+  /// # Errors
+  /// Reports a worker panic during publication.
+  pub(super) fn finish(
+    self,
+    summary: &mut Summary,
+  ) -> Result<Catalog, SessionError> {
+    drop(self.queue);
+    for gap in self.losses {
+      loss::record(&mut summary.gaps, gap);
+    }
+    let mut catalog = self
+      .worker
+      .join()
+      .map_err(|_| SessionError::Recorder(RecorderError::ConsumerFailed))?;
+    catalog.entries.sort_by_key(|entry| entry.start_ns);
+    return Ok(catalog);
   }
 }
 
-impl<Value> Pending<Value> {
-  /// Wait on the consumer during finalization or between linked parts.
-  ///
-  /// # Returns
-  /// The completed publication task's return value.
-  ///
-  /// # Errors
-  /// Reports a worker panic or a disconnected completion channel.
-  pub(super) fn finish(self) -> Result<Value, SessionError> {
-    let failed = SessionError::Recorder(RecorderError::ConsumerFailed);
-    return match self {
-      Self::Spawned(worker) => worker.join().map_err(|_| failed),
-      Self::Queued(result) => result.recv().map_err(|_| failed),
-    };
+/// Publish in order so a linked part can never precede its predecessor.
+///
+/// # Arguments
+/// - `jobs` - Frozen saves until the recorder closes admission.
+///
+/// # Returns
+/// The catalog of completed writes and the first automatic failure.
+fn publish(jobs: Receiver<Box<Job>>) -> Catalog {
+  #[cfg(test)]
+  assert!(crate::recording::is_recorder_thread());
+  let mut catalog = Catalog::default();
+  for job in jobs {
+    if job.request.is_none() && catalog.error.is_some() {
+      continue;
+    }
+    let result = write_window(
+      &mut catalog.entries,
+      &job.directory,
+      job.summary,
+      &job.names,
+      job.items,
+      job.window,
+    );
+    if let Some(request) = job.request {
+      request.complete(result);
+    } else if let Err(error) = result {
+      catalog.error = Some(error);
+    }
   }
+  return catalog;
 }
 
 #[cfg(test)]
 mod tests {
-  use super::*;
+  use std::time::Duration;
 
-  /// A rolling save and a subsequent hitch must share the already excluded
-  /// worker so neither creates thread-local storage during heap capture.
+  use super::{
+    super::{
+      History,
+      HistoryLimits,
+      Hitch,
+      HitchBasis,
+      SessionClock,
+    },
+    *,
+  };
+  use crate::{
+    event::{
+      Event,
+      Payload,
+    },
+    FrameId,
+    MetricId,
+  };
+
+  /// Stalled storage must leave collection running, reject overflow with
+  /// exact timestamps and drain accepted parts on the isolated heap worker.
   #[test]
-  fn heap_windows_reuse_an_internal_thread() {
-    let writer = Writer::prepare(true).unwrap();
-    let identify = || {
-      assert!(crate::recording::is_recorder_thread());
-      return std::thread::current().id();
+  fn stalled_storage_keeps_collecting_and_preserves_accepted_parts() {
+    let root = std::env::temp_dir()
+      .join(format!("lambda-stalled-parts-{}", std::process::id()));
+    let mut summary = Summary::read(
+      include_bytes!("../../../tests/fixtures/summary.json").as_slice(),
+    )
+    .unwrap();
+    let names = Default::default();
+    let output = Output {
+      root: &root,
+      summary: &summary,
+      names: &names,
+      gpu_enabled: false,
     };
-    let manual = writer.submit("lambda-capture", identify).unwrap();
-    let automatic = writer.clone().submit("lambda-hitch", identify).unwrap();
-    assert_eq!(manual.finish().unwrap(), automatic.finish().unwrap());
+    let (mut history, handle) = History::prepare(
+      HistoryLimits {
+        duration: Duration::from_secs(1),
+        bytes: 4096,
+      },
+      1,
+      SessionClock::new(None),
+      true,
+    )
+    .unwrap();
+
+    // Withhold delivery until collection has filled the entire queue.
+    let (queue, waiting) = sync_channel(2);
+    let delivery = std::mem::replace(&mut history.writer.queue, queue);
+    history.trigger(
+      Hitch {
+        frame: FrameId(1),
+        at_ns: 1,
+        interval_ns: 1,
+        measured_ns: 1,
+        threshold_ns: 1,
+        basis: HitchBasis::Interval,
+        tail_ns: 100,
+      },
+      output,
+    );
+    for time in 1..=5 {
+      history.event(
+        ThreadId(1),
+        Event {
+          time: Timestamp(time),
+          metric: MetricId(3),
+          frame: Some(FrameId(1)),
+          payload: Payload::Scope {
+            id: crate::ScopeId(time),
+            parent: None,
+            start: Timestamp(time - 1),
+            child_count: 0,
+            component: None,
+          },
+          stream: Stream::Application,
+        },
+        output,
+      );
+    }
+    assert_eq!(history.writer.number, 2);
+    assert_eq!(history.entries.back().unwrap().time(), 5);
+    assert_eq!(history.writer.losses.len(), 1);
+    assert_eq!(history.writer.losses[0].first, Timestamp(3));
+
+    while handle.clock.elapsed_ns() <= 5 {
+      std::thread::yield_now();
+    }
+    let save = handle.save_recent().unwrap();
+    history.poll(6, false, true, output);
+    assert!(save.is_finished());
+    assert!(save.wait().unwrap_err().to_string().contains("queue full"));
+
+    history.writer.queue = delivery;
+    for job in waiting {
+      history.writer.queue.send(job).unwrap();
+    }
+
+    let catalog = history.finish(&mut summary).unwrap();
+    assert_eq!(catalog.entries.len(), 2);
+    assert!(catalog.error.unwrap().to_string().contains("queue full"));
+    assert_eq!(summary.gaps[0].last, Timestamp(3));
+    assert_eq!(summary.gaps[0].count, 1);
+    assert_eq!(summary.gaps[1].first, Timestamp(5));
+    std::fs::remove_dir_all(root).unwrap();
   }
 }

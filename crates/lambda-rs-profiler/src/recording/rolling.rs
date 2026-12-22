@@ -38,10 +38,7 @@ pub use automatic::{
   Hitch,
   HitchBasis,
 };
-use writer::{
-  Pending,
-  Writer,
-};
+use writer::Writer;
 
 use super::{
   trace,
@@ -297,10 +294,6 @@ impl Frozen {
   }
 }
 
-/// Only background writers add completed descriptors. No event payloads
-/// are retained by the index after a rolling save.
-type Catalog = Arc<std::sync::Mutex<Vec<crate::CaptureEntry>>>;
-
 /// All mutable history is private to the recording worker.
 pub(super) struct History {
   /// State for grouping threshold crossings into linked capture parts.
@@ -317,18 +310,14 @@ pub(super) struct History {
   duration_ns: u64,
   /// Earliest eligible session nanosecond after expiry or eviction.
   floor: u64,
-  /// Sequence used to identify capture directories within the session.
-  number: u64,
   /// Admission flag shared by the consumer and manual save handle.
   busy: Arc<AtomicBool>,
   /// Incoming save requests from the recording owner.
   requests: Receiver<Request>,
   /// Window held for an accepted manual request awaiting late data.
   frozen: Option<Frozen>,
-  /// Writer shared by the session's manual and automatic captures.
-  publisher: Writer,
-  /// Outstanding manual publication, joined before reusing its resources.
-  writer: Option<Pending<()>>,
+  /// Ordered publication shared by explicit saves and automatic parts.
+  writer: Writer,
 }
 
 impl History {
@@ -375,22 +364,19 @@ impl History {
       busy: busy.clone(),
       queue,
     };
-    let publisher = Writer::prepare(prepare_heap)?;
     return Ok((
       Self {
-        automatic: Automatic::new(publisher.clone()),
-        publisher,
+        automatic: Automatic::default(),
         entries,
         next_ordinal: 0,
         peak: 0,
         limit,
         duration_ns: config.duration.as_nanos() as u64,
         floor: 0,
-        number: 0,
         busy,
         requests,
         frozen: None,
-        writer: None,
+        writer: Writer::prepare(prepare_heap)?,
       },
       handle,
     ));
@@ -456,7 +442,7 @@ impl History {
   fn push(&mut self, entry: Entry, output: Output<'_>) {
     self
       .automatic
-      .observe(&entry, self.limit, output, &mut self.number);
+      .observe(&entry, self.limit, output, &mut self.writer);
     self.accept();
     if let Some(frozen) = &mut self.frozen {
       frozen.include(&entry, self.limit);
@@ -528,15 +514,9 @@ impl History {
     self.automatic.watermark = now;
     self
       .automatic
-      .poll(watermark, pending, finished, output, &mut self.number);
+      .poll(watermark, pending, finished, output, &mut self.writer);
     self.expire(watermark);
 
-    let Output {
-      root,
-      summary,
-      names,
-      ..
-    } = output;
     let Some(frozen) = &mut self.frozen else {
       return;
     };
@@ -551,79 +531,41 @@ impl History {
     let Some(frozen) = self.frozen.take() else {
       return;
     };
-    let names = match names.lock() {
-      Ok(values) => values.clone(),
-      Err(_) => {
-        frozen
-          .request
-          .complete(Err(SessionError::Invalid("thread registry unavailable")));
-        return;
-      }
+    let end = frozen.request.end;
+    let window = Window {
+      requested_start_ns: frozen.requested_start,
+      requested_end_ns: end,
+      actual_start_ns: frozen.start,
+      actual_end_ns: end,
+      gpu_pending: pending,
+      automatic: None,
     };
-
-    self.number += 1;
-    let directory = root
-      .join(summary.session.0.to_string())
-      .join("captures")
-      .join(self.number.to_string());
-    let summary = summary.clone();
-    let catalog = self.publisher.1.clone();
-
-    self.writer = self
-      .publisher
-      .submit("lambda-capture", move || {
-        let end = frozen.request.end;
-        let result = write_window(
-          &catalog,
-          &directory,
-          summary,
-          &names,
-          frozen.items,
-          Window {
-            requested_start_ns: frozen.requested_start,
-            requested_end_ns: end,
-            actual_start_ns: frozen.start,
-            actual_end_ns: end,
-            gpu_pending: pending,
-            automatic: None,
-          },
-        );
-        frozen.request.complete(result);
-      })
-      .ok();
-  }
-
-  /// Read the completed file list after joining the writers.
-  ///
-  /// # Returns
-  /// Completed capture entries taken from the shared catalog.
-  ///
-  /// # Errors
-  /// Reports an unavailable capture index.
-  pub(super) fn captures(
-    &self,
-  ) -> Result<Vec<crate::CaptureEntry>, SessionError> {
-    let mut catalog = self
-      .publisher
-      .1
-      .lock()
-      .map_err(|_| SessionError::Invalid("capture index unavailable"))?;
-    catalog.sort_by_key(|entry| entry.start_ns);
-    return Ok(std::mem::take(&mut *catalog));
-  }
-
-  /// Complete an accepted save before final session publication.
-  ///
-  /// # Returns
-  /// Success after joining the explicit and automatic publication workers.
-  ///
-  /// # Errors
-  /// Reports a failed worker or an automatic capture failure.
-  pub(super) fn finish(&mut self) -> Result<(), SessionError> {
-    if let Some(writer) = self.writer.take() {
-      writer.finish()?;
+    if let Err((Some(request), error)) =
+      self
+        .writer
+        .submit(output, frozen.items, window, Some(frozen.request))
+    {
+      request.complete(Err(error));
     }
-    return self.automatic.finish();
+  }
+
+  /// Wait for accepted saves only after the final producer sweep.
+  ///
+  /// # Arguments
+  /// - `summary` - Session data receiving any unsaved capture intervals.
+  ///
+  /// # Returns
+  /// Completed descriptors and the earliest automatic publication failure.
+  ///
+  /// # Errors
+  /// Reports a worker panic that prevented recovery of its catalog.
+  pub(super) fn finish(
+    self,
+    summary: &mut Summary,
+  ) -> Result<writer::Catalog, SessionError> {
+    let mut catalog = self.writer.finish(summary)?;
+    catalog.error = catalog.error.or(self.automatic.error);
+    return Ok(catalog);
   }
 }
 
@@ -661,7 +603,7 @@ pub(super) struct Window {
 /// Serialize an isolated copy, keeping its original session and frame links.
 ///
 /// # Arguments
-/// - `catalog` - Shared index to update after publication.
+/// - `catalog` - Writer-owned index to update after publication.
 /// - `directory` - Numbered capture directory.
 /// - `summary` - Session summary to restrict to the window.
 /// - `names` - Producer names used to label trace tracks.
@@ -675,13 +617,18 @@ pub(super) struct Window {
 /// Reports an invalid directory, trace write failure or unavailable or full
 /// index.
 fn write_window(
-  catalog: &Catalog,
+  catalog: &mut Vec<crate::CaptureEntry>,
   directory: &Path,
   mut summary: Summary,
   names: &BTreeMap<ThreadId, String>,
   items: VecDeque<Entry>,
   window: Window,
 ) -> Outcome {
+  if catalog.len() >= crate::session::INDEX_LIMIT {
+    return Err(SessionError::Invalid(
+      "capture index full, start a new session",
+    ));
+  }
   let start = window.actual_start_ns;
   let end = window.actual_end_ns;
   let mut events = Vec::new();
@@ -740,15 +687,7 @@ fn write_window(
     Some(&window),
   )?;
 
-  let mut entries = catalog
-    .lock()
-    .map_err(|_| SessionError::Invalid("capture index unavailable"))?;
-  if entries.len() >= crate::session::INDEX_LIMIT {
-    return Err(SessionError::Invalid(
-      "capture index full, start a new session",
-    ));
-  }
-  entries.push(entry);
+  catalog.push(entry);
   return Ok(directory.to_owned());
 }
 
