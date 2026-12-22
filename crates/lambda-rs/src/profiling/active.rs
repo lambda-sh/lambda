@@ -624,6 +624,17 @@ pub(super) fn detach() {
   }
 }
 
+/// Reuse the calling thread's recording when entering a runtime.
+///
+/// # Returns
+/// A clone of the owner handle. A registered worker cannot claim ownership.
+pub(super) fn owner() -> Option<Profiler> {
+  return with_state(|state| {
+    return (!state.worker).then(|| state.owner.clone());
+  })
+  .flatten();
+}
+
 /// Only the attached owner can submit a save for this recording.
 ///
 /// # Arguments

@@ -1,11 +1,18 @@
 //! Record engine work and application measurements on one timeline.
 //!
-//! # Attach a profiler to an application
+//! # Launch an existing application
 //!
-//! Enable `profiling` on `lambda-rs` for standard instrumentation. Attach
-//! the handle before building the runtime so the renderer can negotiate
-//! supported pass timestamps. The runtime owns launch recordings and
-//! finalizes them on exit. Keep a clone to inspect live snapshots.
+//! Enable `profiling` or individual probes and set `LAMBDA_PROFILE=manual`
+//! to record from runtime startup to shutdown without any code changes.
+//! Set `LAMBDA_PROFILE_DETAIL=render,gpu` with the matching detail features
+//! to inspect command and draw timings. An implicit `rolling` launch saves
+//! its final window. Without a launch mode the runtime remains idle.
+//!
+//! # Attach a profiler for application control
+//!
+//! An attached profiler takes precedence over implicit configuration.
+//! The caller starts and stops manual sessions. Keep a clone to inspect
+//! live snapshots or save rolling windows during play.
 //!
 //! ```no_run
 //! use lambda::{
@@ -99,6 +106,8 @@ pub use launch::{
   ProfileStream,
   RecordingLimits,
 };
+#[cfg(feature = "profiling-core")]
+pub(crate) mod native;
 mod probes;
 #[cfg(feature = "profiling-core")]
 mod snapshot;

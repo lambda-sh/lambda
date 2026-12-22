@@ -144,6 +144,9 @@ impl ApplicationRuntimeBuilder {
 
   /// Attach a profiler before the runtime creates rendering resources.
   ///
+  /// An explicit handle overrides automatic launch settings. Without one,
+  /// the runtime uses an existing caller-owned recording or reads
+  /// `LAMBDA_PROFILE` before renderer creation.
   /// Enable `profiling-runtime` for automatic component measurements.
   /// With `profiling-gpu`, attachment also prepares supported pass queries.
   /// Attachment alone does not start a manual session.
@@ -1353,26 +1356,20 @@ impl Runtime<(), String> for ApplicationRuntime {
   /// # Errors
   /// Reports a launch, runtime or recording publication failure.
   fn run(self) -> Result<(), String> {
+    #[cfg(not(feature = "profiling-core"))]
+    return self.run_loop();
+
     #[cfg(feature = "profiling-core")]
-    let recording = self
-      .profiler
-      .as_ref()
-      .map(|profiler| profiler.launch())
-      .transpose()
-      .map_err(|error| error.to_string())?
-      .flatten();
-    let result = self.run_loop();
-    #[cfg(feature = "profiling-core")]
-    if let Some(recording) = recording {
-      let saved = recording.stop().and_then(|completion| completion.wait());
-      if let Err(error) = saved {
-        if result.is_ok() {
-          return Err(error.to_string());
-        }
-        logging::error!("Profiler finalization failed: {}", error);
-      }
+    {
+      let mut runtime = self;
+      return crate::profiling::native::run(
+        runtime.profiler.take(),
+        |handle| {
+          runtime.profiler = handle;
+          return runtime.run_loop();
+        },
+      );
     }
-    return result;
   }
 
   /// When an application runtime starts, it will attach all of the components that
