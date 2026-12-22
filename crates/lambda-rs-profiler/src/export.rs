@@ -97,6 +97,40 @@ fn times(event: &Value) -> Option<(u64, u64)> {
   return (end >= start).then_some((start, end));
 }
 
+/// Clip one intersecting scope without replacing previously saved boundaries.
+///
+/// # Arguments
+/// - `event` - Chrome event with a Lambda metadata object.
+/// - `start` - Available scope start in session nanoseconds.
+/// - `end` - Available scope end in session nanoseconds.
+/// - `range` - Retained half-open interval in the same clock.
+pub(crate) fn clip_scope(
+  event: &mut Value,
+  start: u64,
+  end: u64,
+  range: &Range<u64>,
+) {
+  let begin = start.max(range.start);
+  let finish = end.min(range.end);
+  event["ts"] = json!(begin as f64 / 1000.0);
+  event["dur"] = json!((finish - begin) as f64 / 1000.0);
+  let links = &mut event["lambda"];
+  links["start_ns"] = json!(begin);
+  links["end_ns"] = json!(finish);
+  if start < begin {
+    links["clipped_start"] = json!(true);
+    if links["original_start_ns"].is_null() {
+      links["original_start_ns"] = json!(start);
+    }
+  }
+  if end > finish {
+    links["clipped_end"] = json!(true);
+    if links["original_end_ns"].is_null() {
+      links["original_end_ns"] = json!(end);
+    }
+  }
+}
+
 impl Window {
   /// Preserve repeated events from the same capture while removing the
   /// copies in overlapping saves. Segment ordinals distinguish equal probes.
@@ -176,21 +210,7 @@ impl Window {
 
       let mut event = source.clone();
       if scope.is_some() {
-        let begin = start.max(range.start);
-        let finish = end.min(range.end);
-        event["ts"] = json!(begin as f64 / 1000.0);
-        event["dur"] = json!((finish - begin) as f64 / 1000.0);
-        let links = &mut event["lambda"];
-        links["start_ns"] = json!(begin);
-        links["end_ns"] = json!(finish);
-        if start < begin {
-          links["clipped_start"] = json!(true);
-          links["original_start_ns"] = json!(start);
-        }
-        if end > finish {
-          links["clipped_end"] = json!(true);
-          links["original_end_ns"] = json!(end);
-        }
+        clip_scope(&mut event, start, end, range);
       }
       self.events.push(Selected {
         start,

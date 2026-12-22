@@ -47,7 +47,6 @@ use super::{
   trace,
   Event,
   GpuPass,
-  Payload,
   RecorderError,
   SessionClock,
   SessionError,
@@ -229,6 +228,44 @@ impl Entry {
   }
 }
 
+/// Keep the newest observations by session time, preserving ties in arrival
+/// order. Late workers and device results can precede the newest sample.
+///
+/// # Arguments
+/// - `items` - Preallocated history in chronological order.
+/// - `floor` - Earliest complete nanosecond after eviction.
+/// - `capacity` - Maximum entries, fixed before recording.
+/// - `entry` - New observation, possibly older than the retained window.
+fn retain(
+  items: &mut VecDeque<Entry>,
+  floor: &mut u64,
+  capacity: usize,
+  entry: Entry,
+) {
+  let time = entry.time();
+  if time < *floor {
+    return;
+  }
+  if items.len() == capacity {
+    if let Some(oldest) = items.front() {
+      *floor = oldest.time().min(time).saturating_add(1);
+      while items.front().is_some_and(|item| item.time() < *floor) {
+        items.pop_front();
+      }
+    }
+    if time < *floor {
+      return;
+    }
+  }
+
+  if items.back().is_none_or(|last| last.time() <= time) {
+    items.push_back(entry);
+  } else {
+    let position = items.partition_point(|item| item.time() <= time);
+    items.insert(position, entry);
+  }
+}
+
 /// A range being assembled while accepted observations drain.
 struct Frozen {
   /// Save operation whose time bounds and completion handle remain live.
@@ -256,16 +293,7 @@ impl Frozen {
     if time < self.start || time >= self.request.end {
       return;
     }
-    if self.items.len() == capacity {
-      // A backlog can fill the window while it is being assembled.
-      // Keep the newest observations and disclose the shorter history.
-      if let Some(oldest) = self.items.pop_front() {
-        self.start = self.start.max(oldest.time().saturating_add(1));
-      }
-    }
-    if time >= self.start {
-      self.items.push_back(entry.clone());
-    }
+    retain(&mut self.items, &mut self.start, capacity, entry.clone());
   }
 }
 
@@ -435,18 +463,8 @@ impl History {
     }
     let time = entry.time();
     self.expire(time);
-    if time < self.floor {
-      return;
-    }
-    if self.entries.len() == self.limit {
-      if let Some(oldest) = self.entries.pop_front() {
-        self.floor = self.floor.max(oldest.time().saturating_add(1));
-      }
-    }
-    if time >= self.floor {
-      self.entries.push_back(entry);
-      self.peak = self.peak.max(self.entries.len());
-    }
+    retain(&mut self.entries, &mut self.floor, self.limit, entry);
+    self.peak = self.peak.max(self.entries.len());
   }
 
   /// Assign an ordinal before routing a host event to overlapping windows.
@@ -630,9 +648,9 @@ pub(super) struct Window {
   /// Exclusive requested end in session nanoseconds.
   requested_end_ns: u64,
   /// First retained session nanosecond after clipping to available history.
-  actual_start_ns: u64,
+  pub(super) actual_start_ns: u64,
   /// Exclusive end of available detail in session nanoseconds.
-  actual_end_ns: u64,
+  pub(super) actual_end_ns: u64,
   /// Whether unresolved device results remained at publication.
   gpu_pending: bool,
   /// Link and trigger reasons for an automatic capture part, when applicable.
@@ -670,12 +688,9 @@ fn write_window(
   let mut passes = Vec::new();
   for item in items {
     match item {
-      Entry::Host(thread, mut event, ordinal) => {
+      Entry::Host(thread, event, ordinal) => {
         if event.time.0 < start || event.time.0 >= end {
           continue;
-        }
-        if let Payload::Scope { start: begin, .. } = &mut event.payload {
-          begin.0 = begin.0.max(start);
         }
         events.push((thread, event, ordinal));
       }
@@ -765,5 +780,41 @@ mod tests {
     assert!(save.is_finished());
     assert!(save.wait().is_err());
     assert!(handle.save_recent().is_err());
+  }
+
+  /// A delayed device batch must not displace a newer retained submission.
+  #[test]
+  fn device_eviction_uses_submission_time() {
+    use crate::{
+      recording::PassResult,
+      FrameId,
+      SessionId,
+      Timestamp,
+    };
+
+    let mut entries = VecDeque::with_capacity(2);
+    let mut floor = 0;
+    for time in [100, 80, 70, 90] {
+      let entry = Entry::Device(GpuPass {
+        session: SessionId(1),
+        thread: ThreadId(1),
+        frame: FrameId(1),
+        submission: time,
+        pass: 1,
+        label: "world".into(),
+        draw: None,
+        exhausted_draws: 0,
+        draw_support: None,
+        result: PassResult::Measured { duration_ns: 5 },
+        submitted: Timestamp(time),
+      });
+      retain(&mut entries, &mut floor, 2, entry);
+    }
+
+    assert_eq!(floor, 81);
+    assert_eq!(
+      entries.iter().map(Entry::time).collect::<Vec<_>>(),
+      [90, 100]
+    );
   }
 }

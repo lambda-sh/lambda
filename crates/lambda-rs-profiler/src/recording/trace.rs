@@ -355,6 +355,16 @@ pub(super) fn write_trace(
           )
         })?;
         let mut value = trace_event(thread, event, definition.0);
+        if let (Some(bounds), Payload::Scope { start, .. }) =
+          (window, event.payload)
+        {
+          crate::export::clip_scope(
+            &mut value,
+            start.0,
+            event.time.0,
+            &(bounds.actual_start_ns..bounds.actual_end_ns),
+          );
+        }
         if let Some(identity) = ordinal {
           value["lambda"]["ordinal"] = json!(identity);
         }
