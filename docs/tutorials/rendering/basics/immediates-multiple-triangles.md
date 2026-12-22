@@ -3,13 +3,13 @@ title: "Immediates: Draw Multiple 2D Triangles"
 document_id: "immediates-multiple-triangles-tutorial-2025-12-16"
 status: "draft"
 created: "2025-12-16T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.2.4"
+last_updated: "2026-12-22T03:59:22Z"
+version: "0.3.0"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "28.0.0"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "6b25b115e3182a7c34653503904fce153cea27c8"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "immediates", "triangle", "rust", "wgpu"]
@@ -20,7 +20,9 @@ tags: ["tutorial", "graphics", "immediates", "triangle", "rust", "wgpu"]
 Immediates (formerly push constants in wgpu < v28) provide a small block of
 per-draw data that is cheap to update and does not require buffers or bind
 groups. This tutorial draws multiple 2D triangles by looping over a set of
-immediate values and issuing one draw per triangle.
+immediate values and issuing one draw per triangle. A shared camera projects
+all four triangles while immediates control each object’s world transform
+and color.
 
 > **Note:** In wgpu v28, push constants were renamed to "immediates" and gated
 > behind the `Features::IMMEDIATES` feature flag. The GLSL shaders still use
@@ -57,6 +59,8 @@ Reference implementation: `demos/render/src/bin/triangles.rs`.
 
 - The workspace builds: `cargo build --workspace`.
 - The minimal demo runs: `cargo run -p lambda-demos-minimal --bin minimal`.
+- Complete the [Basic Triangle](basic-triangle.md) tutorial for the shared
+  orthographic camera setup.
 
 ## Requirements and Constraints <a name="requirements-and-constraints"></a>
 
@@ -65,21 +69,21 @@ Reference implementation: `demos/render/src/bin/triangles.rs`.
 - The pipeline MUST declare an immediate data range that matches the shader
   immediate block size.
 - The immediate byte slice length MUST match the pipeline's declared size.
+- The camera uniform MUST be bound at set 0, binding 0 before scene draws.
 - Back-face culling MUST be disabled or the triangle winding MUST be adjusted.
   Rationale: the example’s vertex positions are defined in clockwise order.
 
 ## Data Flow <a name="data-flow"></a>
 
-- CPU constructs pipeline and render pass once in `on_attach`.
-- CPU builds a list of per-triangle `ImmediateData` values on each frame.
-- CPU emits a loop of `Immediates` → `Draw` inside a single render pass.
-
-ASCII diagram
+- The CPU constructs the pipeline, camera binding, and render pass in `on_attach`.
+- The CPU prepares the camera for the current physical viewport in `on_render`.
+- Bind the camera once, then issue an `Immediates` and `Draw` pair for each object.
 
 ```
-ImmediateData (CPU) ──▶ RenderCommand::Immediates ──▶ Vertex Shader
-       │                                              │
-       └────────────── per triangle draw ──────────────┘
+SceneCamera::prepare → BeginRenderPass → SetPipeline → SetBindGroup
+  → (Immediates → Draw) × 4 → EndRenderPass
+
+Vertex shader: base vertex → scale + translation → camera → clip space
 ```
 
 ## Implementation Steps <a name="implementation-steps"></a>
@@ -111,127 +115,352 @@ This layout provides per-draw color, translation, and scale.
 
 ### Step 2 — Shaders for Position, Scale, and Color <a name="step-2"></a>
 
-The vertex shader uses `gl_VertexIndex` to select base positions, then applies
-`scale` and `pos`. The fragment shader outputs the interpolated color.
+Save the following shader in `demos/render/src/shaders/triangles.vert`.
+The vertex shader selects a base position, applies the per-object scale and
+world translation, and projects the result through the shared camera.
 
-Reference shader sources:
+```glsl
+#version 450
+layout(set = 0, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
 
-- `crates/lambda-rs/assets/shaders/triangles.vert`
-- `crates/lambda-rs/assets/shaders/triangles.frag`
+layout(push_constant) uniform PushConstant {
+  vec4 color;
+  vec2 pos;
+  vec2 scale;
+} pcs;
 
-### Step 3 — Build a Pipeline with Immediates <a name="step-3"></a>
+layout(location = 0) out vec4 vertex_color;
 
-Compute the immediate data size and configure the pipeline to accept immediate
-data. Disable culling for consistent visibility.
+vec2 positions[3] = vec2[](
+  vec2(0.0, -0.5),
+  vec2(-0.5, 0.5),
+  vec2(0.5, 0.5)
+);
 
-```rust
-let immediate_size = std::mem::size_of::<ImmediateData>() as u32;
-
-let pipeline = pipeline::RenderPipelineBuilder::new()
-  .with_culling(pipeline::CullingMode::None)
-  .with_immediate_data(immediate_size)
-  .build(
-    render_context.gpu(),
-    render_context.surface_format(),
-    render_context.depth_format(),
-    &render_pass,
-    &self.vertex_shader,
-    Some(&self.triangle_vertex),
-  );
-```
-
-The pipeline definition declares the byte range available as immediates.
-
-### Step 4 — Set Immediates per Draw <a name="step-4"></a>
-
-Build a list of `ImmediateData` values, then emit a loop that sets immediate
-bytes and issues a draw for each triangle.
-
-```rust
-for triangle in triangle_data {
-  commands.push(RenderCommand::Immediates {
-    pipeline: render_pipeline.clone(),
-    offset: 0,
-    bytes: Vec::from(immediate_data_to_bytes(triangle)),
-  });
-  commands.push(RenderCommand::Draw {
-    vertices: 0..3,
-    instances: 0..1,
-  });
+void main() {
+  vec2 position = positions[gl_VertexIndex] * pcs.scale;
+  vertex_color = pcs.color;
+  gl_Position = camera.view_projection * vec4(position + pcs.pos, 0.0, 1.0);
 }
 ```
 
-This produces multiple triangles without creating any GPU buffers.
+The fragment shader at `crates/lambda-rs/assets/shaders/triangles.frag`
+outputs the color received from the vertex shader. The camera and immediate
+block supply scene-wide and object-specific data respectively.
+
+### Step 3 — Build a Pipeline with Immediates <a name="step-3"></a>
+
+Import `SceneCamera` from `lambda_demos_render::camera`. In
+`TrianglesComponent` keep `camera: Option<SceneCamera>` and the surface
+width and height (`u32`), initialized to `None` and zero in `Default`.
+Use the following imports, component fields and default constructor.
+
+```rust
+use lambda::{
+  component::Component,
+  events::{
+    EventMask,
+    Key,
+    VirtualKey,
+    WindowEvent,
+  },
+  render::{
+    command::RenderCommand,
+    pipeline::{
+      self,
+    },
+    render_pass,
+    shader::{
+      Shader,
+      ShaderBuilder,
+      ShaderKind,
+      VirtualShader,
+    },
+    viewport,
+    RenderContext,
+  },
+  runtime::start_runtime,
+  runtimes::{
+    application::ComponentResult,
+    ApplicationRuntimeBuilder,
+  },
+};
+use lambda_demos_render::camera::SceneCamera;
+
+pub struct TrianglesComponent {
+  triangle_vertex: Shader,
+  vertex_shader: Shader,
+  render_pass: Option<lambda::render::ResourceId>,
+  render_pipeline: Option<lambda::render::ResourceId>,
+  /// Fitted view and its shared uniform, initialized on attachment.
+  camera: Option<SceneCamera>,
+  /// Current physical target width. Zero suspends the pass.
+  width: u32,
+  /// Current physical target height. Zero suspends the pass.
+  height: u32,
+  animation_scalar: f32,
+  position: (f32, f32),
+}
+
+impl Default for TrianglesComponent {
+  /// Load in shaders upon creation.
+  fn default() -> Self {
+    // Specify virtual shaders to use for rendering
+    let triangle_vertex = VirtualShader::Source {
+      source: include_str!("../shaders/triangles.vert").to_string(),
+      kind: ShaderKind::Vertex,
+      name: String::from("triangles"),
+      entry_point: String::from("main"),
+    };
+
+    let triangle_fragment = VirtualShader::Source {
+      source: include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../crates/lambda-rs/assets/shaders/triangles.frag"
+      ))
+      .to_string(),
+      kind: ShaderKind::Fragment,
+      name: String::from("triangles"),
+      entry_point: String::from("main"),
+    };
+
+    // Create a shader builder to compile the shaders.
+    let mut builder = ShaderBuilder::new();
+    let vs = builder.build(triangle_vertex);
+    let fs = builder.build(triangle_fragment);
+
+    return TrianglesComponent {
+      vertex_shader: vs,
+      triangle_vertex: fs,
+      render_pass: None,
+      render_pipeline: None,
+      camera: None,
+      width: 0,
+      height: 0,
+      animation_scalar: 0.0,
+      position: (0.0, 0.0),
+    };
+  }
+}
+```
+
+The shaders are compiled from the files in Step 2. Create the camera binding
+before pipeline construction and declare both its layout and the
+immediate-data range.
+
+```rust
+fn on_attach(
+  &mut self,
+  render_context: &mut RenderContext,
+) -> Result<ComponentResult, String> {
+  (self.width, self.height) = render_context.surface_size();
+  let camera = SceneCamera::new(render_context)?;
+
+  let render_pass = render_pass::RenderPassBuilder::new().build(
+    render_context.gpu(),
+    render_context.surface_format(),
+    render_context.depth_format(),
+  );
+
+  let immediate_data_size = std::mem::size_of::<ImmediateData>() as u32;
+  let pipeline = pipeline::RenderPipelineBuilder::new()
+    .with_layouts(&[camera.layout()])
+    .with_culling(pipeline::CullingMode::None)
+    .with_immediate_data(immediate_data_size)
+    .build(
+      render_context.gpu(),
+      render_context.surface_format(),
+      render_context.depth_format(),
+      &render_pass,
+      &self.vertex_shader,
+      Some(&self.triangle_vertex),
+    );
+
+  // Attach the render pass and pipeline to the render context
+  self.render_pass = Some(render_context.attach_render_pass(render_pass));
+  self.render_pipeline = Some(render_context.attach_pipeline(pipeline));
+
+  logging::info!("Attached the DemoComponent.");
+  self.camera = Some(camera);
+  return Ok(ComponentResult::Success);
+}
+```
+
+The pipeline can now access the camera at set 0 and the per-triangle
+immediate data. The camera is retained for subsequent frames.
+
+### Step 4 — Set Immediates per Draw <a name="step-4"></a>
+
+Prepare the camera from the current physical target. Create four immediate
+records with individual colors, positions and scales. Bind the camera once
+and emit the immediate/draw pair for each triangle.
+
+```rust
+fn on_render(
+  &mut self,
+  render_context: &mut lambda::render::RenderContext,
+) -> Vec<RenderCommand> {
+  let target =
+    viewport::ViewportBuilder::new().build(self.width, self.height);
+  let Some((viewport, bind_camera)) =
+    self.camera.as_mut().and_then(|camera| {
+      return camera.prepare(render_context, target, 0);
+    })
+  else {
+    return Vec::new();
+  };
+
+  let (x, y) = self.position;
+
+  let triangle_data = &[
+    ImmediateData {
+      color: [
+        1.0,
+        1.0 * self.animation_scalar,
+        0.5 * self.animation_scalar,
+        1.0,
+      ],
+      pos: [x, y],
+      scale: [0.3, 0.3],
+    },
+    ImmediateData {
+      color: [0.0, 1.0, 0.0, 1.0],
+      pos: [0.5, 0.0],
+      scale: [0.4, 0.4],
+    },
+    ImmediateData {
+      color: [0.0, 0.0, 1.0, 1.0],
+      pos: [0.25, 0.5],
+      scale: [0.5, 0.5],
+    },
+    ImmediateData {
+      color: [1.0, 1.0, 1.0, 1.0],
+      pos: [0.0, 0.0],
+      scale: [0.5, 0.5],
+    },
+  ];
+
+  let render_pipeline = self
+    .render_pipeline
+    .expect("No render pipeline actively set for rendering.");
+
+  // All state setting must be inside the render pass
+  let mut commands = vec![RenderCommand::BeginRenderPass {
+    render_pass: self
+      .render_pass
+      .expect("Cannot begin the render pass when it doesn't exist."),
+    viewport,
+  }];
+
+  commands.push(RenderCommand::SetPipeline {
+    pipeline: render_pipeline,
+  });
+  commands.push(bind_camera);
+
+  // Upload triangle data into the GPU at the vertex stage of the
+  // pipeline before requesting to draw each triangle.
+  for triangle in triangle_data {
+    commands.push(RenderCommand::Immediates {
+      pipeline: render_pipeline,
+      offset: 0,
+      bytes: Vec::from(immediate_data_to_bytes(triangle)),
+    });
+    commands.push(RenderCommand::Draw {
+      vertices: 0..3,
+      instances: 0..1,
+    });
+  }
+
+  commands.push(RenderCommand::EndRenderPass);
+
+  return commands;
+}
+```
+
+Convert each `#[repr(C)]` record to the `u32` words consumed by
+`RenderCommand::Immediates` using the demo’s helper.
+
+```rust
+pub fn immediate_data_to_bytes(immediate_data: &ImmediateData) -> &[u32] {
+  let bytes = unsafe {
+    let size_in_bytes = std::mem::size_of::<ImmediateData>();
+    let size_in_u32 = size_in_bytes / std::mem::size_of::<u32>();
+    let ptr = immediate_data as *const ImmediateData as *const u32;
+    std::slice::from_raw_parts(ptr, size_in_u32)
+  };
+
+  return bytes;
+}
+```
+
+The layout established in Step 1 makes the conversion possible. None of
+the object-specific data requires an object buffer or bind group. The shared
+camera uniform is reused by all four draws.
 
 ### Step 5 — Input and Resize Handling <a name="step-5"></a>
 
-Update component state from events:
-
-- `WindowEvent::Resize` updates the stored width/height for viewport creation.
-- `KeyW`, `KeyA`, `KeyS`, `KeyD` update the translation for one triangle.
-
-These updates are reflected on the next `on_render` call.
-
-Implement input and resize handling using `event_mask()` and `on_*_event`
-handlers.
+Subscribe to window and keyboard events. Record the actual surface size on
+resize, and update the first triangle’s position when WASD keys are pressed.
 
 ```rust
-use lambda::events::{EventMask, Key, VirtualKey, WindowEvent};
-
-// Inside `impl Component<ComponentResult, String> for TrianglesExample`.
 fn event_mask(&self) -> EventMask {
   return EventMask::WINDOW | EventMask::KEYBOARD;
 }
 
 fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
-  if let WindowEvent::Resize { width, height } = event {
-    self.width = *width;
-    self.height = *height;
+  match event {
+    WindowEvent::Resize { width, height } => {
+      logging::info!("Window resized to {}x{}", width, height);
+      self.width = *width;
+      self.height = *height;
+    }
+    WindowEvent::Close => {
+      logging::info!("Window closed");
+    }
   }
   return Ok(());
 }
 
 fn on_keyboard_event(&mut self, event: &Key) -> Result<(), String> {
-  match event {
-    Key::Pressed {
-      scan_code: _,
-      virtual_key: Some(VirtualKey::KeyW),
-    } => {
-      self.position.1 -= 0.01;
+  if let Key::Pressed {
+    scan_code: _,
+    virtual_key,
+  } = event
+  {
+    match virtual_key {
+      Some(VirtualKey::KeyW) => {
+        self.position.1 -= 0.01;
+      }
+      Some(VirtualKey::KeyS) => {
+        self.position.1 += 0.01;
+      }
+      Some(VirtualKey::KeyA) => {
+        self.position.0 -= 0.01;
+      }
+      Some(VirtualKey::KeyD) => {
+        self.position.0 += 0.01;
+      }
+      _ => {}
     }
-    Key::Pressed {
-      scan_code: _,
-      virtual_key: Some(VirtualKey::KeyS),
-    } => {
-      self.position.1 += 0.01;
-    }
-    Key::Pressed {
-      scan_code: _,
-      virtual_key: Some(VirtualKey::KeyA),
-    } => {
-      self.position.0 -= 0.01;
-    }
-    Key::Pressed {
-      scan_code: _,
-      virtual_key: Some(VirtualKey::KeyD),
-    } => {
-      self.position.0 += 0.01;
-    }
-    _ => {}
   }
   return Ok(());
 }
 ```
 
-This setup declares interest in window and keyboard categories and avoids
-per-component pattern matching over the full `Events` enum.
+The next frame refits the camera if the viewport changed and supplies the new
+world position through the first triangle’s immediate data. The other three
+triangles retain their transforms.
 
 ## Validation <a name="validation"></a>
 
-- Build: `cargo build --workspace`
+- Build: `cargo build -p lambda-demos-render --bin triangles`
 - Run: `cargo run -p lambda-demos-render --bin triangles`
-- Expected behavior: a window opens and shows multiple colored triangles; the
-  `W`, `A`, `S`, and `D` keys move one triangle.
+- Press A repeatedly to move the small red triangle out from behind the white triangle.
+  Verify WASD moves the red triangle only. Resize to wide and tall windows
+  and minimize/restore. The four triangles retain their colors, relative
+  scales and world positions.
 
 ## Notes <a name="notes"></a>
 
@@ -250,7 +479,7 @@ per-component pattern matching over the full `Events` enum.
 
 This tutorial demonstrates per-draw customization using immediates (wgpu's v28
 replacement for push constants) by looping over a set of immediate values and
-issuing repeated draws within one render pass.
+issuing repeated draws within one render pass and through one shared camera.
 
 ## Exercises <a name="exercises"></a>
 
@@ -262,7 +491,7 @@ issuing repeated draws within one render pass.
     vertex shader.
 - Exercise 3: Enable back-face culling
   - Set `.with_culling(CullingMode::Back)` and update
-    `crates/lambda-rs/assets/shaders/triangles.vert` to counter-clockwise
+    `demos/render/src/shaders/triangles.vert` to counter-clockwise
     winding.
 - Exercise 4: Consolidate into instancing
   - Convert the per-triangle loop into one instanced draw and provide per-
@@ -273,6 +502,7 @@ issuing repeated draws within one render pass.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.3.0 (2026-12-22): Bind one fitted orthographic camera for the four world-space draws and update the shader and resize instructions.
 - 0.2.4 (2026-02-05): Update demo commands and reference paths for `demos/`.
 - 0.2.3 (2026-01-16): Normalize event handler terminology.
 - 0.2.2 (2026-01-16): Add `event_mask()` and `on_*_event` handler examples.
