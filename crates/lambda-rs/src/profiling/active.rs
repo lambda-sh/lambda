@@ -10,6 +10,7 @@
   )
 ))]
 pub(crate) mod audio;
+mod counters;
 #[cfg(feature = "profiling-gpu")]
 pub(crate) mod gpu;
 #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
@@ -25,11 +26,11 @@ mod pacing;
 mod runtime;
 use std::{
   cell::RefCell,
-  collections::HashSet,
   num::NonZeroU64,
   thread,
 };
 
+use counters::Registry;
 #[cfg(any(
   feature = "profiling-runtime",
   feature = "profiling-render",
@@ -101,69 +102,6 @@ fn validate_context(
     return Err(ProfilerError::Invalid(
       "session resolution must have positive width and height".into(),
     ));
-  }
-
-  return Ok(());
-}
-
-/// Reserve custom names before registering the engine's built-in counters.
-///
-/// # Arguments
-/// - `config` - Dictionary receiving enabled application measurements.
-/// - `names` - Names to check for collisions with engine metrics.
-/// - `counters` - Application definitions in registration order.
-/// - `application` - Whether to emit the validated definitions.
-///
-/// # Returns
-/// Success after validating all definitions, including disabled counters.
-///
-/// # Errors
-/// Reports excess definitions, invalid labels or units, or a duplicate key.
-fn register_counters(
-  config: &mut ManualConfig,
-  names: &mut HashSet<String>,
-  counters: Vec<(String, String, CounterAggregation)>,
-  application: bool,
-) -> Result<(), ProfilerError> {
-  if counters.len() > 65_536 {
-    return Err(ProfilerError::Invalid(
-      "at most 65536 counters are supported".into(),
-    ));
-  }
-
-  for (name, unit, rule) in counters {
-    if name.trim().is_empty()
-      || name.len() > 256
-      || unit.trim().is_empty()
-      || unit.len() > 256
-    {
-      return Err(ProfilerError::Invalid(
-        "use nonempty counter names and units up to 256 bytes".into(),
-      ));
-    }
-
-    if !names.insert(name.clone()) {
-      return Err(ProfilerError::Invalid(format!(
-        "counter {name} has multiple definitions"
-      )));
-    }
-    if !application {
-      continue;
-    }
-
-    config.metrics.push(MetricDefinition {
-      id: MetricId(config.metrics.len() as u32 + 1),
-      key: name,
-      unit,
-      stream: Stream::Application,
-      kind: MetricKind::Counter,
-      aggregation: match rule {
-        CounterAggregation::Last => Aggregation::Last,
-        CounterAggregation::Sum => Aggregation::Sum,
-        CounterAggregation::Maximum => Aggregation::Maximum,
-        CounterAggregation::Count => Aggregation::Count,
-      },
-    });
   }
 
   return Ok(());
@@ -294,76 +232,60 @@ pub(super) fn build(
     config.directory = directory;
   }
 
-  let mut names = HashSet::new();
-  register_counters(&mut config, &mut names, builder.counters, application)?;
+  let mut registry = Registry::default();
+  registry.application(builder.counters, application)?;
 
   #[cfg(feature = "profiling-runtime")]
   if runtime {
-    runtime::register(&mut config, &names)?;
+    for &(key, unit, rule) in runtime::COUNTERS {
+      registry.register(Stream::Runtime, key, unit, rule)?;
+    }
   }
 
   #[cfg(feature = "profiling-render")]
   if render {
-    render::register(&mut config, &names)?;
+    for &(key, unit, rule) in render::COUNTERS {
+      registry.register(Stream::Render, key, unit, rule)?;
+    }
   }
 
   #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
   if physics {
-    physics::register(&mut config, &names)?;
+    for &(key, unit, rule) in physics::COUNTERS {
+      registry.register(Stream::Physics, key, unit, rule)?;
+    }
   }
 
   #[cfg(all(feature = "profiling-audio", feature = "audio-output-device"))]
   if audio {
-    audio::register(&mut config, &names)?;
+    for &(key, unit, rule) in audio::COUNTERS {
+      registry.register(Stream::Audio, key, unit, rule)?;
+    }
   }
 
   #[cfg(feature = "profiling-resources")]
   if process_interval.is_some() {
-    resources::register(&mut config, &names)?;
+    for &(key, unit, rule) in resources::COUNTERS {
+      registry.register(Stream::Resources, key, unit, rule)?;
+    }
   }
 
   #[cfg(feature = "profiling-resources")]
   if let (Some(_), Some(key)) =
     (process_interval, lambda_platform::process_memory::MEASURE)
   {
-    if names.contains(key)
-      || names.contains("memory.process.unavailable")
-      || config.metrics.len() == 65_536
-    {
-      return Err(ProfilerError::Invalid(format!(
-        "reserve a free process memory definition for {key} \
-         and memory.process.unavailable"
-      )));
-    }
-    config.metrics.push(MetricDefinition {
-      id: MetricId(config.metrics.len() as u32 + 1),
-      key: key.into(),
-      unit: "bytes".into(),
-      stream: Stream::Resources,
-      kind: MetricKind::Counter,
-      aggregation: Aggregation::Last,
-    });
+    registry.reserve("memory.process.unavailable")?;
+    registry.register(Stream::Resources, key, "bytes", Aggregation::Last)?;
   }
 
   #[cfg(feature = "profiling-allocations")]
   if allocation_totals {
     for (key, unit) in lambda_profiler::recording::HEAP_METRICS {
-      if names.contains(key) || config.metrics.len() == 65_536 {
-        return Err(ProfilerError::Invalid(format!(
-          "reserve a free heap counter definition for {key}"
-        )));
-      }
-      config.metrics.push(MetricDefinition {
-        id: MetricId(config.metrics.len() as u32 + 1),
-        key: key.into(),
-        unit: unit.into(),
-        stream: Stream::Allocations,
-        kind: MetricKind::Counter,
-        aggregation: Aggregation::Last,
-      });
+      registry.register(Stream::Allocations, key, unit, Aggregation::Last)?;
     }
   }
 
+  config.metrics = registry.metrics;
   config.validate_limits().map_err(translate)?;
 
   return Ok(Profiler {

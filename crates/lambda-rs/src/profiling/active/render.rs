@@ -14,14 +14,8 @@ use super::{
   with_state,
   Aggregation,
   FrameId,
-  HashSet,
-  ManualConfig,
   ManualSession,
-  MetricDefinition,
-  MetricId,
-  MetricKind,
   Payload,
-  ProfilerError,
   SessionId,
   State,
   Stream,
@@ -36,54 +30,23 @@ use crate::{
 pub(crate) static TEST_SESSION: std::sync::Mutex<()> =
   std::sync::Mutex::new(());
 
-/// Register additive counters before the first frame. A missing backend
-/// sample must remain distinguishable from a completed, clean check.
-///
-/// # Arguments
-/// - `config` - Recorder dictionary receiving rendering metrics.
-/// - `names` - Application metric names reserved during configuration.
-///
-/// # Returns
-/// Success once all rendering counters have been registered.
-///
-/// # Errors
-/// Reports a conflicting counter name or insufficient dictionary capacity.
-pub(super) fn register(
-  config: &mut ManualConfig,
-  names: &HashSet<String>,
-) -> Result<(), ProfilerError> {
-  for key in [
-    "render.acquire_attempts",
-    "render.acquire_retries",
-    "render.attempts",
-    "render.skipped",
-    "render.rejected",
-    "render.encoded_draws",
-    "render.encoded_instances",
-    "render.draws",
-    "render.instances",
-    "render.failed_lists",
-    #[cfg(feature = "profiling-render-errors")]
-    "render.backend_checks",
-    #[cfg(feature = "profiling-render-errors")]
-    "render.backend_errors",
-  ] {
-    if names.contains(key) || config.metrics.len() == 65_536 {
-      return Err(ProfilerError::Invalid(format!(
-        "reserve a free counter definition for {key}"
-      )));
-    }
-    config.metrics.push(MetricDefinition {
-      id: MetricId(config.metrics.len() as u32 + 1),
-      key: key.into(),
-      stream: Stream::Render,
-      kind: MetricKind::Counter,
-      unit: "count".into(),
-      aggregation: Aggregation::Sum,
-    });
-  }
-  return Ok(());
-}
+/// Built-in counter keys, units and aggregation rules in registration order.
+pub(super) const COUNTERS: &[(&str, &str, Aggregation)] = &[
+  ("render.acquire_attempts", "count", Aggregation::Sum),
+  ("render.acquire_retries", "count", Aggregation::Sum),
+  ("render.attempts", "count", Aggregation::Sum),
+  ("render.skipped", "count", Aggregation::Sum),
+  ("render.rejected", "count", Aggregation::Sum),
+  ("render.encoded_draws", "count", Aggregation::Sum),
+  ("render.encoded_instances", "count", Aggregation::Sum),
+  ("render.draws", "count", Aggregation::Sum),
+  ("render.instances", "count", Aggregation::Sum),
+  ("render.failed_lists", "count", Aggregation::Sum),
+  #[cfg(feature = "profiling-render-errors")]
+  ("render.backend_checks", "count", Aggregation::Sum),
+  #[cfg(feature = "profiling-render-errors")]
+  ("render.backend_errors", "count", Aggregation::Sum),
+];
 
 /// Only a selected stream may read the clock or open backend scopes.
 ///

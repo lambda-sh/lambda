@@ -3,54 +3,18 @@
 use super::{
   with_state,
   Aggregation,
-  HashSet,
-  ManualConfig,
   ManualSession,
-  MetricDefinition,
-  MetricId,
-  MetricKind,
   Payload,
-  ProfilerError,
   Stream,
 };
 use crate::profiling::ScopeGuard;
 
-/// Reserve the counters once. Body count is a gauge across catch-up steps.
-///
-/// # Arguments
-/// - `config` - Recorder configuration receiving physics counters.
-/// - `names` - Names already reserved for application counters.
-///
-/// # Returns
-/// Success once all physics counters are registered.
-///
-/// # Errors
-/// Reports a conflicting metric name or an exhausted dictionary.
-pub(super) fn register(
-  config: &mut ManualConfig,
-  names: &HashSet<String>,
-) -> Result<(), ProfilerError> {
-  for (key, aggregation) in [
-    ("physics.steps", Aggregation::Sum),
-    ("physics.bodies", Aggregation::Last),
-    ("physics.collisions", Aggregation::Sum),
-  ] {
-    if names.contains(key) || config.metrics.len() == 65_536 {
-      return Err(ProfilerError::Invalid(format!(
-        "reserve a free counter definition for {key}"
-      )));
-    }
-    config.metrics.push(MetricDefinition {
-      id: MetricId(config.metrics.len() as u32 + 1),
-      key: key.into(),
-      stream: Stream::Physics,
-      kind: MetricKind::Counter,
-      unit: "count".into(),
-      aggregation,
-    });
-  }
-  return Ok(());
-}
+/// Built-in counter keys, units and aggregation rules in registration order.
+pub(super) const COUNTERS: &[(&str, &str, Aggregation)] = &[
+  ("physics.steps", "count", Aggregation::Sum),
+  ("physics.bodies", "count", Aggregation::Last),
+  ("physics.collisions", "count", Aggregation::Sum),
+];
 
 /// Preserve frame and component ancestry without a clock read when idle.
 ///

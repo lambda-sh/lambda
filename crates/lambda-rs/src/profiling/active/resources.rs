@@ -4,14 +4,8 @@
 use super::{
   with_state,
   Aggregation,
-  HashSet,
-  ManualConfig,
   ManualSession,
-  MetricDefinition,
-  MetricId,
-  MetricKind,
   Payload,
-  ProfilerError,
   SessionId,
   State,
   Stream,
@@ -42,39 +36,16 @@ const KEYS: [&str; 5] = [
 const TOTAL: &str = "memory.logical.tracked_bytes";
 const PARTIAL: &str = "memory.logical.partial";
 
-/// Reserve byte gauges before producers begin. The coverage flag applies
-/// even when no resource changes occur during the capture.
-///
-/// # Arguments
-/// - `config` - Recorder configuration receiving resource gauges.
-/// - `names` - Application counter names already reserved.
-///
-/// # Returns
-/// Success after registering the resource gauges.
-///
-/// # Errors
-/// Reports a duplicate name or exhausted metric dictionary.
-pub(super) fn register(
-  config: &mut ManualConfig,
-  names: &HashSet<String>,
-) -> Result<(), ProfilerError> {
-  for key in KEYS.into_iter().chain([TOTAL, PARTIAL]) {
-    if names.contains(key) || config.metrics.len() == 65_536 {
-      return Err(ProfilerError::Invalid(format!(
-        "reserve a free resource counter definition for {key}"
-      )));
-    }
-    config.metrics.push(MetricDefinition {
-      id: MetricId(config.metrics.len() as u32 + 1),
-      key: key.into(),
-      unit: if key == PARTIAL { "flag" } else { "bytes" }.into(),
-      stream: Stream::Resources,
-      kind: MetricKind::Counter,
-      aggregation: Aggregation::Last,
-    });
-  }
-  return Ok(());
-}
+/// Byte gauges and the flag for resources created before capture.
+pub(super) const COUNTERS: &[(&str, &str, Aggregation)] = &[
+  (KEYS[0], "bytes", Aggregation::Last),
+  (KEYS[1], "bytes", Aggregation::Last),
+  (KEYS[2], "bytes", Aggregation::Last),
+  (KEYS[3], "bytes", Aggregation::Last),
+  (KEYS[4], "bytes", Aggregation::Last),
+  (TOTAL, "bytes", Aggregation::Last),
+  (PARTIAL, "flag", Aggregation::Last),
+];
 
 /// Incremental totals require no per-frame enumeration or address registry.
 #[derive(Default)]

@@ -25,7 +25,7 @@ use lambda_profiler::{
   Timestamp,
 };
 
-use super::ProfilerError;
+use crate::profiling::ProfilerError;
 
 // Each recording leases a separate bank until its worker drains. Static
 // storage keeps a delayed callback safe even across a stop and restart.

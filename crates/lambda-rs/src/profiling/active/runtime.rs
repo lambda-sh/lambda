@@ -10,15 +10,9 @@ use super::{
   Aggregation,
   EventLoopPolicy,
   FrameId,
-  HashSet,
-  ManualConfig,
   ManualSession,
-  MetricDefinition,
-  MetricId,
-  MetricKind,
   Payload,
   Profiler,
-  ProfilerError,
   RuntimeFrame,
   SessionId,
   State,
@@ -27,48 +21,18 @@ use super::{
 };
 use crate::profiling::ScopeGuard;
 
-/// Reserve units and aggregation rules before accepting any observations.
-///
-/// # Arguments
-/// - `config` - Configuration receiving frame and dispatch counters.
-/// - `names` - Counter names already reserved for the application.
-///
-/// # Returns
-/// Success when all runtime counters have been registered.
-///
-/// # Errors
-/// Reports an incompatible name or insufficient metric capacity.
-pub(super) fn register(
-  config: &mut ManualConfig,
-  names: &HashSet<String>,
-) -> Result<(), ProfilerError> {
-  for (key, unit, aggregation) in [
-    ("runtime.interval_ns", "ns", Aggregation::Last),
-    ("runtime.wait_ns", "ns", Aggregation::Sum),
-    ("runtime.deadline_wait_ns", "ns", Aggregation::Sum),
-    ("runtime.cancelled_wait_ns", "ns", Aggregation::Sum),
-    ("runtime.dispatch_ns", "ns", Aggregation::Sum),
-    ("runtime.events", "count", Aggregation::Sum),
-    ("runtime.updates", "count", Aggregation::Sum),
-    ("runtime.submissions", "count", Aggregation::Sum),
-    ("runtime.presentations", "count", Aggregation::Sum),
-  ] {
-    if names.contains(key) || config.metrics.len() == 65_536 {
-      return Err(ProfilerError::Invalid(format!(
-        "reserve a free counter definition for {key}"
-      )));
-    }
-    config.metrics.push(MetricDefinition {
-      id: MetricId(config.metrics.len() as u32 + 1),
-      key: key.into(),
-      stream: Stream::Runtime,
-      kind: MetricKind::Counter,
-      unit: unit.into(),
-      aggregation,
-    });
-  }
-  return Ok(());
-}
+/// Built-in counter keys, units and aggregation rules in registration order.
+pub(super) const COUNTERS: &[(&str, &str, Aggregation)] = &[
+  ("runtime.interval_ns", "ns", Aggregation::Last),
+  ("runtime.wait_ns", "ns", Aggregation::Sum),
+  ("runtime.deadline_wait_ns", "ns", Aggregation::Sum),
+  ("runtime.cancelled_wait_ns", "ns", Aggregation::Sum),
+  ("runtime.dispatch_ns", "ns", Aggregation::Sum),
+  ("runtime.events", "count", Aggregation::Sum),
+  ("runtime.updates", "count", Aggregation::Sum),
+  ("runtime.submissions", "count", Aggregation::Sum),
+  ("runtime.presentations", "count", Aggregation::Sum),
+];
 
 /// Accumulate runtime activity until a frame or dispatch boundary.
 #[derive(Default)]

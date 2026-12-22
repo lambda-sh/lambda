@@ -4,65 +4,27 @@
 #[cfg(feature = "audio-output-device")]
 pub(crate) mod callback;
 
+#[cfg(feature = "audio-output-device")]
+use super::Aggregation;
 use super::{
   with_state,
   ManualSession,
   Stream,
 };
-#[cfg(feature = "audio-output-device")]
-use super::{
-  Aggregation,
-  HashSet,
-  ManualConfig,
-  MetricDefinition,
-  MetricId,
-  MetricKind,
-  ProfilerError,
-};
 use crate::profiling::ScopeGuard;
 
-/// Assign units and aggregation policies before the application starts.
-///
-/// # Arguments
-/// - `config` - Recorder configuration receiving the audio metric definitions.
-/// - `names` - Application counter names reserved before audio registration.
-///
-/// # Returns
-/// Success after registering all required audio counters.
-///
-/// # Errors
-/// Reports a name collision or an exhausted dictionary.
+/// Built-in counter keys, units and aggregation rules in registration order.
 #[cfg(feature = "audio-output-device")]
-pub(super) fn register(
-  config: &mut ManualConfig,
-  names: &HashSet<String>,
-) -> Result<(), ProfilerError> {
-  for (key, unit, aggregation) in [
-    ("audio.callbacks", "count", Aggregation::Sum),
-    ("audio.callback_ns", "ns", Aggregation::Maximum),
-    ("audio.budget_ns", "ns", Aggregation::Last),
-    ("audio.overrun_risks", "count", Aggregation::Sum),
-    #[cfg(feature = "audio-playback")]
-    ("audio.plays", "count", Aggregation::Sum),
-    #[cfg(feature = "audio-playback")]
-    ("audio.queue_failures", "count", Aggregation::Sum),
-  ] {
-    if names.contains(key) || config.metrics.len() == 65_536 {
-      return Err(ProfilerError::Invalid(format!(
-        "reserve a free counter definition for {key}"
-      )));
-    }
-    config.metrics.push(MetricDefinition {
-      id: MetricId(config.metrics.len() as u32 + 1),
-      key: key.into(),
-      stream: Stream::Audio,
-      kind: MetricKind::Counter,
-      unit: unit.into(),
-      aggregation,
-    });
-  }
-  return Ok(());
-}
+pub(super) const COUNTERS: &[(&str, &str, Aggregation)] = &[
+  ("audio.callbacks", "count", Aggregation::Sum),
+  ("audio.callback_ns", "ns", Aggregation::Maximum),
+  ("audio.budget_ns", "ns", Aggregation::Last),
+  ("audio.overrun_risks", "count", Aggregation::Sum),
+  #[cfg(feature = "audio-playback")]
+  ("audio.plays", "count", Aggregation::Sum),
+  #[cfg(feature = "audio-playback")]
+  ("audio.queue_failures", "count", Aggregation::Sum),
+];
 
 /// Time setup or decoding, including unsuccessful calls.
 ///
