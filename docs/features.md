@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-22T19:50:11Z"
-version: "0.1.60"
+last_updated: "2026-12-22T20:13:52Z"
+version: "0.1.61"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "294c72e0baf5648c1f8a95ed52e36bd6fbcf62e1"
+repo_commit: "a546b60a6540675c3e08202237a2b942a0187f8d"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
@@ -387,7 +387,7 @@ Exclusive scope time requires final reconciliation of child timings.
 Use `snapshot.buffers()` to inspect sampled producer queue peaks and
 the active detail store. The consumer checks occupancy as it drains each
 queue. The reserved byte counts cover those buffers and exclude other
-profiler costs. See [measured examples](profiler-measurements.md#recorder-buffer-usage).
+profiler costs.
 
 Use `SnapshotWindow::Cumulative` for totals and `SnapshotWindow::Recent`
 for results processed since the previous publication. A late pass counts
@@ -838,8 +838,12 @@ in the default build. Build with `profiling-runtime` to compare
 `--mode inactive` and `--mode recording` using the same inputs. This
 workload measures one application scope per simulation step. Compare
 absolute times alongside percentage changes when a clock tick represents
-a significant fraction of the step. The [release benchmarks](specs/runtime/profiler.md#performance-considerations)
-also cover standard engine probes and frame pacing.
+a significant fraction of the step.
+
+The [standard recording targets](specs/runtime/profiler.md#performance-considerations)
+of 1% additional median frame time and 3% additional 99th percentile
+frame time are advisory. Valid comparisons require complete measurements
+and zero unexpected event loss.
 
 Applications enable `profiling` for standard measurements or select
 individual features. Each profiling feature automatically enables
@@ -878,34 +882,6 @@ for the complete feature relationships.
 | `profiling-allocation-stacks` | Collect selected stacks via `profile-stack-capture`.                                                | Filtering and potentially expensive stack walks.           |
 | `profiling-heap-baseline`     | Optional live byte totals from startup.                                                             | Accounting on every operation, including between sessions. |
 | `profiling-continuous`        | Enable `lambda-rs-profiler/segments` for continuous recording.                                      | Queue memory and sustained background disk writes.         |
-
-#### Manual scope measurements
-
-On December 19, 2026, the [simulation benchmark](../crates/lambda-rs/benches/profiler_overhead/workload.rs)
-ran on an Apple M4 Max with macOS 27.0 and Rust 1.92.0. Each of 30 matched
-release trials alternated the three modes, advanced 4,096 bodies for 256
-warmup steps, and measured 10,000 steps. The table reports the median of
-the paired changes relative to the compiled-out build at the median and
-99th percentile (p99). The compiled-out median step took 1,625 ns.
-
-| Mode             | Median change | p99 change | Median cost per step |
-| ---------------- | ------------- | ---------- | -------------------- |
-| Inactive         | 0.00%         | −0.05%     | 0 ns                 |
-| Manual recording | +2.52%        | +1.86%     | +41 ns               |
-
-All 300,000 recorded scopes reached the saved summaries. The small negative
-change falls within measurement noise. The manual recording added about one
-clock tick per step. In nine separate paired tests of isolated probes,
-the median time per loop iteration fell from 2.29 ns to 0.25 ns when idle
-and from 62.50 ns to 32.77 ns when recording. The empty loop took 0.26 ns.
-
-This workload measures one optional application scope. Its median increase
-exceeds the 1% target. For the first release, the
-[standard recording targets](specs/runtime/profiler.md#performance-considerations)
-of **1% at the median and 3% at p99** are advisory. Benchmarks report
-overruns and [measurement variability](specs/runtime/profiler.md#measurement-variability).
-Valid comparisons still require complete measurements and
-**zero unexpected event loss**.
 
 ## lambda-rs-platform
 
@@ -1038,6 +1014,8 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.61 (2026-12-22) — Remove historical profiler measurements and retain
+  the benchmark instructions and advisory targets.
 - 0.1.60 (2026-12-22) — Use interactive window closure for rendering and
   physics recordings. Keep fixed run lengths in profiler workloads.
 - 0.1.59 (2026-12-22) — Run ordinary demos with native launch settings,

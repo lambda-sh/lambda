@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-22T19:50:11Z"
-version: "0.1.22"
+last_updated: "2026-12-22T20:14:19Z"
+version: "0.1.23"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "294c72e0baf5648c1f8a95ed52e36bd6fbcf62e1"
+repo_commit: "a546b60a6540675c3e08202237a2b942a0187f8d"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -90,9 +90,8 @@ work across the central processing unit (CPU) and graphics processing unit
 The first release provides a Rust application programming interface (API),
 launch settings, and an offline command-line interface (CLI). The same
 data will support an overlay once Lambda has a native user interface (UI).
-The [release evidence](#release-evidence) records tested platforms,
-known limits, and the measurements behind the
-[requirements checklist](#requirements-checklist).
+The [requirements checklist](#requirements-checklist) links each
+capability to its implementation or verification checks.
 
 ## Scope
 
@@ -629,13 +628,6 @@ contributes most to its cost. On devices limited to
 a timestamp can cover work from several draws. Even a
 [Metal 4 timestamp](https://developer.apple.com/documentation/metal/mtl4rendercommandencoder/writetimestamp%28granularity%3Aafter%3Acounterheap%3Aindex%3A%29)
 can include later commands. Check the device capabilities individually.
-
-An offscreen Metal 4 experiment on an M4 Max rotated one full-width draw
-among two narrow draws in an additive pass. All 105 full replays matched
-their reference pixels. Timing each draw alone and measuring the change
-after omitting each draw both identified the larger workload in all 84
-measured trials. The estimates differed because each replay changes the
-work in the pass. This experiment covers a synthetic workload only.
 
 Replay remains an investigation outside the live capture path. Any future
 tool MUST require an explicit request and reproduce the original state,
@@ -1314,31 +1306,11 @@ runs. The offline CLI's `--strict` behavior remains unchanged.
 
 ### Measurement Variability
 
-The [performance report](../../profiler-measurements.md) covers simulation,
-physics, instanced rendering and offscreen passes. It records the timing
-spread, peak memory, capacity tests, optional costs and longer control
-runs used to assess the first release.
-
-On December 21, 2026, the [windowless physics benchmark](../../../crates/lambda-rs/benches/profiler_overhead/physics.rs)
-ran on an Apple M4 Max with macOS 27.0 and Rust 1.100.1. Each release
-run measured 100,000 steps after 256 warmup steps. Five sets compared
-the compiled-out binary with three more runs of that same binary. Five
-more sets compared it with each profiler mode. The table shows the
-largest increase at each percentile across the indicated comparisons.
-
-| Comparison                         | Pairs | Median | p99    |
-| ---------------------------------- | ----- | ------ | ------ |
-| Compiled-out binary against itself | 15    | +1.64% | +3.06% |
-| Compiled in but inactive           | 5     | +2.12% | +1.24% |
-| Rolling                            | 5     | +0.71% | +2.83% |
-| Automatic                          | 5     | +0.94% | +4.07% |
-
-The identical binary exceeded both targets, so the observed increases
-alone cannot establish how much time profiling added. All one million
-recorded steps reached the summaries without gaps. A 135.65 ms interval
-in automatic mode did not recur in a separate diagnostic run. Its cause
-remains unknown. This windowless test has no runtime frame boundaries
-to trigger an automatic save.
+Run the [benchmark driver](../../../scripts/profiler_overhead.py) with
+`--control-only` to compare the same compiled-out binary against itself.
+If the spread overlaps a timing target, repeat the control and the
+profiled workload with `--frames 100000`. Keep each run in a separate
+output directory so reviewers can compare the raw samples.
 
 Revisit enforcement once repeated identical-binary controls reliably
 distinguish changes at both targets on the hardware used for release
@@ -1346,9 +1318,8 @@ testing.
 
 ## Requirements Checklist
 
-The checked items link to the implementation or its regression tests.
-[Release evidence](#release-evidence) records the platform and end-to-end
-checks. Physical draw verification and both [overlay tasks](#deferred-overlay)
+Record [release evidence](#release-evidence) for the checks below.
+Physical draw verification and both [overlay tasks](#deferred-overlay)
 remain deferred.
 
 - Functionality
@@ -1401,9 +1372,9 @@ remain deferred.
     [linked capture identities](../../../crates/lambda-rs-profiler/tests/automatic.rs),
     [expired history](../../../crates/lambda-rs-profiler/tests/export.rs),
     and [required GPU detail](../../../crates/lambda-rs-profiler/src/baseline.rs).
-  - [x] Check [presentation links](../../../crates/lambda-rs/src/profiling/active.rs)
-    and [buffer occupancy](../../../crates/lambda-rs-profiler/tests/rolling.rs)
-    against the [measured workloads](../../profiler-measurements.md#recorder-buffer-usage).
+  - [x] Verify [presentation links](../../../crates/lambda-rs/src/profiling/active.rs).
+    Check [buffer occupancy](../../../crates/lambda-rs-profiler/tests/rolling.rs)
+    against the [configured limits](../../../scripts/test_profiler_overhead.py).
   - [x] Report [invalid settings and unavailable streams](../../../crates/lambda-rs/tests/profiling/launch.rs)
     while permitting supported measurements.
   - [x] Isolate [late results](../../../crates/lambda-rs-profiler/tests/gpu.rs)
@@ -1415,10 +1386,13 @@ remain deferred.
   - [x] Verify [bounded producer buffers](../../../crates/lambda-rs-profiler/tests/recording.rs),
     [stalled readers](../../../crates/lambda-rs-profiler/src/recording/snapshot.rs),
     and [blocked storage](../../../crates/lambda-rs-profiler/src/recording/manual.rs).
-  - [x] Report [paired overhead and variability](../../profiler-measurements.md#paired-changes).
+  - [x] Report [paired overhead and variability](../../../scripts/profiler_overhead.py).
     Reject [lost events and missing self times](../../../scripts/test_profiler_overhead.py)
     independently of advisory timing targets.
-  - [x] Measure [inactive, detailed, heap and storage costs](../../profiler-measurements.md).
+  - [x] Isolate [inactive and detailed probes](../../../crates/lambda-rs/benches/profiler_overhead/main.rs),
+    [heap tracking](../../../crates/lambda-rs/tests/profiling/memory.rs) and
+    [storage writes](../../../crates/lambda-rs/tests/profiling/launch.rs)
+    to measure their costs separately.
 - Documentation and Examples
   - [x] Link the [feature guide](../../features.md#profiling), public
     [Rustdoc](../../../crates/lambda-rs/src/profiling/mod.rs), and
@@ -1463,61 +1437,23 @@ hidden. Include cost measurements and screenshots or clips.
 
 ### Release Evidence
 
-The December 21, 2026 review used Rust 1.100.1. The
-[performance report](../../profiler-measurements.md) covers the recorder
-at `bb7491b`. The release example and Rustdoc add no engine probes.
+Record the tested revision, build configuration, platform and device
+alongside each verification result. Distinguish software adapters from
+physical GPUs and report support for pass timestamps, draw timestamps
+and allocation stacks independently.
 
-- **Game and history.** The downstream game ran without the recorder in
-  its default dependency graph. An inactive build wrote no session. Both
-  automatic runs retained five seconds before the trigger and two seconds
-  after it. Frame 721 peaked at 81.33 ms and 81.64 ms. Each run recorded
-  1,080 pass timings. All ten scope self times survived strict comparison.
-  Omitting `game.progress` produced a missing-counter diagnostic and exit
-  code 1. A summary without its trace still identified the original peak.
-- **Views and export.** The finalized snapshot and saved session agreed on
-  the interval, frame peak, scope times, counters, pass timings, memory,
-  and coverage. The continuous run exported `[1.5 s, 8.5 s)`. Microsoft
-  Edge DevTools displayed nested work on the main thread. Perfetto showed
-  the `game.hitch` marker inside an 80.67 ms `game.load` and a numeric
-  `game.progress` track. Both viewers also imported the short instancing
-  capture and the two synthetic traces.
-- **Engine probes.** Each of eight instanced updates recorded one draw
-  with 100 instances. Both offscreen passes reported 60 measurements
-  with timestamps enabled and 60 disabled results each without them.
-  The collision demo preserved both contact transitions across 93 steps.
-  On update 60, four physics steps took 45 microseconds in total during
-  an 81 ms update. The injected delay preceded the steps.
-- **Heap and audio.** The allocator example allocated and freed 1,048,576
-  bytes with a zero net change. The standalone sine wave recorded 188
-  callbacks with no gaps or deadline overruns and closed the device.
-- **Packaging.** The [offline test](../../../scripts/test_profiler_packages.py)
-  built an external consumer from versioned packages, checked both
+- **Game and history.** Run the [hitch example](../../../crates/lambda-rs/examples/profile_hitch.rs)
+  in automatic and continuous modes. Check the capture bounds, compare
+  scope self times and confirm that the summary identifies the peak
+  after the trace expires.
+- **Views and export.** Compare the finalized snapshot with the saved
+  session. Export the interval around the hitch and verify the nested
+  scopes, marker and counter using the [manual checks](#manual-checks).
+- **Packaging.** Run the [offline test](../../../scripts/test_profiler_packages.py)
+  to build an external consumer from versioned packages, check both
   archive layouts and read a fixture with the extracted CLI. The
   [release staging script](../../../scripts/stage_release.py) requires
-  the CLI in the current build and excludes benchmark targets.
-
-The [hosted checks](https://github.com/lambda-sh/lambda/actions/runs/50883536357)
-used the same Rust sources at `c568fcf`. The physical Mac and all three
-hosted runners passed 40 feature configurations and strict Clippy. Each
-Mac recorded 1,472 passing tests. Linux and Windows each recorded 1,467.
-Each matrix also reported 34 ignored tests. Counts include repeated tests
-across configurations.
-
-The pass column gives the reported nanoseconds per timestamp tick.
-Draw and stack columns show whether the device supports in-pass queries
-and whether the platform can capture allocation call stacks, respectively.
-
-| Host           | Adapter and API           | Pass   | Draw | Stacks |
-| -------------- | ------------------------- | ------ | ---- | ------ |
-| macOS arm64    | M4 Max, Metal             | 1 ns   | No   | Yes    |
-| macOS arm64    | Apple Paravirtual, Metal  | No     | No   | Yes    |
-| Linux x86_64   | llvmpipe, Vulkan          | 1 ns   | Yes  | No     |
-| Windows x86_64 | Basic Render Driver, DX12 | 100 ns | Yes  | No     |
-
-The physical Mac recorded both passes with draw timing requested and
-reported draw timing as unsupported. The Linux and Windows runners used
-software adapters. Their capability reports leave native per-draw
-measurement on physical hardware unverified for step 18d.
+  the CLI and excludes benchmark targets.
 
 ### CPU Runner Checks
 
@@ -1714,6 +1650,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-22 (v0.1.23) — Remove historical profiling results and link
+  verification requirements directly to the benchmarks and tests.
 - 2026-12-22 (v0.1.22) — Separate interactive demo verification from
   fixed-length profiler runs.
 - 2026-12-22 (v0.1.21) — Link launch and shutdown regressions and check
