@@ -227,6 +227,12 @@ pub struct ApplicationRuntime {
   component_stack: Vec<Box<dyn Component<ComponentResult, String>>>,
 }
 
+/// Target updates per second for polling while the surface is unavailable.
+///
+/// Skipping presentation removes the wait that normally paces the loop.
+/// A short wait keeps updates and offscreen work running without busy
+/// polling. Incoming events can wake the loop sooner. Explicit wait
+/// policies keep their own cadence.
 const HIDDEN_UPDATE_RATE: u32 = 60;
 
 /// Window notifications and surface acquisition can arrive in either
