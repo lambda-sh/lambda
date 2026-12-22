@@ -113,6 +113,7 @@ fn verify_draws(graphics: Gpu, capable: bool) {
     format: wgpu::TextureFormat::Rgba8Unorm,
     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
       | wgpu::TextureUsages::COPY_SRC,
+    texture_binding_view_dimension: None,
     view_formats: &[],
   });
   let view = texture.create_view(&Default::default());
@@ -203,9 +204,9 @@ fn verify_draws(graphics: Gpu, capable: bool) {
     encoder.resolve_query_set(set, 0..6, &resolve, 0);
     encoder.copy_buffer_to_buffer(&resolve, 0, &staging, 0, 48);
   }
-  queue.submit([encoder.finish()]);
+  assert!(queue.submit([encoder.finish()]).is_some());
   verify_pixels(device, queue, &texture, &staging);
-  let data = staging.get_mapped_range(..);
+  let data = staging.get_mapped_range(..).unwrap();
   let mut pairs = Vec::new();
   if capable {
     for pair in data[..48].as_chunks::<16>().0 {
@@ -246,7 +247,7 @@ fn verify_draws(graphics: Gpu, capable: bool) {
       }
     }
     let readback = commands.resolve_pass_timestamps();
-    graphics.submit([commands.finish()]);
+    assert!(graphics.submit([commands.finish()]));
     if let Some(mut batch) = readback {
       let _passes = super::timestamp_tests::completed(&mut batch);
       assert_eq!(batch.draw_count(0), if capable { 3 } else { 0 });
@@ -296,7 +297,7 @@ fn verify_pixels(
       depth_or_array_layers: 1,
     },
   );
-  queue.submit([encoder.finish()]);
+  assert!(queue.submit([encoder.finish()]).is_some());
 
   let (sender, receiver) = std::sync::mpsc::channel();
   staging.map_async(wgpu::MapMode::Read, .., move |result| {
@@ -313,6 +314,6 @@ fn verify_pixels(
     .unwrap()
     .unwrap();
 
-  let data = staging.get_mapped_range(..);
+  let data = staging.get_mapped_range(..).unwrap();
   assert_eq!(&data[256..], &[255; 256]);
 }

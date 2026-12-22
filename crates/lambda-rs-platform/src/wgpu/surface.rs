@@ -142,6 +142,10 @@ impl SurfaceBuilder {
     return Ok(Surface {
       label: self.label.unwrap_or_else(|| "Lambda Surface".to_string()),
       surface,
+      instance: instance.raw().clone(),
+      window: window.window_handle.clone(),
+      lost: false,
+      queue: None,
       configuration: None,
       format: None,
     });
@@ -167,9 +171,21 @@ impl From<wgpu::CreateSurfaceError> for CreateSurfaceError {
 /// Presentation surface wrapper with cached configuration and format.
 #[derive(Debug)]
 pub struct Surface<'window> {
+  /// Name used in diagnostics.
   label: String,
+  /// Presentation target associated with the native window.
   surface: wgpu::Surface<'window>,
+  /// Original instance used to recreate a lost surface.
+  instance: wgpu::Instance,
+  /// Window kept alive while replacing a lost surface.
+  window: std::sync::Arc<winit::window::Window>,
+  /// True after acquisition reports loss and until reconfiguration.
+  lost: bool,
+  /// Queue associated with the device used for the last configuration.
+  queue: Option<wgpu::Queue>,
+  /// Last successful configuration, reused on resize.
   configuration: Option<SurfaceConfig>,
+  /// Selected color format after configuration.
   format: Option<TextureFormat>,
 }
 
@@ -194,21 +210,34 @@ impl<'window> Surface<'window> {
     return self.format;
   }
 
-  /// Configure the surface and cache the result for queries such as `format()`.
-  fn configure_raw(
-    &mut self,
-    device: &wgpu::Device,
-    config: &wgpu::SurfaceConfiguration,
-  ) {
-    self.surface.configure(device, config);
+  /// Configure presentation and retain the corresponding submission queue.
+  ///
+  /// # Arguments
+  /// - `gpu` - Device and queue used to render the acquired frames.
+  /// - `config` - Supported presentation settings for a nonzero drawable.
+  fn configure_raw(&mut self, gpu: &Gpu, config: &wgpu::SurfaceConfiguration) {
+    self.surface.configure(gpu.device(), config);
+    self.queue = Some(gpu.queue().clone());
     self.configuration = Some(SurfaceConfig::from_wgpu(config));
     self.format = Some(TextureFormat::from_wgpu(config.format));
   }
 
-  /// Configure the surface using common engine defaults:
-  /// - sRGB color format if available
-  /// - fallback present mode compatible with the platform
-  /// - `RENDER_ATTACHMENT` usage if requested usage is unsupported
+  /// Configure or restore the surface using supported presentation settings.
+  ///
+  /// # Arguments
+  /// - `gpu` - Device used for both rendering and presentation.
+  /// - `size` - Width and height in physical pixels, each clamped to one.
+  /// - `present_mode` - Preferred mode with a supported fallback.
+  /// - `usage` - Requested flags with a render attachment fallback.
+  ///
+  /// # Returns
+  /// Success after configuring the surface and caching its settings.
+  ///
+  /// # Errors
+  /// Reports surface recreation and adapter compatibility failures.
+  ///
+  /// # Panics
+  /// The backend rejects reconfiguration while a frame is still acquired.
   pub fn configure_with_defaults(
     &mut self,
     gpu: &Gpu,
@@ -216,6 +245,15 @@ impl<'window> Surface<'window> {
     present_mode: PresentMode,
     usage: TextureUsages,
   ) -> Result<(), String> {
+    if self.lost {
+      self.surface = self
+        .instance
+        .create_surface(self.window.clone())
+        .map_err(|error| format!("Failed to recreate lost surface: {error}"))?;
+      self.queue = None;
+      self.lost = false;
+    }
+
     let width = size.0.max(1);
     let height = size.1.max(1);
 
@@ -230,8 +268,8 @@ impl<'window> Surface<'window> {
       .formats
       .iter()
       .copied()
-      .find(|format| format.is_srgb())
-      .unwrap_or_else(|| *capabilities.formats.first().unwrap());
+      .find(|format| format.has_srgb_suffix())
+      .unwrap_or(config.format);
 
     let requested_present_mode = present_mode.to_wgpu();
     config.present_mode = select_present_mode(
@@ -245,12 +283,12 @@ impl<'window> Surface<'window> {
       config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
     }
 
-    if config.view_formats.is_empty() && !config.format.is_srgb() {
+    if config.view_formats.is_empty() && !config.format.has_srgb_suffix() {
       config.view_formats.push(config.format.add_srgb_suffix());
     }
 
-    self.configure_raw(gpu.device(), &config);
-    Ok(())
+    self.configure_raw(gpu, &config);
+    return Ok(());
   }
 
   /// Resize the surface while preserving present mode and usage when possible.
@@ -270,7 +308,21 @@ impl<'window> Surface<'window> {
   }
 
   /// Acquire the next swapchain texture and a default view.
-  pub fn acquire_next_frame(&self) -> Result<Frame, SurfaceError> {
+  ///
+  /// # Returns
+  /// An owned frame that presents through the configuring device's queue.
+  ///
+  /// # Errors
+  /// Reports an unconfigured target or the underlying acquisition failure.
+  pub fn acquire_next_frame(&mut self) -> Result<Frame, SurfaceError> {
+    if self.lost {
+      return Err(SurfaceError::Lost);
+    }
+    let queue = self.queue.as_ref().ok_or_else(|| {
+      return SurfaceError::Other(
+        "Configure the surface before acquisition".into(),
+      );
+    })?;
     let (texture, suboptimal) = match self.surface.get_current_texture() {
       wgpu::CurrentSurfaceTexture::Success(texture) => (texture, false),
       wgpu::CurrentSurfaceTexture::Suboptimal(texture) => (texture, true),
@@ -281,6 +333,7 @@ impl<'window> Surface<'window> {
         return Err(SurfaceError::Outdated);
       }
       wgpu::CurrentSurfaceTexture::Lost => {
+        self.lost = true;
         return Err(SurfaceError::Lost);
       }
       wgpu::CurrentSurfaceTexture::Occluded => {
@@ -295,6 +348,7 @@ impl<'window> Surface<'window> {
       .create_view(&wgpu::TextureViewDescriptor::default());
 
     return Ok(Frame {
+      queue: queue.clone(),
       texture,
       view,
       suboptimal,
@@ -373,8 +427,13 @@ fn select_present_mode(
 /// A single acquired frame and its default `TextureView`.
 #[derive(Debug)]
 pub struct Frame {
+  /// Queue that owns the commands targeting this frame.
+  queue: wgpu::Queue,
+  /// Acquired texture consumed by presentation.
   texture: wgpu::SurfaceTexture,
+  /// Default view borrowed by the frame's render passes.
   view: wgpu::TextureView,
+  /// True if the frame is usable but no longer matches the surface exactly.
   suboptimal: bool,
 }
 
@@ -397,7 +456,7 @@ impl Frame {
 
   /// Present the frame to the swapchain.
   pub fn present(self) {
-    self.texture.present();
+    self.queue.present(self.texture);
   }
 }
 

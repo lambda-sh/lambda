@@ -1206,10 +1206,9 @@ impl ApplicationRuntime {
             // An update or attachment may itself have queued transfers.
             // Without a render callback these would otherwise accumulate.
             if presentation.unavailable(current_frame) {
-              active_render_context
-                .gpu()
-                .platform()
-                .flush_pending_uploads();
+              if let Err(error) = active_render_context.flush_uploads() {
+                active_render_context.report_error(error);
+              }
             }
 
             // The next interval belongs to the policy that put the

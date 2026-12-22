@@ -180,9 +180,12 @@ impl TextureFormat {
   // Format queries
   // -------------------------------------------------------------------------
 
-  /// Whether this format is sRGB encoded.
+  /// Check the transfer function of this texture format.
+  ///
+  /// # Returns
+  /// True if the format has an sRGB suffix, false otherwise.
   pub fn is_srgb(self) -> bool {
-    return self.0.is_srgb();
+    return self.0.has_srgb_suffix();
   }
 
   /// Return the sRGB variant of the format when applicable.
@@ -334,7 +337,13 @@ impl ColorAttachmentTextureBuilder {
     return self;
   }
 
-  /// Create the color attachment texture on the device.
+  /// Create a two-dimensional color attachment.
+  ///
+  /// # Arguments
+  /// - `gpu` - Device that owns the attachment.
+  ///
+  /// # Returns
+  /// A color texture and its unmodified render view.
   pub fn build(self, gpu: &Gpu) -> ColorAttachmentTexture {
     let size = wgpu::Extent3d {
       width: self.width.max(1),
@@ -350,6 +359,7 @@ impl ColorAttachmentTextureBuilder {
       dimension: wgpu::TextureDimension::D2,
       format,
       usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+      texture_binding_view_dimension: None,
       view_formats: &[],
     });
     let view = raw.create_view(&wgpu::TextureViewDescriptor {
@@ -357,6 +367,7 @@ impl ColorAttachmentTextureBuilder {
       format: Some(format),
       dimension: Some(wgpu::TextureViewDimension::D2),
       aspect: wgpu::TextureAspect::All,
+      swizzle: Default::default(),
       base_mip_level: 0,
       mip_level_count: None,
       base_array_layer: 0,
@@ -424,7 +435,13 @@ impl DepthTextureBuilder {
     return self;
   }
 
-  /// Create the depth texture on the device.
+  /// Create a depth attachment with the selected sample count.
+  ///
+  /// # Arguments
+  /// - `gpu` - Device that owns the attachment.
+  ///
+  /// # Returns
+  /// A depth texture and a view including stencil when present.
   pub fn build(self, gpu: &Gpu) -> DepthTexture {
     let size = wgpu::Extent3d {
       width: self.width.max(1),
@@ -440,6 +457,7 @@ impl DepthTextureBuilder {
       dimension: wgpu::TextureDimension::D2,
       format,
       usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+      texture_binding_view_dimension: None,
       view_formats: &[],
     });
     let view = raw.create_view(&wgpu::TextureViewDescriptor {
@@ -450,6 +468,7 @@ impl DepthTextureBuilder {
         DepthFormat::Depth24PlusStencil8 => wgpu::TextureAspect::All,
         _ => wgpu::TextureAspect::DepthOnly,
       },
+      swizzle: Default::default(),
       base_mip_level: 0,
       mip_level_count: None,
       base_array_layer: 0,
@@ -854,6 +873,20 @@ impl TextureBuilder {
   }
 
   /// Create the GPU texture and upload initial data if provided.
+  ///
+  /// # Arguments
+  /// - `gpu` - Device and upload queue owning the texture.
+  ///
+  /// # Returns
+  /// The allocated texture with a matching default view.
+  ///
+  /// # Errors
+  /// Rejects zero dimensions, unsupported pixel formats, arithmetic
+  /// overflow, and payloads whose byte length does not match the extent.
+  ///
+  /// # Panics
+  /// Unhandled device validation errors can reject unsupported usages
+  /// or sizes above device limits.
   pub fn build(self, gpu: &Gpu) -> Result<Texture, TextureBuildError> {
     // Validate dimensions
     if self.width == 0 || self.height == 0 {
@@ -917,6 +950,7 @@ impl TextureBuilder {
       dimension: self.dimension.to_wgpu(),
       format: self.format.to_wgpu(),
       usage,
+      texture_binding_view_dimension: None,
       view_formats: &[],
     };
 
@@ -930,6 +964,7 @@ impl TextureBuilder {
       format: None,
       dimension: Some(view_dimension),
       aspect: wgpu::TextureAspect::All,
+      swizzle: Default::default(),
       base_mip_level: 0,
       mip_level_count: None,
       base_array_layer: 0,

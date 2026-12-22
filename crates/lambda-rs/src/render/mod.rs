@@ -627,6 +627,22 @@ impl RenderContext {
       .view_ref();
   }
 
+  /// Submit queued uploads even if a render pass cannot run.
+  ///
+  /// # Returns
+  /// Success if no transfer was needed or the queue accepted the uploads.
+  ///
+  /// # Errors
+  /// Reports transfer submission failure without presenting a frame.
+  pub(crate) fn flush_uploads(&self) -> Result<(), RenderError> {
+    return self
+      .gpu
+      .platform()
+      .try_flush_pending_uploads()
+      .map(|_| ())
+      .map_err(|message| RenderError::Configuration(message.into()));
+  }
+
   /// Render one command list and report whether it reached presentation.
   ///
   /// # Arguments
@@ -647,7 +663,7 @@ impl RenderContext {
     // Components can queue writes before handing us the command list.
     // On an early exit there is no command buffer to carry those writes.
     if commands.is_empty() || self.size.0 == 0 || self.size.1 == 0 {
-      self.gpu.platform().flush_pending_uploads();
+      self.flush_uploads()?;
       return Ok(false);
     }
     return self.submit_commands(commands).inspect_err(|_| {
@@ -1857,6 +1873,10 @@ mod tests {
 
   /// End-to-end GPU test that renders into both "surface-style" and offscreen
   /// passes without requiring an actual window/surface.
+  ///
+  /// # Panics
+  /// Fails on invalid resource bindings, incomplete immediate data, rejected
+  /// submissions, mismatched profiling data or missed upload flushes.
   #[test]
   fn render_context_builder_renders_surface_and_offscreen_passes() {
     use std::num::NonZeroU64;
@@ -2202,8 +2222,17 @@ mod tests {
       )
       .expect("encode headless surface pass");
 
-    // Encode an offscreen pass as well.
+    // A new pass must initialize immediates even without an explicit write.
+    // Rebind after a partial write to cover retained layout state.
     let offscreen_commands = vec![
+      RenderCommand::SetPipeline {
+        pipeline: pipeline_id,
+      },
+      RenderCommand::Immediates {
+        pipeline: pipeline_id,
+        offset: 4,
+        bytes: vec![0_u32],
+      },
       RenderCommand::SetPipeline {
         pipeline: pipeline_id,
       },

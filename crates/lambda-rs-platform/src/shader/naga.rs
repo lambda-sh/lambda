@@ -1,5 +1,3 @@
-use std::io::Read;
-
 use naga::{
   back::spv,
   front::glsl,
@@ -20,12 +18,20 @@ use super::{
 pub struct ShaderCompilerBuilder {}
 
 impl ShaderCompilerBuilder {
+  /// Create a compiler builder.
+  ///
+  /// # Returns
+  /// A builder with the default GLSL configuration.
   pub fn new() -> Self {
-    Self {}
+    return Self {};
   }
 
+  /// Create the compiler.
+  ///
+  /// # Returns
+  /// A reusable GLSL to SPIR-V compiler.
   pub fn build(self) -> ShaderCompiler {
-    ShaderCompiler {}
+    return ShaderCompiler {};
   }
 }
 
@@ -39,62 +45,66 @@ impl Default for ShaderCompilerBuilder {
 pub struct ShaderCompiler {}
 
 impl ShaderCompiler {
+  /// Compile a trusted shader using the supplied stage and entry point.
+  ///
+  /// # Arguments
+  /// - `shader` - Named GLSL file or inline source.
+  ///
+  /// # Returns
+  /// SPIR-V 1.5 words for the selected entry point.
+  ///
+  /// # Panics
+  /// Panics on compilation failure. Use [`Self::try_compile_into_binary`]
+  /// for recoverable errors.
   pub fn compile_into_binary(&mut self, shader: &VirtualShader) -> Vec<u32> {
-    match shader {
-      VirtualShader::File {
-        path,
-        kind,
-        name,
-        entry_point,
-      } => {
-        let mut file =
-          std::fs::File::open(path).expect("Failed to open shader file.");
-        let mut shader_source = String::new();
-        file
-          .read_to_string(&mut shader_source)
-          .expect("Failed to read shader file.");
-
-        self.compile_string_into_binary(
-          shader_source.as_str(),
-          name.as_str(),
-          entry_point.as_str(),
-          *kind,
-        )
-      }
-      VirtualShader::Source {
-        source,
-        kind,
-        name,
-        entry_point,
-      } => self.compile_string_into_binary(
-        source.as_str(),
-        name.as_str(),
-        entry_point.as_str(),
-        *kind,
-      ),
-    }
+    return self
+      .try_compile_into_binary(shader)
+      .unwrap_or_else(|message| panic!("{message}"));
   }
 
-  fn compile_string_into_binary(
+  /// Read, validate and compile a shader for one stage.
+  ///
+  /// # Arguments
+  /// - `shader` - Named GLSL file or inline source.
+  ///
+  /// # Returns
+  /// SPIR-V 1.5 words for the selected entry point.
+  ///
+  /// # Errors
+  /// Identifies the shader, stage and entry point on file, parsing,
+  /// validation or translation failure.
+  pub fn try_compile_into_binary(
     &mut self,
-    shader_source: &str,
-    name: &str,
-    entry_point: &str,
-    shader_kind: ShaderKind,
-  ) -> Vec<u32> {
-    let stage = shader_kind_to_stage(shader_kind);
+    shader: &VirtualShader,
+  ) -> Result<Vec<u32>, String> {
+    let name = shader.name();
+    let kind = shader.kind();
+    let entry_point = shader.entry_point();
+    let diagnostic = |reason: String| {
+      return format!("{kind:?} shader '{name}' ({entry_point}): {reason}");
+    };
+    let file;
+    let source = match shader {
+      VirtualShader::File { path, .. } => {
+        file = std::fs::read_to_string(path).map_err(|error| {
+          diagnostic(format!("Cannot read {path}: {error}"))
+        })?;
+        file.as_str()
+      }
+      VirtualShader::Source { source, .. } => source.as_str(),
+    };
+
+    let stage = shader_kind_to_stage(kind);
     let mut frontend = glsl::Frontend::default();
     let module = frontend
-      .parse(&glsl::Options::from(stage), shader_source)
-      .unwrap_or_else(|err| {
-        panic!("Failed to compile shader {}: {:?}", name, err)
-      });
+      .parse(&glsl::Options::from(stage), source)
+      .map_err(|error| diagnostic(error.emit_to_string(source)))?;
 
     let mut validator =
       Validator::new(ValidationFlags::all(), Capabilities::all());
     let module_info = validator
       .validate(&module)
-      .expect("Failed to validate shader module.");
+      .map_err(|error| diagnostic(error.emit_to_string(source)))?;
 
     let options = spv::Options {
       lang_version: (1, 5),
@@ -107,17 +117,29 @@ impl ShaderCompiler {
       entry_point: entry_point.to_string(),
     };
 
-    spv::write_vec(&module, &module_info, &options, Some(&pipeline_options))
-      .expect("Failed to translate shader module into SPIR-V.")
+    return spv::write_vec(
+      &module,
+      &module_info,
+      &options,
+      Some(&pipeline_options),
+    )
+    .map_err(|error| diagnostic(format!("Cannot emit SPIR-V: {error}")));
   }
 }
 
+/// Translate the requested shader stage.
+///
+/// # Arguments
+/// - `kind` - Lambda shader stage.
+///
+/// # Returns
+/// The matching stage used by the parser and SPIR-V writer.
 fn shader_kind_to_stage(kind: ShaderKind) -> ShaderStage {
-  match kind {
+  return match kind {
     ShaderKind::Vertex => ShaderStage::Vertex,
     ShaderKind::Fragment => ShaderStage::Fragment,
     ShaderKind::Compute => ShaderStage::Compute,
-  }
+  };
 }
 
 #[cfg(test)]

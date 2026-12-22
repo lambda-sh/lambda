@@ -108,6 +108,9 @@ mod tests {
 
   /// A command referencing a destroyed resource is rejected at submission.
   /// A later clean operation must not inherit the previous diagnostic.
+  ///
+  /// # Panics
+  /// Fails if submission acceptance or either error scope is incorrect.
   #[test]
   fn destroyed_buffer_exposes_submission_validation() {
     let instance = InstanceBuilder::new().with_label("render-checks").build();
@@ -131,14 +134,14 @@ mod tests {
     let commands = encoder.finish();
     buffer.destroy();
     let check = RenderChecks::begin(&gpu);
-    gpu.queue().submit([commands]);
+    assert!(!gpu.submit_raw([commands]));
     let results = check.finish();
     assert!(
       matches!(&results[2], Report::Validation(reason) if !reason.is_empty()),
       "{results:?}"
     );
     let clean = RenderChecks::begin(&gpu);
-    gpu.queue().submit([]);
+    assert!(gpu.submit_raw([]));
     assert!(clean.finish().iter().all(|report| *report == Report::Clear));
     assert!(outer.finish().iter().all(|report| *report == Report::Clear));
     println!("Verified isolated backend rejection and clean submission");

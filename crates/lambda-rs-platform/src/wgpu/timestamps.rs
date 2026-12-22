@@ -277,7 +277,7 @@ impl Readback {
   ///
   /// # Returns
   /// `Progress::Pending` while submitted work runs, `Progress::Lost` on polling
-  /// failure or `Progress::Ready` when mapping can begin.
+  /// or submission failure, or `Progress::Ready` when mapping can begin.
   fn resolve_on_completion(&mut self) -> Progress {
     let Some(queue) = &self.deferred_queue else {
       return Progress::Ready;
@@ -303,7 +303,9 @@ impl Readback {
           label: Some("Lambda deferred timestamp resolve"),
         });
     self.encode_resolve(&mut encoder);
-    queue.submit([encoder.finish()]);
+    if queue.submit([encoder.finish()]).is_none() {
+      return Progress::Lost;
+    }
     return Progress::Ready;
   }
 
@@ -314,7 +316,8 @@ impl Readback {
   ///   absent. Call only on a worker after submitting the command buffer.
   ///
   /// # Returns
-  /// Pending until the map completes, then ready or lost.
+  /// Pending until the map completes, ready for valid mapped storage, or
+  /// lost on submission, polling, mapping or range access failure.
   pub fn poll(&mut self, durations: &mut [Option<u64>; PASSES]) -> Progress {
     if self.mapping.is_none() {
       match self.resolve_on_completion() {
@@ -351,7 +354,9 @@ impl Readback {
     match flag.load(Ordering::Acquire) {
       PENDING => return Progress::Pending,
       MAPPED => {
-        let view = buffer.get_mapped_range(0..pass_bytes);
+        let Ok(view) = buffer.get_mapped_range(0..pass_bytes) else {
+          return Progress::Lost;
+        };
         let (pairs, _) = view.as_chunks::<16>();
         for (duration, pair) in durations.iter_mut().zip(pairs) {
           let mut start = [0; 8];
@@ -414,6 +419,44 @@ fn elapsed(start: u64, end: u64, period: f32, metal: bool) -> Option<u64> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// A failed map must release its slot without publishing stale samples.
+  ///
+  /// # Panics
+  /// Fails if the worker publishes durations or cannot reuse the slot.
+  #[test]
+  fn failed_map_releases_the_query_range() {
+    use crate::wgpu::{
+      gpu::GpuBuilder,
+      instance::InstanceBuilder,
+    };
+
+    let instance = InstanceBuilder::new().build();
+    let Ok(graphics) = GpuBuilder::new()
+      .with_pass_timestamps(true)
+      .build(&instance, None)
+    else {
+      eprintln!("Skipping mapping test without a compatible adapter");
+      return;
+    };
+    let Some(pool) = graphics.timestamp_pool else {
+      eprintln!("Skipping mapping test without pass timestamps");
+      return;
+    };
+
+    let mut readback = pool.acquire().unwrap();
+    let first = readback.pair().unwrap().beginning_of_pass_write_index;
+    // Stand in for a failed map callback without losing the test device.
+    readback.mapping = Some(Arc::new(AtomicU8::new(FAILED)));
+    let mut durations = [None; PASSES];
+    assert_eq!(readback.poll(&mut durations), Progress::Lost);
+    assert_eq!(durations, [None; PASSES]);
+    drop(readback);
+
+    let mut next = pool.acquire().unwrap();
+    assert_eq!(next.pair().unwrap().beginning_of_pass_write_index, first);
+    assert!(next.mapping.is_none());
+  }
 
   /// Preserve small tick differences and reject invalid or overflowing pairs.
   #[test]

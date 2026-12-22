@@ -112,16 +112,40 @@ pub struct RenderPassConfig {
 /// engine without leaking raw `wgpu` types at the call sites.
 #[derive(Debug)]
 pub struct RenderPass<'a> {
+  /// Native encoder for the duration of this pass.
   pub(super) raw: wgpu::RenderPass<'a>,
+  /// Last layout initialized in this pass, absent for zero-sized regions.
+  pub(super) immediate_layout: Option<wgpu::PipelineLayout>,
   /// Exclusive access to this encoder's query lease for the pass lifetime.
   #[cfg(feature = "profile-gpu-draw-timestamps")]
   pub(super) timestamps: Option<&'a mut super::timestamps::Readback>,
 }
 
 impl<'a> RenderPass<'a> {
-  /// Set the active render pipeline.
+  /// Set the active render pipeline and initialize its immediate data.
+  ///
+  /// Lambda preserves the zero initialization previously supplied by wgpu
+  /// on layout changes. Rebinding the same layout retains partial writes.
+  ///
+  /// # Arguments
+  /// - `pipeline` - Pipeline compatible with this pass and its attachments.
   pub fn set_pipeline(&mut self, pipeline: &pipeline::RenderPipeline) {
     self.raw.set_pipeline(pipeline.raw());
+    let Some((layout, size)) = &pipeline.immediate_layout else {
+      self.immediate_layout = None;
+      return;
+    };
+    if self.immediate_layout.as_ref() == Some(layout) {
+      return;
+    }
+
+    // Bound the stack space even on devices with larger immediate regions.
+    const ZEROES: [u8; 256] = [0; 256];
+    for offset in (0..*size).step_by(ZEROES.len()) {
+      let count = ((*size - offset) as usize).min(ZEROES.len());
+      self.raw.set_immediates(offset, &ZEROES[..count]);
+    }
+    self.immediate_layout = Some(layout.clone());
   }
 
   /// Apply viewport state.
