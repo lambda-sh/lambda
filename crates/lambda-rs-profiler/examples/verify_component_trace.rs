@@ -1,7 +1,8 @@
-//! Reopen the minimal demo's manual capture in an independent reader.
+//! Reopen the profiler demo's manual capture in an independent reader.
 //!
-//! Run the demo with `--features lambda-rs/profiling-runtime -- --capture`.
-//! Add `--frames 6` for six updates. Pass the printed session directory to
+//! Run `cargo run -p lambda-demos-profiler --bin profiler` with
+//! `--features lambda-rs/profiling-runtime -- --capture --frames 6`.
+//! Pass the printed session directory to
 //! `cargo run -p lambda-rs-profiler --example verify_component_trace --`.
 //! Append `--fail-first-update` to both commands to test the error path.
 
@@ -49,8 +50,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
   };
 
+  // Captures saved before the demo split used the original probe names.
+  let prefix = if summary
+    .metrics
+    .iter()
+    .any(|metric| metric.key == "minimal.simulation")
+  {
+    "minimal"
+  } else {
+    "profiler"
+  };
+  let simulation = format!("{prefix}.simulation");
   if failed
-    && (find(1, "minimal.update_failed").is_none()
+    && (find(1, &format!("{prefix}.update_failed")).is_none()
       || find(1, "runtime.component.update").is_none()
       || find(1, "runtime.component.render").is_some())
   {
@@ -63,9 +75,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     find(frame, "runtime.component.update").ok_or("missing update")?;
   let render =
     find(frame, "runtime.component.render").ok_or("missing render")?;
-  let child = find(frame, "minimal.simulation").ok_or("missing child")?;
-  let counter = find(frame, "minimal.steps").ok_or("missing counter")?;
-  let marker = find(frame, "minimal.catch_up").ok_or("missing marker")?;
+  let child = find(frame, &simulation).ok_or("missing child")?;
+  let counter =
+    find(frame, &format!("{prefix}.steps")).ok_or("missing counter")?;
+  let marker =
+    find(frame, &format!("{prefix}.catch_up")).ok_or("missing marker")?;
 
   if update["lambda"]["component"] != 1
     || render["lambda"]["component"] != 1
@@ -84,7 +98,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     "runtime.frame_work",
     "runtime.component.update",
     "runtime.component.render",
-    "minimal.simulation",
+    &simulation,
   ] {
     let metric = summary
       .metrics

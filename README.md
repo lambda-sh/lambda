@@ -3,13 +3,13 @@ title: "Lambda"
 document_id: "lambda-readme-2020-03-29"
 status: "living"
 created: "2020-03-29T22:00:16Z"
-last_updated: "2026-12-21T02:58:05Z"
-version: "0.1.0"
+last_updated: "2026-12-22T18:54:35Z"
+version: "0.1.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "b4e0f9a34bfcfb30dfd703dfcb2bc7dd5bbc5970"
+repo_commit: "f334c48c0362982205b05288e617fcb59a22fc0e"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["guide", "installation"]
@@ -172,6 +172,16 @@ A minimal demo of an application with a working window using lambda.
 cargo run -p lambda-demos-minimal --bin minimal
 ```
 
+### Profiler
+
+Record six component updates and inspect the saved session with the
+[profiler demo and trace verifier](./demos/README.md#profiler-demo).
+
+```sh
+cargo run -p lambda-demos-profiler --bin profiler \
+  --features lambda-rs/profiling-runtime -- --capture --frames 6
+```
+
 ### Immediates
 
 An example of using shaders with immediates (per-draw data) to render a 3D image.
@@ -237,6 +247,7 @@ cargo run -p lambda-demos-render --bin triangles
 
   * [x] Minimal -- A minimal example of an application with a working window
   using lambda.
+  * [x] Profiler -- Record and verify component timings and application probes.
   * [x] Immediates -- An example of using shaders with immediate data to
   render a 3D image.
   * [x] Triangle -- An example using shaders to render a single triangle.
@@ -281,6 +292,9 @@ all of the build pipelines are configured to run at merge.
 [Creator of Logo](https://github.com/RinniSwift)
 
 ## Changelog
+
+- 2026-12-22 (v0.1.1) — List the profiler demo separately from the
+  minimal window example.
 
 - 2026-12-21 (v0.1.0) — Require Rust 1.100.1 and document workspace
   toolchain installation.

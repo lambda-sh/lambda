@@ -67,6 +67,7 @@ jobs:
             --exclude lambda-audio-tool \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
+            --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
             --all-targets \
             -- -D warnings
@@ -77,6 +78,7 @@ jobs:
             --exclude lambda-audio-tool \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
+            --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
             -- --nocapture
 
@@ -229,6 +231,7 @@ jobs:
             --exclude lambda-audio-tool \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
+            --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
             --release \
             --bins --message-format=json-render-diagnostics > release-build.jsonl

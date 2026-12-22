@@ -956,7 +956,6 @@ name = "lambda-demos-minimal"
 version = "0.1.0"
 dependencies = [
  "lambda-rs",
- "serde_json",
 ]
 
 [[package]]
@@ -965,6 +964,14 @@ version = "0.1.0"
 dependencies = [
  "lambda-rs",
  "lambda-rs-logging",
+]
+
+[[package]]
+name = "lambda-demos-profiler"
+version = "0.1.0"
+dependencies = [
+ "lambda-rs",
+ "serde_json",
 ]
 
 [[package]]

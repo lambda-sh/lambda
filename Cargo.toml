@@ -22,6 +22,7 @@ members = [
   "demos/physics",
   "demos/render",
   "demos/minimal",
+  "demos/profiler",
 ]
 
 default-members = [

@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-22T03:03:30Z"
-version: "0.1.56"
+last_updated: "2026-12-22T18:54:35Z"
+version: "0.1.57"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "dbe5047ab8b2379a885e0c099f81ea43b615a0b9"
+repo_commit: "f334c48c0362982205b05288e617fcb59a22fc0e"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
@@ -418,16 +418,16 @@ by default, even in `profiling-all`. Each event adds a category scope.
 Each listener, attach, or detach callback adds a component scope. Instance
 numbers start at one in component registration order.
 
-To check a manual capture, run the demo for six updates and use the printed
-directory for `<session>`. The demo accepts a positive update count with
-`--frames N`. Omit the argument to close the window manually.
+To check a manual capture, run the [profiler demo](../demos/README.md#profiler-demo)
+for six updates. Set `session` to the directory printed after `Saved session`
+before running the verifier. Omit `--frames N` to close the window manually.
 Append `--fail-first-update` to both commands to verify the error path.
 Use `--smoke` in place of `--capture` to run without recording.
 
 ```sh
-cargo run -p lambda-demos-minimal --bin minimal \
+cargo run -p lambda-demos-profiler --bin profiler \
   --features lambda-rs/profiling-runtime -- --capture --frames 6
-cargo run -p lambda-rs-profiler --example verify_component_trace -- <session>
+cargo run -p lambda-rs-profiler --example verify_component_trace -- "$session"
 ```
 
 Compare the two shutdown listeners with and without `--runtime-detail`.
@@ -436,7 +436,7 @@ Both runs preserve listener order. Only the detailed run records separate
 lists, so each update has zero presentations.
 
 ```sh
-cargo run -p lambda-demos-minimal --bin minimal \
+cargo run -p lambda-demos-profiler --bin profiler \
   --features lambda-rs/profiling-runtime-detail -- \
   --capture --frames 6 --two-components --runtime-detail
 ```
@@ -1033,6 +1033,9 @@ of segment files decoded for a narrow export. Readers scan older segments
 when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
+
+- 0.1.57 (2026-12-22) — Run component capture and event timing checks
+  through the dedicated profiler demo.
 
 - 0.1.56 (2026-12-22) — Document bounded counter indexing costs for continuous
   sessions and the fallback for older recordings.

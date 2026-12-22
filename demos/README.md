@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-21T22:02:25Z"
-version: "0.3.1"
+last_updated: "2026-12-22T18:54:35Z"
+version: "0.4.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "c9986cdfab58786876e22d411a8c2bf69c09f4a5"
+repo_commit: "f334c48c0362982205b05288e617fcb59a22fc0e"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -35,13 +35,16 @@ demos/
   audio/    # Audio-focused demos (output device, decoding)
   minimal/  # Smallest window + render context demo
   physics/  # Physics demos (2D rigid bodies, colliders)
+  profiler/ # Component traces, event delivery and shutdown checks
   render/   # Rendering demos (validation flags, advanced passes)
   shared/   # Camera framing shared by rendering and physics demos
 ```
 
 ## Running Demos
 
-Minimal demo:
+The [minimal demo](minimal/src/bin/minimal.rs) opens a window and creates
+a render context. Close the window to exit. For fixed update counts and
+recordings, use the [profiler demo](#profiler-demo).
 
 ```bash
 cargo run -p lambda-demos-minimal --bin minimal
@@ -85,6 +88,48 @@ Render demos with validation enabled (feature passthrough to `lambda-rs`):
 cargo run -p lambda-demos-render --bin triangle --features validation
 cargo run -p lambda-demos-render --bin triangle --features validation-strict
 cargo run -p lambda-demos-render --bin triangle --features validation-all
+```
+
+### Profiler demo
+
+The [profiler demo](profiler/src/bin/profiler.rs) exercises the runtime
+without submitting draws. It requires a display and a graphics device.
+The window stays blank. Run six updates without recording, then repeat
+with the same simulation and a manual capture.
+
+```sh
+cargo run -p lambda-demos-profiler --bin profiler -- --smoke --frames 6
+cargo run -p lambda-demos-profiler --bin profiler \
+  --features lambda-rs/profiling-runtime -- --capture --frames 6
+```
+
+The second command prints `Saved session` and a directory. Set `session`
+to that directory and check the saved trace against the summary.
+
+```sh
+cargo run -p lambda-rs-profiler --example verify_component_trace -- "$session"
+```
+
+Each successful update records a `profiler.simulation` scope, a
+`profiler.steps` counter of four and a `profiler.catch_up` marker.
+The verifier also accepts earlier captures with `minimal.*` probe names.
+
+- Add `--fail-first-update` to both the capture and verification commands
+  to check that rendering skips the failed update and resumes on frame two.
+- Add `--two-components` to the capture to check shutdown listener order.
+  For individual event, attach and detach scopes, enable
+  `lambda-rs/profiling-runtime-detail` and pass `--runtime-detail`.
+  This option implies `--capture`.
+- Use `--frames N` alone to exercise the empty runtime. Omit the limit
+  to close the window manually. Invalid arguments fail before launch.
+
+The [runtime profiling guide](../docs/features.md#profiling) covers the
+recording options. Run the display-dependent test to verify that one and
+two components each detach exactly once after a bounded run.
+
+```sh
+cargo test -p lambda-demos-profiler --features lambda-rs/profiling-runtime-detail \
+  --test profiling frame_limit_detaches_each_component_once -- --ignored --exact
 ```
 
 ### Camera resources
@@ -202,7 +247,7 @@ selection on each wakeup. Continuous motion requires regular updates.
 
 ## Bounded Runs
 
-Pass `--frames N` to the minimal demo, physics demos, or rendering demos
+Pass `--frames N` to the profiler demo, physics demos, or rendering demos
 to stop after `N` update cycles. The interactive `camera_2d` and
 `input_mapping` demos have separate controls and do not accept this flag.
 Hidden windows still count updates. A frame limit
@@ -238,6 +283,9 @@ windows visible so the benchmark can verify every presentation.
 - `cargo build -p <demo-package>` MUST build the selected demo crate.
 
 ## Changelog
+
+- 0.4.0 (2026-12-22) — Move component profiling, launch options and
+  shutdown verification from the minimal demo to the profiler demo.
 
 - 0.3.1 (2026-12-21) — Document bounded profiler runs alongside the camera
   and input demos.

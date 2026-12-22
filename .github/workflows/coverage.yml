@@ -67,6 +67,7 @@ jobs:
           cargo llvm-cov --workspace \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
+            --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
             --features lambda-rs/with-vulkan,lambda-rs/audio-output-device \
             --json \
@@ -77,6 +78,7 @@ jobs:
           cargo llvm-cov --workspace \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
+            --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
             --features lambda-rs/with-vulkan,lambda-rs/audio-output-device \
             --html \

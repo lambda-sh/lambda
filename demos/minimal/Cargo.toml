@@ -7,6 +7,3 @@ publish = false
 
 [dependencies]
 lambda-rs = { path = "../../crates/lambda-rs" }
-
-[dev-dependencies]
-serde_json.workspace = true

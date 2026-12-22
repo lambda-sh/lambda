@@ -1,5 +1,5 @@
-//! Compile this downstream crate unchanged with and without
-//! `--features lambda-rs/profiling-core`. No local feature selects a macro.
+//! Check the profiler demo's runtime lifecycle and the downstream probe API.
+//! The same source must work with and without `lambda-rs/profiling-core`.
 
 use std::cell::Cell;
 
@@ -20,7 +20,8 @@ fn frame_limit_detaches_each_component_once() {
     let root = std::env::temp_dir()
       .join(format!("lambda-shutdown-{}-{count}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_minimal"));
+    let mut command =
+      std::process::Command::new(env!("CARGO_BIN_EXE_profiler"));
     command.current_dir(&root).args([
       "--capture",
       "--runtime-detail",
@@ -37,17 +38,48 @@ fn frame_limit_detaches_each_component_once() {
       .lines()
       .find_map(|line| line.strip_prefix("Saved session "))
       .expect("the runtime must publish the capture before returning");
-    let trace =
-      std::fs::read_to_string(root.join(session).join("trace.json")).unwrap();
+    let trace: serde_json::Value = serde_json::from_reader(
+      std::fs::File::open(root.join(session).join("trace.json")).unwrap(),
+    )
+    .unwrap();
     std::fs::remove_dir_all(root).unwrap();
-    assert_eq!(trace.matches("runtime.component.attach").count(), count);
-    assert_eq!(trace.matches("runtime.component.update").count(), 2 * count);
-    assert_eq!(trace.matches("runtime.component.detach").count(), count);
+
+    let events = trace["traceEvents"].as_array().unwrap();
+    let names: Vec<_> = events
+      .iter()
+      .filter_map(|event| event["name"].as_str())
+      .collect();
+    let occurrences =
+      |name: &str| names.iter().filter(|event| **event == name).count();
+
+    assert_eq!(trace["lambda"]["gaps"], serde_json::json!([]));
+    assert_eq!(occurrences("runtime.component.attach"), count);
+    assert_eq!(occurrences("runtime.component.update"), 2 * count);
+    assert_eq!(occurrences("runtime.component.detach"), count);
+    assert_eq!(occurrences("profiler.simulation"), 2);
+    assert_eq!(occurrences("profiler.steps"), 2);
+    assert_eq!(occurrences("profiler.catch_up"), 2);
+
+    let mut detached: Vec<_> = events
+      .iter()
+      .filter(|event| event["name"] == "runtime.component.detach")
+      .map(|event| event["lambda"]["component"].as_u64().unwrap())
+      .collect();
+    detached.sort_unstable();
+    assert_eq!(detached, (1..=count as u64).collect::<Vec<_>>());
+
     if count == 2 {
-      let first = trace.find("minimal.first_listener").unwrap();
-      let second = trace.find("minimal.second_listener").unwrap();
-      let detach = trace.find("runtime.component.detach").unwrap();
+      let position =
+        |name: &str| names.iter().position(|event| *event == name).unwrap();
+      assert_eq!(occurrences("profiler.first_listener"), 1);
+      assert_eq!(occurrences("profiler.second_listener"), 1);
+      let first = position("profiler.first_listener");
+      let second = position("profiler.second_listener");
+      let detach = position("runtime.component.detach");
       assert!(first < second && second < detach);
+    } else {
+      assert_eq!(occurrences("profiler.first_listener"), 0);
+      assert_eq!(occurrences("profiler.second_listener"), 0);
     }
   }
 }

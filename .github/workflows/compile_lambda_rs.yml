@@ -81,6 +81,14 @@ jobs:
             profiler-results/physics/report.json
       - name: Verify isolated Cargo configurations
         run: python -B scripts/profiler_matrix.py
+      - name: Verify downstream probes with recording disabled and enabled
+        run: |
+          LAMBDA_TEST_EXPECT_PROFILING=disabled cargo test --locked \
+            -p lambda-demos-profiler --test profiling \
+            downstream_probes_follow_the_engine_build -- --exact
+          LAMBDA_TEST_EXPECT_PROFILING=enabled cargo test --locked \
+            -p lambda-demos-profiler --features lambda-rs/profiling-core \
+            --test profiling downstream_probes_follow_the_engine_build -- --exact
 
   build_and_test:
     if: ${{ !inputs.profiler_only }}
