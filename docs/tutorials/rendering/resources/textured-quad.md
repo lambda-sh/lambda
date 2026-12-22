@@ -3,13 +3,13 @@ title: "Textured Quad: Sample a 2D Texture"
 document_id: "textured-quad-tutorial-2025-11-01"
 status: "draft"
 created: "2025-11-01T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.4.2"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.5.1"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "textures", "samplers", "rust", "wgpu"]
@@ -17,7 +17,15 @@ tags: ["tutorial", "graphics", "textures", "samplers", "rust", "wgpu"]
 
 ## Overview <a name="overview"></a>
 
-This tutorial builds a textured quad using a sampled 2D texture and sampler. It covers creating pixel data on the central processing unit (CPU), uploading to a graphics processing unit (GPU) texture, defining a sampler, wiring a bind group layout, and sampling the texture in the fragment shader.
+Vertex colors can give a quad a smooth gradient, but a detailed checkerboard
+would require many additional vertices to represent every square. Sampling
+a texture lets the fragment shader obtain that detail from an image while
+the geometry remains a simple quad.
+
+Generate checkerboard pixels on the central processing unit (CPU), upload
+them to a graphics processing unit (GPU) texture, and sample the image
+through a texture and sampler bind group. Use a separate camera group so the
+quad maintains its shape as the window resizes.
 
 Reference implementation: `demos/render/src/bin/textured_quad.rs`.
 
@@ -47,7 +55,7 @@ Reference implementation: `demos/render/src/bin/textured_quad.rs`.
 
 ## Goals <a name="goals"></a>
 
-- Render a screen‑space quad textured with a procedurally generated checkerboard.
+- Render a world-space quad textured with a procedurally generated checkerboard.
 - Define GLSL shader stages that pass texture coordinates (UV) and sample a 2D texture with a sampler.
 - Create a `Texture` and `Sampler`, bind them in a layout, and draw using Lambda’s builders.
 
@@ -56,73 +64,126 @@ Reference implementation: `demos/render/src/bin/textured_quad.rs`.
 - Workspace builds: `cargo build --workspace`.
 - Run the minimal demo to verify setup: `cargo run -p lambda-demos-minimal --bin minimal`.
 
+- Complete [Basic Triangle](../basics/basic-triangle.md) for the shared camera.
+
 ## Requirements and Constraints <a name="requirements-and-constraints"></a>
 
 - Binding indices MUST match between Rust and shaders: set 0, binding 1 is the 2D texture; set 0, binding 2 is the sampler.
+- The camera uses set 1, binding 0 and MUST follow the texture layout.
 - The example uses `TextureFormat::Rgba8UnormSrgb` so sampling converts from sRGB to linear space before shading. Rationale: produces correct color and filtering behavior for color images.
 - The CPU pixel buffer length MUST equal `width * height * 4` bytes for `Rgba8*` formats.
 - The vertex attribute at location 2 carries the UV in `.xy` (the example reuses the color field to pack UV for simplicity).
 
 ## Data Flow <a name="data-flow"></a>
 
-```
-CPU pixels -> TextureBuilder (2D, sRGB)
-          -> GPU Texture + default view
-SamplerBuilder -> GPU Sampler (linear, clamp)
+Rendering the image requires two independent inputs. The camera places the
+mesh in the window, and the texture group supplies the image sampled by
+each fragment. Organize them into two bind groups so the camera can update
+with the viewport while the checkerboard stays available.
 
-BindGroupLayout (set 0): binding 1 = texture2D, binding 2 = sampler
-BindGroup (set 0): attach texture + sampler
-
-Render pass -> SetPipeline -> SetBindGroup -> Draw (fragment samples)
 ```
+CPU pixels → TextureBuilder → GPU texture
+SamplerBuilder → GPU sampler
+Set 0: sampled texture (binding 1) + sampler (binding 2)
+Set 1: camera view-projection uniform (binding 0)
+
+World quad → camera → clip space
+Render pass → SetPipeline → SetBindGroup (0) → SetBindGroup (1)
+  → BindVertexBuffer → Draw (fragment samples texture)
+```
+
+The shader locations and pipeline layout order connect these two groups to
+the stages that consume them.
 
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Runtime and Component Skeleton <a name="step-1"></a>
 
-Create the application runtime and a `Component` that receives lifecycle
-callbacks and a render context for resource creation and command submission.
+The quad's mesh, texture, and sampler remain useful between frames, while
+the camera responds to the size of the render target. Keep the resources
+in component state so the renderer can reuse them whenever it draws.
+
+Create the example component and import the shared demo camera.
 
 ```rust
 use lambda::{
   component::Component,
+  events::{
+    EventMask,
+    WindowEvent,
+  },
+  logging,
+  render::{
+    bind::{
+      BindGroupBuilder,
+      BindGroupLayoutBuilder,
+    },
+    buffer::BufferBuilder,
+    command::RenderCommand,
+    mesh::{
+      Mesh,
+      MeshBuilder,
+    },
+    pipeline::{
+      CullingMode,
+      RenderPipelineBuilder,
+    },
+    render_pass::RenderPassBuilder,
+    shader::{
+      Shader,
+      ShaderBuilder,
+      ShaderKind,
+      VirtualShader,
+    },
+    texture::{
+      SamplerBuilder,
+      TextureBuilder,
+      TextureFormat,
+    },
+    vertex::{
+      ColorFormat,
+      Vertex,
+      VertexAttribute,
+      VertexBuilder,
+      VertexElement,
+    },
+    viewport::ViewportBuilder,
+    ResourceId,
+  },
   runtime::start_runtime,
   runtimes::{
     application::ComponentResult,
+    ApplicationRuntime,
     ApplicationRuntimeBuilder,
   },
 };
-
-// Placement guidance
-// - Resource creation (shaders, mesh, textures, pipeline): on_attach
-// - Window resize handling: on_window_event
-// - Rendering (record commands): on_render
+use lambda_demos_render::camera::SceneCamera;
 
 pub struct TexturedQuadExample {
-  // Shaders (created in Default and set again on attach)
-  shader_vs: lambda::render::shader::Shader,
-  shader_fs: lambda::render::shader::Shader,
-  // GPU resources (attached later)
-  mesh: Option<lambda::render::mesh::Mesh>,
-  render_pipeline: Option<lambda::render::ResourceId>,
-  render_pass: Option<lambda::render::ResourceId>,
-  bind_group: Option<lambda::render::ResourceId>,
-  // window state
+  shader_vs: Shader,
+  shader_fs: Shader,
+  mesh: Option<Mesh>,
+  render_pipeline: Option<ResourceId>,
+  render_pass: Option<ResourceId>,
+  bind_group: Option<ResourceId>,
+  /// Fitted view and its shared uniform, initialized on attachment.
+  camera: Option<SceneCamera>,
+  /// Current physical target width. Zero suspends the pass.
   width: u32,
+  /// Current physical target height. Zero suspends the pass.
   height: u32,
 }
 
 impl Default for TexturedQuadExample {
   fn default() -> Self {
-    use lambda::render::shader::{ShaderBuilder, ShaderKind, VirtualShader};
-    let mut builder = ShaderBuilder::new();
-    let shader_vs = builder.build(VirtualShader::Source {
+    let mut shader_builder = ShaderBuilder::new();
+    let shader_vs = shader_builder.build(VirtualShader::Source {
       source: VERTEX_SHADER_SOURCE.to_string(),
       kind: ShaderKind::Vertex,
       entry_point: "main".to_string(),
       name: "textured-quad".to_string(),
     });
-    let shader_fs = builder.build(VirtualShader::Source {
+    let shader_fs = shader_builder.build(VirtualShader::Source {
       source: FRAGMENT_SHADER_SOURCE.to_string(),
       kind: ShaderKind::Fragment,
       entry_point: "main".to_string(),
@@ -136,64 +197,55 @@ impl Default for TexturedQuadExample {
       render_pipeline: None,
       render_pass: None,
       bind_group: None,
-      width: 800,
-      height: 600,
+      camera: None,
+      width: 0,
+      height: 0,
     };
   }
 }
+```
 
-// Minimal component scaffold to place later steps
-impl Component<ComponentResult, String> for TexturedQuadExample {
-  fn on_attach(
-    &mut self,
-    _render_context: &mut lambda::render::RenderContext,
-  ) -> Result<ComponentResult, String> {
-    return Ok(ComponentResult::Success);
-  }
+The `Default` constructor creates the shader objects described in Step 2 and
+initializes the physical dimensions to zero. Register the component with
+a windowed runtime so attachment can take place once the GPU and surface
+are ready.
 
-  fn on_detach(
-    &mut self,
-    _render_context: &mut lambda::render::RenderContext,
-  ) -> Result<ComponentResult, String> {
-    return Ok(ComponentResult::Success);
-  }
-
-  fn on_update(
-    &mut self,
-    _last_frame: &std::time::Duration,
-  ) -> Result<ComponentResult, String> {
-    return Ok(ComponentResult::Success);
-  }
-
-  fn on_render(
-    &mut self,
-    _render_context: &mut lambda::render::RenderContext,
-  ) -> Vec<lambda::render::command::RenderCommand> {
-    return vec![];
-  }
-}
-
+```rust
 fn main() {
-  let runtime = ApplicationRuntimeBuilder::new("Textured Quad Example")
-    .with_window_configured_as(|builder| builder.with_dimensions(800, 600).with_name("Textured Quad"))
-    .with_component(|runtime, example: TexturedQuadExample| { return (runtime, example); })
-    .build();
+  let runtime: ApplicationRuntime =
+    ApplicationRuntimeBuilder::new("Textured Quad Example")
+      .with_window_configured_as(|builder| {
+        builder.with_dimensions(800, 600).with_name("Textured Quad")
+      })
+      .with_component(|runtime, example: TexturedQuadExample| {
+        (runtime, example)
+      })
+      .build();
 
   start_runtime(runtime);
 }
 ```
 
-This scaffold establishes the runtime entry point and a component that participates in the engine lifecycle. The struct stores shader handles and placeholders for GPU resources that will be created during attachment. The `Default` implementation compiles inline GLSL into `Shader` objects up front so pipeline creation can proceed deterministically. At this stage the window is created and ready; no rendering occurs yet.
+After `on_attach` creates the GPU resources, the component can use its
+retained state to render the textured quad and respond to resize events.
 
 ### Step 2 — Vertex and Fragment Shaders <a name="step-2"></a>
 
-Define GLSL 450 shaders. The vertex shader forwards UV to the fragment shader; the fragment samples `sampler2D(tex, samp)`.
+To associate an image with geometry, each vertex needs texture coordinates
+(UV), which identify a location in the texture. The vertex shader projects
+the position and passes UV to the fragment shader, allowing each fragment
+to sample the corresponding part of the image.
 
-Place these constants near the top of `textured_quad.rs`:
+Define the shaders in `textured_quad.rs`. Reserve set 0, bindings 1 and 2,
+for the texture and sampler. The camera occupies set 1, binding 0, so these
+resources can be configured independently.
 
 ```rust
 const VERTEX_SHADER_SOURCE: &str = r#"
 #version 450
+layout(set = 1, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
 
 layout (location = 0) in vec3 vertex_position;
 layout (location = 2) in vec3 vertex_color; // uv packed into .xy
@@ -201,9 +253,10 @@ layout (location = 2) in vec3 vertex_color; // uv packed into .xy
 layout (location = 0) out vec2 v_uv;
 
 void main() {
-  gl_Position = vec4(vertex_position, 1.0);
+  gl_Position = camera.view_projection * vec4(vertex_position, 1.0);
   v_uv = vertex_color.xy;
 }
+
 "#;
 
 const FRAGMENT_SHADER_SOURCE: &str = r#"
@@ -218,15 +271,29 @@ layout (set = 0, binding = 2) uniform sampler samp;
 void main() {
   fragment_color = texture(sampler2D(tex, samp), v_uv);
 }
+
 "#;
 ```
 
-These constants define the GPU programs. The vertex stage forwards texture coordinates by packing UV into the color attribute’s `.xy` at location 2; the fragment stage samples a 2D texture using a separate sampler bound at set 0, bindings 1 and 2. Keeping the sources inline makes binding indices explicit and co‑located with the Rust layout defined later.
-
-Placement: on_attach (store in `self`).
+The shader declarations now describe the resources that the pipeline
+expects. At the start of `on_attach`, obtain the physical surface
+dimensions, create the shared camera and render pass, and compile the
+shaders for pipeline construction.
 
 ```rust
-use lambda::render::shader::{ShaderBuilder, ShaderKind, VirtualShader};
+logging::info!("Attaching TexturedQuadExample");
+
+// Build render pass and shaders
+(self.width, self.height) = render_context.surface_size();
+let camera = SceneCamera::new(render_context)?;
+
+let render_pass = RenderPassBuilder::new()
+  .with_label("textured-quad-pass")
+  .build(
+    render_context.gpu(),
+    render_context.surface_format(),
+    render_context.depth_format(),
+  );
 
 let mut shader_builder = ShaderBuilder::new();
 let shader_vs = shader_builder.build(VirtualShader::Source {
@@ -241,79 +308,115 @@ let shader_fs = shader_builder.build(VirtualShader::Source {
   entry_point: "main".to_string(),
   name: "textured-quad".to_string(),
 });
-// Keep local variables for pipeline creation and persist on the component.
-self.shader_vs = shader_vs;
-self.shader_fs = shader_fs;
 ```
 
-This compiles the virtual shaders to SPIR‑V using the engine’s shader builder and stores the resulting `Shader` objects on the component. The shaders are now ready for pipeline creation; drawing will begin only after a pipeline and render pass are created and attached.
+Keep `camera`, `render_pass`, `shader_vs`, and `shader_fs` in scope
+through Steps 3–7. The next steps supply the geometry and texture
+resources expected by these shaders.
 
 ### Step 3 — Mesh Data and Vertex Layout <a name="step-3"></a>
 
-Placement: on_attach.
+The fragment shader can sample the checkerboard only when it receives the
+correct coordinates across the quad. Give each corner a world-space
+position and matching UV so interpolation covers the texture between the
+corners.
 
-Define two triangles forming a quad. Pack UV into the vertex attribute at
-location 2 using the color slot’s `.xy` for simplicity.
+Build two triangles to form the quad. The mesh type carries texture
+coordinates in the `.xy` components of the color attribute at location 2.
 
 ```rust
-use lambda::render::{
-  mesh::{Mesh, MeshBuilder},
-  vertex::{Vertex, VertexAttribute, VertexBuilder, VertexElement},
-  ColorFormat,
-};
-
+// Quad vertices (two triangles), uv packed into vertex.color.xy
 let vertices: [Vertex; 6] = [
-  VertexBuilder::new().with_position([-0.5, -0.5, 0.0]).with_normal([0.0, 0.0, 1.0]).with_color([0.0, 0.0, 0.0]).build(), // uv (0,0)
-  VertexBuilder::new().with_position([ 0.5, -0.5, 0.0]).with_normal([0.0, 0.0, 1.0]).with_color([1.0, 0.0, 0.0]).build(), // uv (1,0)
-  VertexBuilder::new().with_position([ 0.5,  0.5, 0.0]).with_normal([0.0, 0.0, 1.0]).with_color([1.0, 1.0, 0.0]).build(), // uv (1,1)
-  VertexBuilder::new().with_position([-0.5, -0.5, 0.0]).with_normal([0.0, 0.0, 1.0]).with_color([0.0, 0.0, 0.0]).build(), // uv (0,0)
-  VertexBuilder::new().with_position([ 0.5,  0.5, 0.0]).with_normal([0.0, 0.0, 1.0]).with_color([1.0, 1.0, 0.0]).build(), // uv (1,1)
-  VertexBuilder::new().with_position([-0.5,  0.5, 0.0]).with_normal([0.0, 0.0, 1.0]).with_color([0.0, 1.0, 0.0]).build(), // uv (0,1)
+  VertexBuilder::new()
+    .with_position([-0.5, -0.5, 0.0])
+    .with_normal([0.0, 0.0, 1.0])
+    .with_color([0.0, 0.0, 0.0])
+    .build(), // uv (0,0)
+  VertexBuilder::new()
+    .with_position([0.5, -0.5, 0.0])
+    .with_normal([0.0, 0.0, 1.0])
+    .with_color([1.0, 0.0, 0.0])
+    .build(), // uv (1,0)
+  VertexBuilder::new()
+    .with_position([0.5, 0.5, 0.0])
+    .with_normal([0.0, 0.0, 1.0])
+    .with_color([1.0, 1.0, 0.0])
+    .build(), // uv (1,1)
+  VertexBuilder::new()
+    .with_position([-0.5, -0.5, 0.0])
+    .with_normal([0.0, 0.0, 1.0])
+    .with_color([0.0, 0.0, 0.0])
+    .build(), // uv (0,0)
+  VertexBuilder::new()
+    .with_position([0.5, 0.5, 0.0])
+    .with_normal([0.0, 0.0, 1.0])
+    .with_color([1.0, 1.0, 0.0])
+    .build(), // uv (1,1)
+  VertexBuilder::new()
+    .with_position([-0.5, 0.5, 0.0])
+    .with_normal([0.0, 0.0, 1.0])
+    .with_color([0.0, 1.0, 0.0])
+    .build(), // uv (0,1)
 ];
 
-let mesh: Mesh = vertices
+let mesh = vertices
   .iter()
   .copied()
-  .fold(MeshBuilder::new(), |builder, vertex| builder.with_vertex(vertex))
+  .fold(MeshBuilder::new(), |builder, vertex| {
+    return builder.with_vertex(vertex);
+  })
   .with_attributes(vec![
-    VertexAttribute { // position @ location 0
-      location: 0, offset: 0,
-      element: VertexElement { format: ColorFormat::Rgb32Sfloat, offset: 0 },
+    VertexAttribute {
+      location: 0,
+      offset: 0,
+      element: VertexElement {
+        format: ColorFormat::Rgb32Sfloat,
+        offset: 0,
+      },
     },
-    VertexAttribute { // normal @ location 1
-      location: 1, offset: 0,
-      element: VertexElement { format: ColorFormat::Rgb32Sfloat, offset: 12 },
+    VertexAttribute {
+      location: 1,
+      offset: 0,
+      element: VertexElement {
+        format: ColorFormat::Rgb32Sfloat,
+        offset: 12,
+      },
     },
-    VertexAttribute { // color (uv.xy) @ location 2
-      location: 2, offset: 0,
-      element: VertexElement { format: ColorFormat::Rgb32Sfloat, offset: 24 },
+    VertexAttribute {
+      location: 2,
+      offset: 0,
+      element: VertexElement {
+        format: ColorFormat::Rgb32Sfloat,
+        offset: 24,
+      },
     },
   ])
   .build();
-// Persist on component state for later use
-self.mesh = Some(mesh);
 ```
 
-This builds a quad from two triangles and declares the vertex attribute layout that the shaders consume. Positions map to location 0, normals to location 1, and UVs are encoded in the color field at location 2. The mesh currently resides on the CPU; a vertex buffer is created when building the pipeline.
+The resulting mesh contains six vertices and their attribute descriptors.
+Keep it available until pipeline creation in Step 7, then store it on the
+component for drawing.
 
 ### Step 4 — Build a 2D Texture (Checkerboard) <a name="step-4"></a>
 
-Placement: on_attach.
+The quad now describes where to sample an image, but it needs actual
+pixel data. A procedurally generated checkerboard provides a recognizable
+pattern that makes it easy to verify texture orientation and filtering.
 
-Generate a simple checkerboard and upload it as an sRGB 2D texture.
+Generate a 64 × 64 checkerboard on the CPU and upload it as an sRGB texture.
 
 ```rust
-use lambda::render::texture::{TextureBuilder, TextureFormat};
-
-let texture_width = 64u32;
-let texture_height = 64u32;
-let mut pixels = vec![0u8; (texture_width * texture_height * 4) as usize];
-for y in 0..texture_height {
-  for x in 0..texture_width {
-    let i = ((y * texture_width + x) * 4) as usize;
+// Create a small checkerboard texture
+let tex_w = 64u32;
+let tex_h = 64u32;
+let mut pixels = vec![0u8; (tex_w * tex_h * 4) as usize];
+for y in 0..tex_h {
+  for x in 0..tex_w {
+    let i = ((y * tex_w + x) * 4) as usize;
     let checker = ((x / 8) % 2) ^ ((y / 8) % 2);
     let c = if checker == 0 { 40 } else { 220 };
-    pixels[i + 0] = c; // R
+    pixels[i] = c; // R
     pixels[i + 1] = c; // G
     pixels[i + 2] = c; // B
     pixels[i + 3] = 255; // A
@@ -321,40 +424,47 @@ for y in 0..texture_height {
 }
 
 let texture = TextureBuilder::new_2d(TextureFormat::Rgba8UnormSrgb)
-  .with_size(texture_width, texture_height)
+  .with_size(tex_w, tex_h)
   .with_data(&pixels)
   .with_label("checkerboard")
   .build(render_context.gpu())
   .expect("Failed to create texture");
 ```
 
-This produces a GPU texture in `Rgba8UnormSrgb` format containing a checkerboard pattern. The builder uploads the CPU byte buffer and returns a handle suitable for binding. Using an sRGB color format ensures correct linearization during sampling in the fragment shader.
+The texture builder uploads four bytes for each pixel. Choosing an sRGB
+format allows sampling to decode the stored color values into linear
+space for rendering.
 
 ### Step 5 — Create a Sampler <a name="step-5"></a>
 
-Create a linear filtering sampler with clamp‑to‑edge addressing.
+As the quad grows or shrinks on screen, several fragments can sample
+between the texture's pixels. A sampler determines how those values are
+filtered and what happens at the edges of the image.
+
+Create a sampler using linear filtering and clamp-to-edge addressing.
 
 ```rust
-use lambda::render::texture::SamplerBuilder;
-
 let sampler = SamplerBuilder::new()
   .linear_clamp()
   .with_label("linear-clamp")
   .build(render_context.gpu());
 ```
 
-This sampler selects linear minification and magnification with clamp‑to‑edge addressing. Linear filtering smooths the checkerboard when scaled, while clamping prevents wrapping at the texture borders.
+Linear filtering interpolates neighboring samples when the image is
+scaled. Clamping keeps samples near the boundary within the checkerboard.
 
 ### Step 6 — Bind Group Layout and Bind Group <a name="step-6"></a>
 
-Declare the layout and bind the texture and sampler at set 0, bindings 1 and 2.
+The texture and sampler exist as GPU resources, but the fragment shader
+can access them only through the binding locations it declared in Step 2.
+Create a layout describing the texture and sampler and a bind group
+containing their actual resources.
 
 ```rust
-use lambda::render::bind::{BindGroupLayoutBuilder, BindGroupBuilder};
-
+// Layout: binding(1) texture2D, binding(2) sampler
 let layout = BindGroupLayoutBuilder::new()
-  .with_sampled_texture(1) // texture2D at binding 1
-  .with_sampler(2)         // sampler   at binding 2
+  .with_sampled_texture(1)
+  .with_sampler(2)
   .build(render_context.gpu());
 
 let bind_group = BindGroupBuilder::new()
@@ -364,34 +474,25 @@ let bind_group = BindGroupBuilder::new()
   .build(render_context.gpu());
 ```
 
-The bind group layout declares the shader‑visible interface for set 0: a sampled `texture2D` at binding 1 and a `sampler` at binding 2. The bind group then binds the concrete texture and sampler objects to those indices so the fragment shader can sample them during rendering.
+The two resources now occupy set 0, bindings 1 and 2. Reserve set 1 for the
+camera's separate layout so updating the camera can leave the sampling
+group in place.
 
 ### Step 7 — Create the Render Pipeline <a name="step-7"></a>
 
-Build a pipeline that consumes the mesh vertex buffer and the layout. Disable face culling for simplicity.
+The pipeline needs to know how the GPU will receive both kinds of data for
+the draw. Assemble the mesh layout, render pass, and compiled shaders,
+then provide the texture layout first and the camera layout second to
+match their declared set indices.
+
+Attach the resources and retain the camera to complete `on_attach`.
 
 ```rust
-use lambda::render::{
-  buffer::BufferBuilder,
-  pipeline::{RenderPipelineBuilder, CullingMode},
-  render_pass::RenderPassBuilder,
-};
-
-let render_pass = RenderPassBuilder::new()
-  .with_label("textured-quad-pass")
-  .build(
-    render_context.gpu(),
-    render_context.surface_format(),
-    render_context.depth_format(),
-  );
-
-let mesh = self.mesh.as_ref().expect("mesh must be created");
-
 let pipeline = RenderPipelineBuilder::new()
   .with_culling(CullingMode::None)
-  .with_layouts(&[&layout])
+  .with_layouts(&[&layout, camera.layout()])
   .with_buffer(
-    BufferBuilder::build_from_mesh(mesh, render_context.gpu())
+    BufferBuilder::build_from_mesh(&mesh, render_context.gpu())
       .expect("Failed to create vertex buffer"),
     mesh.attributes().to_vec(),
   )
@@ -400,63 +501,97 @@ let pipeline = RenderPipelineBuilder::new()
     render_context.surface_format(),
     render_context.depth_format(),
     &render_pass,
-    &self.shader_vs,
-    Some(&self.shader_fs),
+    &shader_vs,
+    Some(&shader_fs),
   );
 
-// Attach resources to obtain `ResourceId`s for rendering
 self.render_pass = Some(render_context.attach_render_pass(render_pass));
 self.render_pipeline = Some(render_context.attach_pipeline(pipeline));
 self.bind_group = Some(render_context.attach_bind_group(bind_group));
+self.mesh = Some(mesh);
+self.shader_vs = shader_vs;
+self.shader_fs = shader_fs;
+
+self.camera = Some(camera);
+return Ok(ComponentResult::Success);
 ```
 
-The render pass targets the surface’s color attachment. The pipeline uses the compiled shaders, disables face culling for clarity, and declares a vertex buffer built from the mesh with attribute descriptors that match the shader locations. Attaching the pass, pipeline, and bind group to the render context yields stable `ResourceId`s that render commands will reference.
+The pipeline now accepts the texture group at set 0 and the camera group
+at set 1. The component retains the mesh, shader handles, and registered
+resources so each frame can select them by ID.
 
 ### Step 8 — Record Draw Commands <a name="step-8"></a>
 
-Center a square viewport inside the window, bind pipeline, bind group, and draw six vertices.
+A rectangular target could stretch a quad if its horizontal and vertical
+scales differed. This demo uses a centered square render area within the
+physical surface so its sampling demonstration stays centered on either
+a wide or tall window.
+
+Calculate the square using the smaller physical dimension. Prepare the
+camera for that target, including its offset, and allow an empty surface
+to suspend rendering. Bind set 0 for sampling and set 1 for the camera
+before drawing the quad.
 
 ```rust
-use lambda::render::{command::RenderCommand, viewport::ViewportBuilder};
+fn on_render(
+  &mut self,
+  render_context: &mut lambda::render::RenderContext,
+) -> Vec<RenderCommand> {
+  let side = self.width.min(self.height);
+  let target = ViewportBuilder::new()
+    .with_coordinates(
+      ((self.width - side) / 2) as i32,
+      ((self.height - side) / 2) as i32,
+    )
+    .build(side, side);
+  let Some((viewport, bind_camera)) =
+    self.camera.as_mut().and_then(|camera| {
+      return camera.prepare(render_context, target, 1);
+    })
+  else {
+    return Vec::new();
+  };
 
-let win_w = self.width.max(1);
-let win_h = self.height.max(1);
-let side = u32::min(win_w, win_h);
-let x = ((win_w - side) / 2) as i32;
-let y = ((win_h - side) / 2) as i32;
-let viewport = ViewportBuilder::new().with_coordinates(x, y).build(side, side);
-
-let commands = vec![
-  RenderCommand::BeginRenderPass {
-    render_pass: self.render_pass.expect("render pass not set"),
-    viewport,
-  },
-  RenderCommand::SetPipeline {
-    pipeline: self.render_pipeline.expect("pipeline not set"),
-  },
-  RenderCommand::SetBindGroup {
-    set: 0,
-    group: self.bind_group.expect("bind group not set"),
-    dynamic_offsets: vec![],
-  },
-  RenderCommand::BindVertexBuffer {
-    pipeline: self.render_pipeline.expect("pipeline not set"),
-    buffer: 0,
-  },
-  RenderCommand::Draw { vertices: 0..6, instances: 0..1 },
-  RenderCommand::EndRenderPass,
-];
+  let pipeline = self.render_pipeline.expect("pipeline not set");
+  return vec![
+    RenderCommand::BeginRenderPass {
+      render_pass: self.render_pass.expect("render pass not set"),
+      viewport,
+    },
+    RenderCommand::SetPipeline { pipeline },
+    RenderCommand::SetBindGroup {
+      set: 0,
+      group: self.bind_group.expect("bind group not set"),
+      dynamic_offsets: vec![],
+    },
+    bind_camera,
+    RenderCommand::BindVertexBuffer {
+      pipeline,
+      buffer: 0,
+    },
+    RenderCommand::Draw {
+      vertices: 0..6,
+      instances: 0..1,
+    },
+    RenderCommand::EndRenderPass,
+  ];
+}
 ```
 
-These commands open a render pass with a centered square viewport, select the pipeline, bind the texture and sampler group at set 0, bind the vertex buffer at slot 0, draw six vertices, and end the pass. When submitted, they render a textured quad while preserving aspect ratio via the viewport.
+The camera projects the quad into the centered square target while the
+fragment shader samples the checkerboard across its surface. The target
+origin is accounted for by the camera and viewport, keeping the quad centered
+as the window changes shape.
 
 ### Step 9 — Handle Window Resize <a name="step-9"></a>
 
-Track window size from events and recompute the centered square viewport.
+The square viewport calculation depends on the current size of the surface.
+When the user resizes the window, record the physical dimensions so the
+next draw can recalculate the square and its center.
+
+Subscribe to window events and retain the reported size.
 
 ```rust
-use lambda::events::{EventMask, WindowEvent};
-
 fn event_mask(&self) -> EventMask {
   return EventMask::WINDOW;
 }
@@ -470,14 +605,21 @@ fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
 }
 ```
 
-This window event handler updates the stored window dimensions when a resize occurs. The render path uses these values to recompute the centered square viewport so the quad remains square and centered as the window changes size.
+Each frame can now prepare the camera for the new centered target. If the
+target temporarily becomes empty, the component returns no draw commands
+until a usable size is available again.
 
 ## Validation <a name="validation"></a>
 
-- Build the workspace: `cargo build --workspace`
-- Run the demo (workspace root): `cargo run -p lambda-demos-render --bin textured_quad`
-  - If needed, specify the package: `cargo run -p lambda-demos-render --bin textured_quad`
-- Expected behavior: a centered square quad shows a gray checkerboard. Resizing the window preserves square aspect ratio by letterboxing with the viewport. With linear filtering, downscaling appears smooth.
+The checkerboard makes texture orientation, filtering, and the quad's aspect
+ratio easy to inspect. Compare the scene across window sizes to verify the
+camera and sampling groups work together.
+
+- Build: `cargo build -p lambda-demos-render --bin textured_quad`
+- Run: `cargo run -p lambda-demos-render --bin textured_quad`
+- Expect a centered square quad with a gray checkerboard. Resize through
+  portrait and landscape sizes, then minimize and restore. The checkerboard
+  keeps its square aspect ratio, stays centered, and filters smoothly.
 
 ## Notes <a name="notes"></a>
 
@@ -489,12 +631,11 @@ This window event handler updates the stored window dimensions when a resize occ
 
 ## Conclusion <a name="conclusion"></a>
 
-This tutorial implemented a complete 2D sampling path. It generated a
-checkerboard on the CPU, uploaded it as an sRGB texture, created a
-linear‑clamp sampler, and defined matching binding layouts. Shaders forwarded
-UV and sampled the texture; a mesh and render pipeline were built; commands
-were recorded using a centered viewport. The result renders a textured quad
-with correct color space handling and filtering.
+A simple six-vertex mesh now displays a detailed checkerboard through a
+texture and sampler group. The sampling resources determine the image's
+appearance, while the camera and centered square viewport determine where
+the quad appears. Those responsibilities remain separate when the window
+resizes.
 
 ## Putting It Together <a name="putting-it-together"></a>
 
@@ -518,6 +659,8 @@ with correct color space handling and filtering.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.5.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
+- 0.5.0 (2026-12-22): Add camera set 1 while retaining the texture group and centered square viewport.
 - 0.4.2 (2026-02-05): Update demo commands and reference paths for `demos/`.
 - 0.4.1 (2026-01-16): Replace `on_event` resize handling with `event_mask()` and `on_window_event`.
 - 0.4.0 (2025-12-15): Update builder API calls to use `render_context.gpu()` and add `surface_format`/`depth_format` parameters to `RenderPassBuilder` and `RenderPipelineBuilder`.

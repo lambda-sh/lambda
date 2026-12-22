@@ -3,13 +3,13 @@ title: "Indexed Draws and Multiple Vertex Buffers"
 document_id: "indexed-draws-multiple-vertex-buffers-tutorial-2025-11-22"
 status: "draft"
 created: "2025-11-22T00:00:00Z"
-last_updated: "2026-02-07T00:00:00Z"
-version: "0.3.4"
+last_updated: "2026-12-22T19:20:52Z"
+version: "0.4.1"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "29.0.0"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.29.15"
+repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "graphics", "indexed-draws", "vertex-buffers", "rust", "wgpu"]
@@ -17,7 +17,14 @@ tags: ["tutorial", "graphics", "indexed-draws", "vertex-buffers", "rust", "wgpu"
 
 ## Overview <a name="overview"></a>
 
-This tutorial constructs a small scene rendered with indexed geometry and multiple vertex buffers. The example separates per-vertex positions from per-vertex colors and draws the result using the engine’s high-level buffer and command builders.
+Two triangles can describe a square by sharing their adjacent corners. If
+each triangle carries a duplicate copy of those corners, the mesh consumes
+additional vertex data. An index buffer allows both triangles to refer to the
+same four vertices.
+
+Build a colored square using separate position and color streams, an index
+buffer, and a shared camera. The mesh introduces indexed draws and shows how
+a pipeline reads related vertex attributes from different GPU buffers.
 
 Reference implementation: `demos/render/src/bin/indexed_multi_vertex_buffers.rs`.
 
@@ -53,7 +60,9 @@ Reference implementation: `demos/render/src/bin/indexed_multi_vertex_buffers.rs`
 - Familiarity with the basics of the runtime and component model.
 - Ability to run examples and tutorials:
   - `cargo run -p lambda-demos-minimal --bin minimal`
-  - `cargo run -p lambda-demos-render --bin textured_quad`
+  - `cargo run -p lambda-demos-render --bin indexed_multi_vertex_buffers`
+- Complete [Basic Triangle](../basics/basic-triangle.md) for the camera
+  binding and physical viewport setup.
 
 ## Requirements and Constraints <a name="requirements-and-constraints"></a>
 
@@ -61,38 +70,43 @@ Reference implementation: `demos/render/src/bin/indexed_multi_vertex_buffers.rs`
 - Index data MUST be tightly packed in the chosen index format (`u16` or `u32`) and the `IndexFormat` passed to the command MUST correspond to the element width.
 - Vertex buffers used for geometry MUST be created with `Usage::VERTEX` and an appropriate `BufferType` value; index buffers MUST use `Usage::INDEX` and `BufferType::Index`.
 - Draw commands that rely on indexed geometry MUST bind a pipeline, vertex buffers, and an index buffer inside an active render pass before issuing `DrawIndexed`.
+- The camera uniform at set 0, binding 0 MUST match the pipeline layout
+  and be bound before the indexed draw.
 
 ## Data Flow <a name="data-flow"></a>
 
-- CPU prepares vertex data (positions, colors) and index data.
-- Buffers and pipeline layouts are constructed using the builder APIs.
-- At render time, commands bind the pipeline, vertex buffers, and index buffer, then issue indexed draws.
-
-ASCII diagram
+A vertex index identifies both a position and its corresponding color.
+Separate vertex buffers provide those attributes, and six indices describe
+the two triangles using four shared corners. The camera then maps the world
+positions to the physical viewport.
 
 ```
-CPU (positions, colors, indices)
-   │  upload via BufferBuilder
-   ▼
-Vertex Buffers (slots 0, 1)      Index Buffer
-   │                                   │
-   ├───────────────┐                   │
-   ▼               ▼                   ▼
-RenderPipeline (vertex layouts)   RenderCommand::BindIndexBuffer
-   │
-RenderCommand::{BindVertexBuffer, DrawIndexed}
-   │
-Render Pass → wgpu::RenderPass::{set_vertex_buffer, set_index_buffer, draw_indexed}
+CPU geometry and attribute data → vertex and index buffers
+SceneCamera::prepare → BeginRenderPass → SetPipeline → SetBindGroup (0)
+  → BindVertexBuffer (0, 1) → BindIndexBuffer → DrawIndexed → EndRenderPass
 ```
+
+The pipeline associates the two vertex streams with their shader locations,
+while one camera binding gives both triangles a consistent view.
 
 ## Implementation Steps <a name="implementation-steps"></a>
 
 ### Step 1 — Shaders and Vertex Types <a name="step-1"></a>
 
-Step 1 defines the shader interface and vertex structures used by the example. The shaders consume positions and colors at locations `0` and `1`, and the vertex types store those attributes as three-component floating-point arrays.
+Each corner needs a geometric position and a color. Keeping these
+attributes in separate streams allows either stream to be updated or shared
+independently while the indices still identify matching vertices.
 
-```glsl
+Define the shader interface in `indexed_multi_vertex_buffers.rs`. Project
+the world position using the camera at set 0, binding 0, and pass the color
+to the fragment shader for interpolation.
+
+```rust
+const VERTEX_SHADER_SOURCE: &str = r#"
 #version 450
+layout(set = 0, binding = 0) uniform Camera {
+  mat4 view_projection;
+} camera;
 
 layout (location = 0) in vec3 vertex_position;
 layout (location = 1) in vec3 vertex_color;
@@ -100,12 +114,13 @@ layout (location = 1) in vec3 vertex_color;
 layout (location = 0) out vec3 frag_color;
 
 void main() {
-  gl_Position = vec4(vertex_position, 1.0);
+  gl_Position = camera.view_projection * vec4(vertex_position, 1.0);
   frag_color = vertex_color;
 }
-```
 
-```glsl
+"#;
+
+const FRAGMENT_SHADER_SOURCE: &str = r#"
 #version 450
 
 layout (location = 0) in vec3 frag_color;
@@ -114,7 +129,15 @@ layout (location = 0) out vec4 fragment_color;
 void main() {
   fragment_color = vec4(frag_color, 1.0);
 }
+
+"#;
+
+// ------------------------------- VERTEX TYPES --------------------------------
 ```
+
+The shader expects two three-component attributes at distinct locations.
+Mirror those fields in Rust types so the buffer layout matches each shader
+input.
 
 ```rust
 #[repr(C)]
@@ -132,25 +155,68 @@ struct ColorVertex {
 }
 
 unsafe impl lambda::pod::PlainOldData for ColorVertex {}
+
+// --------------------------------- COMPONENT ---------------------------------
 ```
 
-The shader `location` qualifiers match the vertex buffer layouts declared on the pipeline, and the `PositionVertex` and `ColorVertex` types mirror the `vec3` inputs as `[f32; 3]` arrays in Rust. The `PlainOldData` implementations mark the types as safe for `BufferBuilder` uploads.
+Each record now represents one attribute. The pipeline can associate
+position and color records with separate buffer slots while the index of a
+vertex selects both.
 
 ### Step 2 — Component State and Shader Construction <a name="step-2"></a>
 
-Step 2 introduces the `IndexedMultiBufferExample` component and its `Default` implementation, which builds shader objects from the GLSL source and initializes render-resource fields and window dimensions.
+Creating vertex and index buffers every frame would repeat the same uploads
+for a static square. Store the compiled shaders, registered resource IDs,
+index count, and camera in the component so they can be reused by the draw.
+
+Import `SceneCamera` from the demo crate and prepare the component state.
 
 ```rust
-use lambda::render::{
-  shader::{
-    Shader,
-    ShaderBuilder,
-    ShaderKind,
-    VirtualShader,
+use lambda::{
+  component::Component,
+  events::{
+    EventMask,
+    WindowEvent,
   },
-  RenderContext,
-  ResourceId,
+  logging,
+  render::{
+    buffer::{
+      BufferBuilder,
+      BufferType,
+      Properties,
+      Usage,
+    },
+    command::{
+      IndexFormat,
+      RenderCommand,
+    },
+    pipeline::{
+      CullingMode,
+      RenderPipelineBuilder,
+    },
+    render_pass::RenderPassBuilder,
+    shader::{
+      Shader,
+      ShaderBuilder,
+      ShaderKind,
+      VirtualShader,
+    },
+    vertex::{
+      ColorFormat,
+      VertexAttribute,
+      VertexElement,
+    },
+    viewport,
+    RenderContext,
+    ResourceId,
+  },
+  runtime::start_runtime,
+  runtimes::{
+    application::ComponentResult,
+    ApplicationRuntimeBuilder,
+  },
 };
+use lambda_demos_render::camera::SceneCamera;
 
 pub struct IndexedMultiBufferExample {
   vertex_shader: Shader,
@@ -159,7 +225,11 @@ pub struct IndexedMultiBufferExample {
   render_pipeline_id: Option<ResourceId>,
   index_buffer_id: Option<ResourceId>,
   index_count: u32,
+  /// Fitted view and its shared uniform, initialized on attachment.
+  camera: Option<SceneCamera>,
+  /// Current physical target width. Zero suspends the pass.
   width: u32,
+  /// Current physical target height. Zero suspends the pass.
   height: u32,
 }
 
@@ -190,108 +260,105 @@ impl Default for IndexedMultiBufferExample {
       render_pipeline_id: None,
       index_buffer_id: None,
       index_count: 0,
-      width: 800,
-      height: 600,
+      camera: None,
+      width: 0,
+      height: 0,
     };
   }
 }
 ```
 
-This `Default` implementation ensures that the component has valid shaders and initial dimensions before it attaches to the render context.
+The dimensions begin at zero and the camera is initially `None`. Attachment
+will obtain the physical surface size and create the camera and mesh
+resources when the renderer is available.
 
 ### Step 3 — Render Pass, Vertex Data, Buffers, and Pipeline <a name="step-3"></a>
 
-Step 3 implements `on_attach` to create the render pass, vertex and index data, GPU buffers, and the render pipeline, then attaches them to the `RenderContext`.
+The square has four corners, but the two triangles require six vertex
+references. Use an index buffer to describe those references and provide
+matching position and color records in separate vertex buffers.
+
+During `on_attach`, obtain the physical surface dimensions and create the
+camera before building the pipeline. Configure the vertex attributes and
+camera layout so the GPU can read each stream and project the vertices
+through a single view.
 
 ```rust
-use lambda::render::buffer::{
-  BufferBuilder,
-  BufferType,
-  Properties,
-  Usage,
-};
-
-use lambda::render::{
-  pipeline::{
-    CullingMode,
-    RenderPipelineBuilder,
-  },
-  render_pass::RenderPassBuilder,
-  vertex::{
-    ColorFormat,
-    VertexAttribute,
-    VertexElement,
-  },
-};
-
 fn on_attach(
   &mut self,
   render_context: &mut RenderContext,
 ) -> Result<ComponentResult, String> {
-    let render_pass = RenderPassBuilder::new().build(
-      render_context.gpu(),
-      render_context.surface_format(),
-      render_context.depth_format(),
-    );
+  (self.width, self.height) = render_context.surface_size();
+  let camera = SceneCamera::new(render_context)?;
 
-    let positions: Vec<PositionVertex> = vec![
-      PositionVertex {
-        position: [-0.5, -0.5, 0.0],
-      },
-      PositionVertex {
-        position: [0.5, -0.5, 0.0],
-      },
-      PositionVertex {
-        position: [0.5, 0.5, 0.0],
-      },
-      PositionVertex {
-        position: [-0.5, 0.5, 0.0],
-      },
-    ];
+  let render_pass = RenderPassBuilder::new().build(
+    render_context.gpu(),
+    render_context.surface_format(),
+    render_context.depth_format(),
+  );
 
-    let colors: Vec<ColorVertex> = vec![
-      ColorVertex {
-        color: [1.0, 0.0, 0.0],
-      },
-      ColorVertex {
-        color: [0.0, 1.0, 0.0],
-      },
-      ColorVertex {
-        color: [0.0, 0.0, 1.0],
-      },
-      ColorVertex {
-        color: [1.0, 1.0, 1.0],
-      },
-    ];
+  // Quad composed from two triangles in world space.
+  let positions: Vec<PositionVertex> = vec![
+    PositionVertex {
+      position: [-0.5, -0.5, 0.0],
+    },
+    PositionVertex {
+      position: [0.5, -0.5, 0.0],
+    },
+    PositionVertex {
+      position: [0.5, 0.5, 0.0],
+    },
+    PositionVertex {
+      position: [-0.5, 0.5, 0.0],
+    },
+  ];
 
-    let indices: Vec<u16> = vec![0, 1, 2, 2, 3, 0];
-    let index_count = indices.len() as u32;
+  let colors: Vec<ColorVertex> = vec![
+    ColorVertex {
+      color: [1.0, 0.0, 0.0],
+    },
+    ColorVertex {
+      color: [0.0, 1.0, 0.0],
+    },
+    ColorVertex {
+      color: [0.0, 0.0, 1.0],
+    },
+    ColorVertex {
+      color: [1.0, 1.0, 1.0],
+    },
+  ];
 
-    let position_buffer = BufferBuilder::new()
-      .with_usage(Usage::VERTEX)
-      .with_properties(Properties::DEVICE_LOCAL)
-      .with_buffer_type(BufferType::Vertex)
-      .with_label("indexed-positions")
-      .build(render_context.gpu(), positions)
-      .map_err(|error| error.to_string())?;
+  let indices: Vec<u16> = vec![0, 1, 2, 2, 3, 0];
+  let index_count = indices.len() as u32;
 
-    let color_buffer = BufferBuilder::new()
-      .with_usage(Usage::VERTEX)
-      .with_properties(Properties::DEVICE_LOCAL)
-      .with_buffer_type(BufferType::Vertex)
-      .with_label("indexed-colors")
-      .build(render_context.gpu(), colors)
-      .map_err(|error| error.to_string())?;
+  // Build vertex buffers for positions and colors in separate slots.
+  let position_buffer = BufferBuilder::new()
+    .with_usage(Usage::VERTEX)
+    .with_properties(Properties::DEVICE_LOCAL)
+    .with_buffer_type(BufferType::Vertex)
+    .with_label("indexed-positions")
+    .build(render_context.gpu(), positions)
+    .map_err(|e| e.to_string())?;
 
-    let index_buffer = BufferBuilder::new()
-      .with_usage(Usage::INDEX)
-      .with_properties(Properties::DEVICE_LOCAL)
-      .with_buffer_type(BufferType::Index)
-      .with_label("indexed-indices")
-      .build(render_context.gpu(), indices)
-      .map_err(|error| error.to_string())?;
+  let color_buffer = BufferBuilder::new()
+    .with_usage(Usage::VERTEX)
+    .with_properties(Properties::DEVICE_LOCAL)
+    .with_buffer_type(BufferType::Vertex)
+    .with_label("indexed-colors")
+    .build(render_context.gpu(), colors)
+    .map_err(|e| e.to_string())?;
 
-    let pipeline = RenderPipelineBuilder::new()
+  // Build a 16-bit index buffer.
+  let index_buffer = BufferBuilder::new()
+    .with_usage(Usage::INDEX)
+    .with_properties(Properties::DEVICE_LOCAL)
+    .with_buffer_type(BufferType::Index)
+    .with_label("indexed-indices")
+    .build(render_context.gpu(), indices)
+    .map_err(|e| e.to_string())?;
+
+  let pipeline = RenderPipelineBuilder::new()
+    .with_layouts(&[camera.layout()])
     .with_culling(CullingMode::Back)
     .with_buffer(
       position_buffer,
@@ -324,46 +391,40 @@ fn on_attach(
       Some(&self.fragment_shader),
     );
 
-    self.render_pass_id = Some(render_context.attach_render_pass(render_pass));
-    self.render_pipeline_id = Some(render_context.attach_pipeline(pipeline));
-    self.index_buffer_id = Some(render_context.attach_buffer(index_buffer));
-    self.index_count = index_count;
+  self.render_pass_id = Some(render_context.attach_render_pass(render_pass));
+  self.render_pipeline_id = Some(render_context.attach_pipeline(pipeline));
+  self.index_buffer_id = Some(render_context.attach_buffer(index_buffer));
+  self.index_count = index_count;
 
-    logging::info!("Indexed multi-vertex-buffer example attached");
-    return Ok(ComponentResult::Success);
+  logging::info!("Indexed multi-vertex-buffer example attached");
+  self.camera = Some(camera);
+  return Ok(ComponentResult::Success);
 }
 ```
 
-The pipeline uses the order of `with_buffer` calls to assign vertex buffer slots. The first buffer occupies slot `0` and provides attributes at location `0`, while the second buffer occupies slot `1` and provides attributes at location `1`. The component stores attached resource identifiers and the index count for use during rendering.
+The pipeline expects the camera in set 0 and the two vertex streams in
+their configured slots. Retain the index buffer ID separately so
+`DrawIndexed` can select vertices from those streams during a frame.
 
 ### Step 4 — Resize Handling and Updates <a name="step-4"></a>
 
-Step 4 wires window resize events into the component and implements detach and update hooks. The resize handler keeps `width` and `height` in sync with the window so that the viewport matches the surface size.
+Resizing changes the dimensions of the surface, which changes the camera's
+projection. The positions, colors, and indices of the square describe a
+world-space mesh that can be reused.
+
+Subscribe to window events and store their physical dimensions, including
+zero when drawing is suspended. Retain the frame update callback.
 
 ```rust
-fn on_detach(
-  &mut self,
-  _render_context: &mut RenderContext,
-) -> Result<ComponentResult, String> {
-  logging::info!("Indexed multi-vertex-buffer example detached");
-  return Ok(ComponentResult::Success);
+fn event_mask(&self) -> EventMask {
+  return EventMask::WINDOW;
 }
 
-fn event_mask(&self) -> lambda::events::EventMask {
-  return lambda::events::EventMask::WINDOW;
-}
-
-fn on_window_event(
-  &mut self,
-  event: &lambda::events::WindowEvent,
-) -> Result<(), String> {
-  match event {
-    lambda::events::WindowEvent::Resize { width, height } => {
-      self.width = *width;
-      self.height = *height;
-      logging::info!("Window resized to {}x{}", width, height);
-    }
-    _ => {}
+fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
+  if let WindowEvent::Resize { width, height } = event {
+    self.width = *width;
+    self.height = *height;
+    logging::info!("Window resized to {}x{}", width, height);
   }
   return Ok(());
 }
@@ -376,27 +437,33 @@ fn on_update(
 }
 ```
 
-The resize path is the only dynamic input in this example. The update hook is a no-op that keeps the component interface aligned with other examples.
+When the dimensions change, the next render callback prepares a new camera
+view. The existing vertex and index buffers still describe the same square.
 
 ### Step 5 — Render Commands and Runtime Entry Point <a name="step-5"></a>
 
-Step 5 records the render commands that bind the pipeline, vertex buffers, and index buffer, and then wires the component into the runtime as a windowed application.
+An indexed draw depends on more state than the implicit-vertex triangle:
+the GPU needs to identify both vertex streams and the sequence of indices.
+It also needs a projection for the current surface.
+
+Prepare the camera for the physical viewport, skipping the pass if
+preparation fails. After selecting the pipeline, bind the camera, the two
+vertex buffers, and the index buffer before issuing `DrawIndexed`.
 
 ```rust
-use lambda::render::{
-  command::{
-    IndexFormat,
-    RenderCommand,
-  },
-  viewport,
-};
-
 fn on_render(
   &mut self,
-  _render_context: &mut RenderContext,
+  render_context: &mut RenderContext,
 ) -> Vec<RenderCommand> {
-  let viewport =
+  let target =
     viewport::ViewportBuilder::new().build(self.width, self.height);
+  let Some((viewport, bind_camera)) =
+    self.camera.as_mut().and_then(|camera| {
+      return camera.prepare(render_context, target, 0);
+    })
+  else {
+    return Vec::new();
+  };
 
   let render_pass_id = self
     .render_pass_id
@@ -411,19 +478,12 @@ fn on_render(
   return vec![
     RenderCommand::BeginRenderPass {
       render_pass: render_pass_id,
-      viewport: viewport.clone(),
+      viewport,
     },
     RenderCommand::SetPipeline {
       pipeline: pipeline_id,
     },
-    RenderCommand::SetViewports {
-      start_at: 0,
-      viewports: vec![viewport.clone()],
-    },
-    RenderCommand::SetScissors {
-      start_at: 0,
-      viewports: vec![viewport.clone()],
-    },
+    bind_camera,
     RenderCommand::BindVertexBuffer {
       pipeline: pipeline_id,
       buffer: 0,
@@ -444,13 +504,14 @@ fn on_render(
     RenderCommand::EndRenderPass,
   ];
 }
+```
 
-use lambda::{
-  component::Component,
-  runtime::start_runtime,
-  runtimes::application::ApplicationRuntimeBuilder,
-};
+The index range requests the six corner references that form the two
+triangles. The instance range requests one copy of that mesh. Start the
+application so the runtime can drive the component's lifecycle and execute
+the commands.
 
+```rust
 fn main() {
   let runtime =
     ApplicationRuntimeBuilder::new("Indexed Multi-Vertex-Buffer Example")
@@ -471,16 +532,20 @@ fn main() {
 }
 ```
 
-The commands bind both vertex buffers and the index buffer before issuing `DrawIndexed`. The runtime builder configures the window and renderer and installs the component so that the engine drives `on_attach`, routes window events through `on_window_event`, and calls `on_update` and `on_render` each frame.
+The runtime now supplies attachment, window events, updates, and draws for
+the colored square.
 
 ## Validation <a name="validation"></a>
 
-- Commands:
-  - `cargo run -p lambda-demos-render --bin indexed_multi_vertex_buffers`
-  - `cargo test -p lambda-rs -- --nocapture`
-- Expected behavior:
-  - Indexed geometry renders correctly with distinct colors sourced from a second vertex buffer.
-  - Switching between indexed and non-indexed paths SHOULD produce visually consistent geometry for the same mesh.
+Confirm that the two indexed triangles form one square and their vertex
+colors appear correctly across the shared corners. Resizing verifies that
+the camera projects the same geometry and attributes into different
+physical viewports.
+
+- Build: `cargo build -p lambda-demos-render --bin indexed_multi_vertex_buffers`
+- Run: `cargo run -p lambda-demos-render --bin indexed_multi_vertex_buffers`
+- The colored square retains its proportions and indexing after wide and tall resizes.
+  Minimize and restore to confirm rendering resumes.
 
 ## Notes <a name="notes"></a>
 
@@ -490,7 +555,10 @@ The commands bind both vertex buffers and the index buffer before issuing `DrawI
 
 ## Conclusion <a name="conclusion"></a>
 
-This tutorial demonstrates how indexed draws and multiple vertex buffers combine to render geometry efficiently while keeping the engine’s high-level abstractions simple. The example in `demos/render/src/bin/indexed_multi_vertex_buffers.rs` provides a concrete reference for applications that require indexed meshes or split vertex streams.
+An indexed mesh can reuse shared corners while its attributes come from
+independent buffers. The pipeline resolves those streams and the shared
+camera projects every vertex consistently. The same arrangement provides
+the basis for instancing the mesh many times.
 
 ## Exercises <a name="exercises"></a>
 
@@ -502,6 +570,8 @@ This tutorial demonstrates how indexed draws and multiple vertex buffers combine
 
 ## Changelog <a name="changelog"></a>
 
+- 0.4.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
+- 0.4.0 (2026-12-22): Use the shared camera layout and fitted physical viewport for indexed scene draws.
 - 2026-02-05 (v0.3.4) — Update demo commands and reference paths for `demos/`.
 - 2026-01-24 (v0.3.3) — Move `PlainOldData` to `lambda::pod::PlainOldData`.
 - 2026-01-24 (v0.3.2) — Add `PlainOldData` requirements for typed buffer data.
