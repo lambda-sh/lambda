@@ -60,6 +60,8 @@ impl SoundBuffer {
   /// [`AudioError::DecodeFailed`] if decoding fails.
   #[cfg(feature = "audio-sound-buffer-wav")]
   pub fn from_wav_bytes(bytes: &[u8]) -> Result<Self, AudioError> {
+    #[cfg(feature = "profiling-core")]
+    crate::profiling::native::setup();
     #[cfg(feature = "profiling-audio")]
     let _measurement = crate::profiling::audio::phase("audio.decode_wav");
     let decoded = lambda_platform::audio::symphonia::decode_wav_bytes(bytes)
@@ -110,6 +112,8 @@ impl SoundBuffer {
   /// [`AudioError::DecodeFailed`] if decoding fails.
   #[cfg(feature = "audio-sound-buffer-vorbis")]
   pub fn from_ogg_bytes(bytes: &[u8]) -> Result<Self, AudioError> {
+    #[cfg(feature = "profiling-core")]
+    crate::profiling::native::setup();
     #[cfg(feature = "profiling-audio")]
     let _measurement = crate::profiling::audio::phase("audio.decode_ogg");
     let decoded =

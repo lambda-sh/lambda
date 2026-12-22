@@ -476,6 +476,8 @@ impl PhysicsWorld2DBuilder {
     let substep_timestep_seconds = self.timestep_seconds / self.substeps as f32;
     validate_timestep_seconds(substep_timestep_seconds)?;
 
+    #[cfg(feature = "profiling-core")]
+    crate::profiling::native::setup();
     let backend = PhysicsBackend2D::new(self.gravity, substep_timestep_seconds);
     let world_id = allocate_world_id();
 

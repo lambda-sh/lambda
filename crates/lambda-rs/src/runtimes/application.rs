@@ -170,13 +170,25 @@ impl ApplicationRuntimeBuilder {
     }
   }
 
-  /// Attach a component to the current runnable.
+  /// Construct and configure a component for this runtime.
+  ///
+  /// Native resources created here defer automatic profiling to runtime
+  /// launch, when the final profiler configuration is known.
+  ///
+  /// # Arguments
+  /// - `configure_component` - Receives the builder and default component
+  ///   and returns the configured pair.
+  ///
+  /// # Returns
+  /// The updated builder with the component appended in registration order.
   pub fn with_component<
     T: Default + Component<ComponentResult, String> + 'static,
   >(
     self,
     configure_component: impl FnOnce(Self, T) -> (Self, T),
   ) -> Self {
+    #[cfg(feature = "profiling-core")]
+    let _scope = crate::profiling::native::RuntimeScope::enter();
     let (mut kernel_builder, component) =
       configure_component(self, T::default());
     kernel_builder.components.push(Box::new(component));
@@ -1348,7 +1360,7 @@ impl ApplicationRuntime {
 impl Runtime<(), String> for ApplicationRuntime {
   type Component = Box<dyn Component<ComponentResult, String>>;
 
-  /// Run an attached launch recording across setup, callbacks and teardown.
+  /// Run setup, callbacks and teardown under the selected recording policy.
   ///
   /// # Returns
   /// Success after the event loop and any runtime-owned capture complete.

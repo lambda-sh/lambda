@@ -16,6 +16,11 @@ mod physics;
 mod process;
 #[cfg(feature = "profiling-resources")]
 mod resources;
+#[cfg(any(
+  all(feature = "physics-2d", feature = "profiling-physics"),
+  all(feature = "audio-sound-buffer-wav", feature = "profiling-audio")
+))]
+mod standalone;
 
 use lambda::profiling::{
   ProfilerBuilder,

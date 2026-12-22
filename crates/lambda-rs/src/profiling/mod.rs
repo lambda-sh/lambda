@@ -4,6 +4,9 @@
 //!
 //! Enable `profiling` or individual probes and set `LAMBDA_PROFILE=manual`
 //! to record from runtime startup to shutdown without any code changes.
+//! Windowless applications start on native setup, such as audio decoding
+//! or physics world creation, and publish at normal process exit. Call
+//! [`Profiler::start`] before setup to control these boundaries yourself.
 //! Set `LAMBDA_PROFILE_DETAIL=render,gpu` with the matching detail features
 //! to inspect command and draw timings. An implicit `rolling` launch saves
 //! its final window. Without a launch mode the runtime remains idle.

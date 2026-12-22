@@ -270,6 +270,8 @@ impl AudioOutputDeviceBuilder {
   /// Returns an error if the platform layer cannot initialize a default output
   /// device or cannot satisfy the requested configuration.
   pub fn build(self) -> Result<AudioOutputDevice, AudioError> {
+    #[cfg(feature = "profiling-core")]
+    crate::profiling::native::setup();
     #[cfg(feature = "profiling-audio")]
     let _measurement = crate::profiling::audio::phase("audio.device_init");
     let mut platform_builder = platform_audio::AudioDeviceBuilder::new();
@@ -319,6 +321,8 @@ impl AudioOutputDeviceBuilder {
     Callback:
       'static + Send + FnMut(&mut dyn AudioOutputWriter, AudioCallbackInfo),
   {
+    #[cfg(feature = "profiling-core")]
+    crate::profiling::native::setup();
     #[cfg(feature = "profiling-audio")]
     let _measurement = crate::profiling::audio::phase("audio.device_init");
     let mut platform_builder = platform_audio::AudioDeviceBuilder::new();
@@ -391,6 +395,8 @@ impl Default for AudioOutputDeviceBuilder {
 /// Returns an error if the platform layer cannot enumerate devices.
 pub fn enumerate_output_devices(
 ) -> Result<Vec<AudioOutputDeviceInfo>, AudioError> {
+  #[cfg(feature = "profiling-core")]
+  crate::profiling::native::setup();
   #[cfg(feature = "profiling-audio")]
   let _measurement = crate::profiling::audio::phase("audio.enumerate_devices");
   let devices =

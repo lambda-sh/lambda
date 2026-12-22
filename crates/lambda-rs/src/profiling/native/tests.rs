@@ -65,6 +65,7 @@ fn check_launch(case: &str, root: &Path) {
       for mode in [CaptureMode::Off, CaptureMode::Manual] {
         let attached = ProfilerBuilder::new().with_mode(mode).build().unwrap();
         run(Some(attached), |handle| {
+          setup();
           assert_eq!(handle.unwrap().mode(), mode);
           assert!(!ManualSession::is_reserved());
           return Ok(());
@@ -72,6 +73,36 @@ fn check_launch(case: &str, root: &Path) {
         .unwrap();
       }
       assert!(!root.exists());
+      return;
+    }
+    "handoff" | "override" => {
+      {
+        let _scope = RuntimeScope::enter();
+        setup();
+        assert!(!ManualSession::is_reserved());
+      }
+      setup();
+      assert!(ManualSession::is_reserved());
+      counter!("before.runtime", 1);
+      let attached = (case == "override").then(|| {
+        return ProfilerBuilder::new()
+          .with_mode(CaptureMode::Off)
+          .build()
+          .unwrap();
+      });
+      run(attached, |handle| {
+        setup();
+        assert_eq!(active::owns(&handle.unwrap()), case == "handoff");
+        counter!("inside.runtime", 1);
+        return Ok(());
+      })
+      .unwrap();
+      assert!(!ManualSession::is_reserved());
+      let directory = single(root);
+      let window = single(&directory.join("captures"));
+      let trace = fs::read_to_string(window.join("trace.json")).unwrap();
+      assert!(trace.contains("before.runtime"));
+      assert_eq!(trace.contains("inside.runtime"), case == "handoff");
       return;
     }
     "owner" => {
@@ -175,6 +206,8 @@ fn native_launch() {
     ("bad-detail", Some("manual"), Some("unknown")),
     ("explicit", Some("typo"), Some("ignored")),
     ("owner", Some("typo"), None),
+    ("handoff", Some("rolling"), None),
+    ("override", Some("rolling"), None),
     ("failure", Some("manual"), None),
     ("manual", Some("manual"), None),
     ("rolling", Some("rolling"), None),

@@ -207,6 +207,8 @@ impl RenderContextBuilder {
     self,
     window: &window::Window,
   ) -> Result<RenderContext, RenderContextError> {
+    #[cfg(feature = "profiling-core")]
+    crate::profiling::native::setup();
     let RenderContextBuilder {
       name, present_mode, ..
     } = self;

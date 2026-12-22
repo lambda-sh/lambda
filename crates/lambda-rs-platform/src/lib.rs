@@ -10,6 +10,7 @@
 //! types are exposed as a convenience to the higher‑level crate and MAY change
 //! between releases to fit engine needs.
 pub mod obj;
+pub mod process;
 #[cfg(feature = "profile-process-memory")]
 pub mod process_memory;
 pub mod rand;

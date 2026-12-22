@@ -1,5 +1,11 @@
 //! Resolve native capture ownership before creating any runtime devices.
 
+mod standalone;
+pub(crate) use standalone::{
+  setup,
+  RuntimeScope,
+};
+
 use super::{
   active,
   CaptureMode,
@@ -93,10 +99,21 @@ pub(crate) fn run(
   attached: Option<Profiler>,
   run_loop: impl FnOnce(Option<Profiler>) -> Result<(), String>,
 ) -> Result<(), String> {
-  let explicit = attached.or_else(active::owner);
-  let (handle, recording, save_window) = if let Some(profiler) = explicit {
+  let _scope = RuntimeScope::enter();
+  let owner = active::owner();
+  let earlier = standalone::claim(owner.as_ref());
+  let (handle, recording, save_window) = if let Some(profiler) = attached {
+    // An explicit configuration supersedes earlier windowless work.
+    if let Some((recording, rolling)) = earlier {
+      finish(recording, rolling).map_err(|error| error.to_string())?;
+    }
     let recording = profiler.launch().map_err(|error| error.to_string())?;
     (profiler, recording, false)
+  } else if let Some(profiler) = owner {
+    let Some((recording, rolling)) = earlier else {
+      return run_loop(Some(profiler));
+    };
+    (profiler, Some(recording), rolling)
   } else {
     let Some(profiler) = configured().map_err(|error| error.to_string())?
     else {
