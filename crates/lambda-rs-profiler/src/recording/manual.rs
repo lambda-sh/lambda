@@ -36,7 +36,7 @@ use super::{
   },
   shutdown::Stop,
   snapshot::{
-    Publisher,
+    Aggregates,
     Snapshots,
   },
   trace,
@@ -571,16 +571,6 @@ impl ManualSession {
     };
     summary.validate().map_err(SessionError::Summary)?;
 
-    let mut events = Vec::new();
-    let reservation_size = if rolling.is_some() || config.continuous {
-      0
-    } else {
-      config.max_events
-    };
-    events.try_reserve_exact(reservation_size).map_err(|_| {
-      return SessionError::Invalid("reduce the manual capture event limit");
-    })?;
-
     let result = Arc::new(OnceLock::new());
     let stopped = Arc::new(OnceLock::new());
     let heap::BackgroundSources {
@@ -612,38 +602,45 @@ impl ManualSession {
     };
 
     let names = Arc::new(Mutex::new(tracks));
-    let (history, saver) = rolling
-      .map(|limits| {
-        History::prepare(limits, config.max_events, clock, prepare_heap)
-      })
-      .transpose()?
-      .unzip();
-
-    let mut buffers = crate::RecorderBuffers {
+    summary.buffers = Some(crate::RecorderBuffers {
       queue_capacity: config.capacity,
       queue_peaks: vec![0; config.threads],
       queue_bytes: super::buffer::Ring::bytes(config.threads, config.capacity),
       detail_capacity: config.max_events,
       detail_peak: 0,
-      detail_bytes: (events.capacity() * size_of::<(ThreadId, Event)>()) as u64,
-    };
-    if let Some(history) = &history {
-      history.measure(&mut buffers);
-    }
-    summary.buffers = Some(buffers);
+      detail_bytes: 0,
+    });
+    let (retention, saver) = if let Some(limits) = rolling {
+      let (history, saver) =
+        History::prepare(limits, config.max_events, clock, prepare_heap)?;
 
-    #[cfg(feature = "segments")]
-    let continuous = if config.continuous {
-      Some(super::continuous::Continuous::prepare(
-        &config.directory,
-        names.clone(),
-        &mut summary,
-        config.max_events,
-        config.segment_byte_limit,
-        prepare_heap,
-      )?)
+      (Retention::History(Box::new(history)), Some(saver))
+    } else if config.continuous {
+      #[cfg(not(feature = "segments"))]
+      return Err(SessionError::Invalid("continuous output requires segments"));
+      #[cfg(feature = "segments")]
+      {
+        let writer = super::continuous::Continuous::prepare(
+          &config.directory,
+          names.clone(),
+          &mut summary,
+          config.max_events,
+          config.segment_byte_limit,
+          prepare_heap,
+        )?;
+        (Retention::Continuous(writer), None)
+      }
     } else {
-      None
+      let mut events = Vec::new();
+      events.try_reserve_exact(config.max_events).map_err(|_| {
+        SessionError::Invalid("reduce the manual capture event limit")
+      })?;
+      let detail = ManualDetail {
+        events,
+        limit: config.max_events,
+        passes: Vec::new(),
+      };
+      (Retention::Manual(detail), None)
     };
 
     let generation = if summary
@@ -655,35 +652,30 @@ impl ManualSession {
     } else {
       0
     };
-    let sink = Capture {
+    let mut sink = Capture {
       generation,
       checked_at: 0,
-      #[cfg(feature = "segments")]
-      continuous,
       interval_metric,
-      history,
-      publisher: snapshots
+      retention,
+      aggregates: snapshots
         .map(|(reader, enabled)| reader.begin(session, enabled))
         .or_else(|| {
-          (rolling.is_some() || config.continuous)
-            .then(|| Snapshots::default().begin(session, &[]))
+          (rolling.is_some() || config.continuous).then(Aggregates::default)
         }),
       dictionary: Dictionary::new(&summary.metrics),
       directory: config.directory,
       names: names.clone(),
       summary,
-      events,
       samples,
       process,
       heap,
-      limit: config.max_events,
       source,
-      passes: Vec::new(),
       result: result.clone(),
       stopped: stopped.clone(),
       clock,
     };
 
+    sink.measure_detail();
     let recorder =
       Recorder::with_sink(config.threads, config.capacity, sink, prepare_heap)
         .map_err(SessionError::Recorder)?;
@@ -885,22 +877,50 @@ fn next_session() -> Result<SessionId, SessionError> {
   return Ok(SessionId(next));
 }
 
-/// The background thread owns all uncompressed event detail. After reaching
-/// the limit it records only loss information bounded by thread and stream.
+/// Manual capture retains complete observations until reconciliation.
+struct ManualDetail {
+  /// Thread-tagged host events retained for the final trace.
+  events: Vec<(ThreadId, Event)>,
+  /// Device measurements sharing the host event limit.
+  passes: Vec<GpuPass>,
+  /// Maximum number of host and device observations combined.
+  limit: usize,
+}
+
+/// Exactly one strategy owns all detailed observations for this session.
+enum Retention {
+  /// Complete trace with reconciliation at stop.
+  Manual(ManualDetail),
+  /// Rolling window shared by explicit saves and automatic triggers.
+  History(Box<History>),
+  /// Independently recoverable segments written during recording.
+  #[cfg(feature = "segments")]
+  Continuous(super::continuous::Continuous),
+}
+
+impl Retention {
+  /// Check the common host and device event budget.
+  ///
+  /// # Returns
+  /// True once the configured trace capacity has been reached.
+  fn full(&self) -> bool {
+    return matches!(self, Self::Manual(detail)
+      if detail.events.len() + detail.passes.len() >= detail.limit);
+  }
+}
+
+/// The background consumer aggregates measurements before retaining detail.
 struct Capture {
   /// High bits identifying this session's rejected-probe counter.
   generation: u64,
   /// Last rejection check in session nanoseconds, bounding the next gap.
   checked_at: u64,
-  /// Optional segment writer for sustained recording.
-  #[cfg(feature = "segments")]
-  continuous: Option<super::continuous::Continuous>,
+  /// Exclusive detail storage selected before admission opens.
+  retention: Retention,
   /// Registered frame interval metric, when pacing is enabled.
   interval_metric: Option<crate::MetricId>,
-  /// Bounded recent events for rolling saves and automatic triggers.
-  history: Option<History>,
-  /// Destination for immutable live snapshots, if requested.
-  publisher: Option<Publisher>,
+  /// Shared interval totals with an optional live snapshot destination.
+  aggregates: Option<Aggregates>,
   /// Worker-owned metric registry and counter aggregates.
   dictionary: Dictionary,
   /// Session directory for summaries, captures and the index.
@@ -909,10 +929,6 @@ struct Capture {
   names: Names,
   /// Cumulative measurements independent of retained event detail.
   summary: Summary,
-  /// Thread-tagged host events retained for manual capture.
-  events: Vec<(ThreadId, Event)>,
-  /// Maximum retained event count for manual capture.
-  limit: usize,
   /// Worker for periodic process readings when resources are selected.
   process: Option<process::Worker>,
   /// Optional source of allocation totals, scope attribution and stacks.
@@ -921,8 +937,6 @@ struct Capture {
   samples: Option<Box<dyn SampleSource>>,
   /// Asynchronous device results drained by the consumer.
   source: Option<Box<dyn GpuSource>>,
-  /// Device measurements retained for the manual trace.
-  passes: Vec<GpuPass>,
   /// Final outcome shared with the completion handle.
   result: Arc<OnceLock<Outcome>>,
   /// Closing boundary supplied by the recording owner.
@@ -957,14 +971,17 @@ impl Capture {
   /// and time, without delaying the next producer drain.
   ///
   /// # Arguments
+  /// - `writer` - Segment queue that accepts the observation.
+  /// - `summary` - Destination for occupancy and rejected observations.
   /// - `record` - Observation to enqueue for continuous recording or account
   ///   for as lost.
   #[cfg(feature = "segments")]
-  fn stream(&mut self, record: crate::SegmentRecord) {
-    let Some(writer) = &mut self.continuous else {
-      return;
-    };
-    let Some(rejected) = writer.push(record, &mut self.summary) else {
+  fn stream(
+    writer: &mut super::continuous::Continuous,
+    summary: &mut Summary,
+    record: crate::SegmentRecord,
+  ) {
+    let Some(rejected) = writer.push(record, summary) else {
       return;
     };
     for lost in rejected {
@@ -979,14 +996,17 @@ impl Capture {
           Stream::Gpu
         }
       };
-      self.loss(Gap {
-        reason: None,
-        thread,
-        stream,
-        first: time,
-        last: time,
-        count: 1,
-      });
+      super::loss::record(
+        &mut summary.gaps,
+        Gap {
+          reason: None,
+          thread,
+          stream,
+          first: time,
+          last: time,
+          count: 1,
+        },
+      );
     }
   }
 
@@ -1026,21 +1046,21 @@ impl Capture {
     }
 
     pass.accumulate(&mut self.summary.gpu);
-    if let Some(publisher) = &mut self.publisher {
-      publisher.pass(&pass);
+    if let Some(aggregates) = &mut self.aggregates {
+      aggregates.pass(&pass);
     }
 
-    let missing = pass.missing();
-    #[cfg(feature = "segments")]
-    if self.continuous.is_some() {
-      if missing {
-        self.loss(gap);
-      }
-      self.stream(crate::SegmentRecord::Device(pass));
-      return;
+    let full = self.retention.full();
+    if pass.missing() || full {
+      self.loss(gap);
     }
-    if let Some(history) = &mut self.history {
-      history.pass(
+    match &mut self.retention {
+      Retention::Manual(detail) => {
+        if !full {
+          detail.passes.push(pass);
+        }
+      }
+      Retention::History(history) => history.pass(
         pass,
         Output {
           root: &self.directory,
@@ -1048,19 +1068,13 @@ impl Capture {
           names: &self.names,
           gpu_enabled: true,
         },
-      );
-      if missing {
-        self.loss(gap);
-      }
-      return;
-    }
-
-    let full = self.events.len() + self.passes.len() >= self.limit;
-    if missing || full {
-      self.loss(gap);
-    }
-    if !full {
-      self.passes.push(pass);
+      ),
+      #[cfg(feature = "segments")]
+      Retention::Continuous(writer) => Self::stream(
+        writer,
+        &mut self.summary,
+        crate::SegmentRecord::Device(pass),
+      ),
     }
   }
 
@@ -1246,13 +1260,16 @@ impl Capture {
     let Some(buffers) = &mut self.summary.buffers else {
       return;
     };
-    if let Some(history) = &self.history {
-      history.measure(buffers);
-    } else if self.summary.continuous.is_none() {
-      buffers.detail_peak = self.events.len() + self.passes.len();
-      buffers.detail_bytes = (self.events.capacity()
-        * size_of::<(ThreadId, Event)>()) as u64
-        + (self.passes.capacity() * size_of::<GpuPass>()) as u64;
+    match &self.retention {
+      Retention::History(history) => history.measure(buffers),
+      Retention::Manual(detail) => {
+        buffers.detail_peak = detail.events.len() + detail.passes.len();
+        buffers.detail_bytes =
+          (detail.events.capacity() * size_of::<(ThreadId, Event)>()) as u64
+            + (detail.passes.capacity() * size_of::<GpuPass>()) as u64;
+      }
+      #[cfg(feature = "segments")]
+      Retention::Continuous(_) => {}
     }
   }
 }
@@ -1273,7 +1290,7 @@ impl Sink for Capture {
   fn observe(&mut self, observation: Observation) {
     let (thread, event) = match observation {
       Observation::Hitch(hitch) => {
-        if let Some(history) = &mut self.history {
+        if let Retention::History(history) = &mut self.retention {
           history.trigger(
             hitch,
             Output {
@@ -1317,7 +1334,7 @@ impl Sink for Capture {
     };
     // Engine sessions already declare their streams. Direct producers
     // can instead introduce their first definition during recording.
-    if self.publisher.is_none() {
+    if self.aggregates.is_none() {
       if let Some(metadata) = self.summary.metadata.as_mut() {
         if !metadata.streams.contains(&event.stream) {
           metadata.streams.push(event.stream);
@@ -1357,19 +1374,27 @@ impl Sink for Capture {
       }
     }
 
-    #[cfg(feature = "segments")]
-    if self.continuous.is_some() {
-      if let Some(publisher) = &mut self.publisher {
-        publisher.observe_streamed(thread, event);
-      }
-      self.stream(crate::SegmentRecord::Host(thread, event));
-      return;
+    if self.retention.full() {
+      return self.loss(Gap {
+        reason: None,
+        thread,
+        stream: event.stream,
+        first: event.time,
+        last: event.time,
+        count: 1,
+      });
     }
-    if let Some(history) = &mut self.history {
-      if let Some(publisher) = &mut self.publisher {
-        publisher.observe_streamed(thread, event);
+    if let Some(aggregates) = &mut self.aggregates {
+      if matches!(self.retention, Retention::Manual(_)) {
+        aggregates.observe(event);
+      } else {
+        aggregates.observe_streamed(thread, event);
       }
-      history.event(
+    }
+
+    match &mut self.retention {
+      Retention::Manual(detail) => detail.events.push((thread, event)),
+      Retention::History(history) => history.event(
         thread,
         event,
         Output {
@@ -1378,21 +1403,13 @@ impl Sink for Capture {
           names: &self.names,
           gpu_enabled: self.source.is_some(),
         },
-      );
-    } else if self.events.len() + self.passes.len() < self.limit {
-      if let Some(publisher) = &mut self.publisher {
-        publisher.observe(event);
-      }
-      self.events.push((thread, event));
-    } else {
-      self.loss(Gap {
-        reason: None,
-        thread,
-        stream: event.stream,
-        first: event.time,
-        last: event.time,
-        count: 1,
-      });
+      ),
+      #[cfg(feature = "segments")]
+      Retention::Continuous(writer) => Self::stream(
+        writer,
+        &mut self.summary,
+        crate::SegmentRecord::Host(thread, event),
+      ),
     }
   }
 
@@ -1417,7 +1434,7 @@ impl Sink for Capture {
     self.drain_samples();
     let pending = self.collect(false);
     self.measure_detail();
-    if let Some(history) = &mut self.history {
+    if let Retention::History(history) = &mut self.retention {
       history.poll(
         self
           .stopped
@@ -1436,8 +1453,8 @@ impl Sink for Capture {
     if self.stopped.get().is_some() {
       return;
     }
-    if let Some(publisher) = &mut self.publisher {
-      publisher.poll(
+    if let Some(aggregates) = &mut self.aggregates {
+      aggregates.poll(
         self.clock.elapsed_ns(),
         pending,
         &self.summary,
@@ -1470,9 +1487,6 @@ impl Sink for Capture {
       std::thread::sleep(Duration::from_millis(1));
     }
     self.measure_detail();
-    self
-      .passes
-      .sort_unstable_by_key(|pass| (pass.submission, pass.pass, pass.draw));
     if let Some(stop) = self.stopped.get() {
       self.rejections(stop.rejected, stop.elapsed.saturating_sub(1));
     }
@@ -1482,110 +1496,113 @@ impl Sink for Capture {
       .get()
       .map(|stop| stop.elapsed)
       .unwrap_or_else(|| self.clock.elapsed_ns());
-    #[cfg(feature = "segments")]
-    let continuous = self.continuous.take().map(|writer| {
-      let catalog = writer.finish(&mut self.summary)?;
-      for entry in &catalog.entries {
-        self.summary.elapsed_ns = self.summary.elapsed_ns.max(entry.end_ns);
-      }
-      for gap in catalog.losses.into_values() {
-        self.loss(gap);
-      }
-      return Ok::<_, SessionError>((catalog.entries, catalog.error));
-    });
-    let rolling = self.history.take().map(|mut history| {
-      history.poll(
-        self.summary.elapsed_ns,
-        false,
-        true,
-        Output {
-          root: &self.directory,
-          summary: &self.summary,
-          names: &self.names,
-          gpu_enabled: self.source.is_some(),
-        },
-      );
-      return history.finish(&mut self.summary);
-    });
-    let enabled = self
-      .publisher
-      .as_ref()
-      .map_or(&[][..], |publisher| publisher.enabled.as_slice());
-    let result = trace::finalize(&mut self.summary, &self.events, enabled)
-      .and_then(|()| {
-        #[cfg(feature = "segments")]
-        if let Some(outcome) = continuous {
-          let (captures, error) = outcome?;
-          let last_saved =
-            captures.last().map(|entry| (entry.start_ns, entry.end_ns));
-          self.summary.capture_count = captures.len();
-          if let Some(publisher) = &mut self.publisher {
-            self.summary.scopes = publisher.final_scope_totals();
-            self.summary.validate().map_err(SessionError::Summary)?;
-            self.summary.last_publication = publisher.publish(
-              self.summary.clone(),
-              &mut self.dictionary,
-              true,
-            );
-          }
-          // Always publish the final snapshot before a best-effort disk
-          // summary. Preserve the first failing path even if that fails too.
-          let publication =
-            trace::save_summary(&self.directory, &self.summary, captures);
-          let failure = |cause| SessionError::Continuous {
-            cause: Box::new(cause),
-            last_saved,
-          };
-          if let Some(cause) = error {
-            return Err(failure(cause));
-          }
-          return publication.map_err(failure);
-        }
-        if let Some(outcome) = rolling {
-          let catalog = outcome?;
-          let captures = catalog.entries;
-          self.summary.capture_count = captures.len();
-          if let Some(publisher) = &mut self.publisher {
-            self.summary.scopes = publisher.final_scope_totals();
-            self.summary.validate().map_err(SessionError::Summary)?;
-            self.summary.last_publication = publisher.publish(
-              self.summary.clone(),
-              &mut self.dictionary,
-              true,
-            );
-          }
-          let directory =
-            trace::save_summary(&self.directory, &self.summary, captures)?;
-          if let Some(error) = catalog.error {
-            return Err(error);
-          }
-          return Ok(directory);
-        }
-        self.summary.capture_count = 1;
-        if let Some(publisher) = &mut self.publisher {
-          self.summary.last_publication =
-            publisher.publish(self.summary.clone(), &mut self.dictionary, true);
-        }
-        return self
-          .names
-          .lock()
-          .map_err(|_| SessionError::Invalid("thread registry unavailable"))
-          .and_then(|names| {
-            return trace::save(
-              &self.directory,
-              self.summary,
-              &names,
-              &mut self.events,
-              &self.passes,
-            );
-          });
-      });
+    let completion = self.result.clone();
+    let stopped = self.stopped.clone();
+    let result = self.publish();
     if result.is_ok() {
-      if let Some(stop) = self.stopped.get() {
+      if let Some(stop) = stopped.get() {
         stop.published();
       }
     }
-    let _ = self.result.set(result);
+    let _ = completion.set(result);
+  }
+}
+
+impl Capture {
+  /// Drain the selected storage strategy, then finalize one shared summary.
+  ///
+  /// # Returns
+  /// The published session directory after all accepted writes finish.
+  ///
+  /// # Errors
+  /// Reports invalid measurements, worker failure or an unavailable file.
+  /// Continuous errors retain the last successfully saved interval.
+  fn publish(mut self) -> Outcome {
+    let (manual, captures, error) = match self.retention {
+      Retention::Manual(mut detail) => {
+        detail
+          .passes
+          .sort_unstable_by_key(|pass| (pass.submission, pass.pass, pass.draw));
+        trace::reconcile(&mut self.summary, &detail.events)?;
+        (Some(detail), Vec::new(), None)
+      }
+      Retention::History(mut history) => {
+        history.poll(
+          self.summary.elapsed_ns,
+          false,
+          true,
+          Output {
+            root: &self.directory,
+            summary: &self.summary,
+            names: &self.names,
+            gpu_enabled: self.source.is_some(),
+          },
+        );
+        let catalog = history.finish(&mut self.summary)?;
+        (None, catalog.entries, catalog.error)
+      }
+      #[cfg(feature = "segments")]
+      Retention::Continuous(writer) => {
+        let catalog = writer.finish(&mut self.summary)?;
+        for entry in &catalog.entries {
+          self.summary.elapsed_ns = self.summary.elapsed_ns.max(entry.end_ns);
+        }
+        for gap in catalog.losses.into_values() {
+          super::loss::record(&mut self.summary.gaps, gap);
+        }
+        (None, catalog.entries, catalog.error)
+      }
+    };
+
+    self.summary.capture_count = captures.len() + usize::from(manual.is_some());
+    let enabled = if let Some(aggregates) = &self.aggregates {
+      if manual.is_none() {
+        self.summary.scopes = aggregates.final_scope_totals();
+      }
+      aggregates.enabled.as_slice()
+    } else {
+      &[]
+    };
+    trace::finalize(&mut self.summary, enabled)?;
+    if let Some(aggregates) = &mut self.aggregates {
+      self.summary.last_publication =
+        aggregates.publish(self.summary.clone(), &mut self.dictionary, true);
+    }
+
+    if let Some(mut detail) = manual {
+      let names = self
+        .names
+        .lock()
+        .map_err(|_| SessionError::Invalid("thread registry unavailable"))?;
+      return trace::save(
+        &self.directory,
+        self.summary,
+        &names,
+        &mut detail.events,
+        &detail.passes,
+      );
+    }
+
+    // Preserve a storage failure even when the best-effort summary fails too.
+    let last_saved =
+      captures.last().map(|entry| (entry.start_ns, entry.end_ns));
+    let publication =
+      trace::save_summary(&self.directory, &self.summary, captures);
+    if self.summary.continuous.is_some() {
+      let failure = |cause| SessionError::Continuous {
+        cause: Box::new(cause),
+        last_saved,
+      };
+      if let Some(cause) = error {
+        return Err(failure(cause));
+      }
+      return publication.map_err(failure);
+    }
+    let directory = publication?;
+    if let Some(cause) = error {
+      return Err(cause);
+    }
+    return Ok(directory);
   }
 }
 

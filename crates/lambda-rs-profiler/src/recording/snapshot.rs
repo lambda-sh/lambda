@@ -85,6 +85,21 @@ impl Snapshots {
     return Some(current);
   }
 
+  /// Replace the current snapshot unless a newer recording took ownership.
+  ///
+  /// # Arguments
+  /// - `snapshot` - Completed view, shared immutably with readers.
+  fn replace(&self, snapshot: Arc<Snapshot>) {
+    let previous = {
+      let mut slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
+      if slot.session != Some(snapshot.summary.session) {
+        return;
+      }
+      slot.latest.replace(snapshot)
+    };
+    drop(previous);
+  }
+
   /// Invalidate the previous session before accepting any new work.
   ///
   /// # Arguments
@@ -92,22 +107,22 @@ impl Snapshots {
   /// - `enabled` - Measurement streams selected at startup.
   ///
   /// # Returns
-  /// A publisher with fresh aggregates and a new session identity.
+  /// Fresh aggregates targeting this reader and session.
   pub(super) fn begin(
     &self,
     session: SessionId,
     enabled: &[Stream],
-  ) -> Publisher {
+  ) -> Aggregates {
     let previous = {
       let mut slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
       slot.session = Some(session);
       slot.latest.take()
     };
     drop(previous);
-    return Publisher {
-      destination: self.clone(),
+    return Aggregates {
+      destination: Some(self.clone()),
       enabled: enabled.to_vec(),
-      ..Publisher::default()
+      ..Aggregates::default()
     };
   }
 }
@@ -115,9 +130,9 @@ impl Snapshots {
 /// Worker-only aggregates. Registered metrics, pass labels and a bounded
 /// set of unresolved scope links determine storage, independent of runtime.
 #[derive(Default)]
-pub(super) struct Publisher {
-  /// Mailbox shared with the public snapshot reader.
-  destination: Snapshots,
+pub(super) struct Aggregates {
+  /// Optional mailbox. Saved intervals do not require a live reader.
+  destination: Option<Snapshots>,
   /// Streams selected for the lifetime of this recording.
   pub(super) enabled: Vec<Stream>,
   /// Monotonic publication number within the current session.
@@ -136,7 +151,7 @@ pub(super) struct Publisher {
   recent_gpu: BTreeMap<String, GpuTotals>,
 }
 
-impl Publisher {
+impl Aggregates {
   /// Child scopes can cross publications. Defer exclusive time until all
   /// available children have been reconciled at finalization.
   ///
@@ -222,15 +237,49 @@ impl Publisher {
       return;
     }
     self.pending = pending;
-    let mut cumulative = summary.clone();
-    cumulative.elapsed_ns = cumulative
+    let end = summary
       .gaps
       .iter()
       .fold(elapsed_ns, |end, gap| end.max(gap.last.0.saturating_add(1)));
+    if self.destination.is_none() {
+      // Match saved interval boundaries without cloning a cumulative view.
+      self.interval(end, dictionary);
+      return;
+    }
+    let mut cumulative = summary.clone();
+    cumulative.elapsed_ns = end;
     cumulative.scopes = self.scopes.values().cloned().collect();
     cumulative.counters = dictionary.counters();
     cumulative.coverage = trace::coverage(&cumulative, &self.enabled, pending);
     let _ = self.publish(cumulative, dictionary, false);
+  }
+
+  /// Drain recent statistics once for each live or saved interval.
+  ///
+  /// # Arguments
+  /// - `elapsed_ns` - Exclusive end of the sampling interval.
+  /// - `dictionary` - Counter totals to reset for the next interval.
+  ///
+  /// # Returns
+  /// The interval just completed, including its sequence and start time.
+  fn interval(
+    &mut self,
+    elapsed_ns: u64,
+    dictionary: &mut Dictionary,
+  ) -> Recent {
+    self.sequence += 1;
+    let recent = Recent {
+      sequence: self.sequence,
+      start_ns: self.start_ns.min(elapsed_ns),
+      counters: dictionary.take_recent(),
+      scopes: std::mem::take(&mut self.recent_scopes)
+        .into_values()
+        .collect(),
+      gpu: std::mem::take(&mut self.recent_gpu),
+    };
+    self.start_ns = elapsed_ns;
+
+    return recent;
   }
 
   /// Publish the exact summary used by the file writer on the last update.
@@ -250,20 +299,11 @@ impl Publisher {
     dictionary: &mut Dictionary,
     finalized: bool,
   ) -> Option<Arc<Recent>> {
-    self.sequence += 1;
-    let recent = Recent {
-      sequence: self.sequence,
-      start_ns: self.start_ns.min(summary.elapsed_ns),
-      counters: dictionary.take_recent(),
-      scopes: std::mem::take(&mut self.recent_scopes)
-        .into_values()
-        .collect(),
-      gpu: std::mem::take(&mut self.recent_gpu),
-    };
-    self.start_ns = summary.elapsed_ns;
-
-    let session = summary.session;
+    let recent = self.interval(summary.elapsed_ns, dictionary);
     let last = finalized.then(|| Arc::new(recent.clone()));
+    let Some(destination) = &self.destination else {
+      return last;
+    };
     summary.last_publication = last.clone();
     let snapshot = Arc::new(Snapshot {
       sequence: self.sequence,
@@ -273,18 +313,7 @@ impl Publisher {
       recent,
     });
 
-    let previous = {
-      let mut slot = self
-        .destination
-        .0
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-      if slot.session != Some(session) {
-        return last;
-      }
-      slot.latest.replace(snapshot)
-    };
-    drop(previous);
+    destination.replace(snapshot);
     return last;
   }
 }

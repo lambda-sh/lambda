@@ -42,23 +42,21 @@ use crate::{
   Timestamp,
 };
 
-/// Reconcile complete scopes and coverage once for both final readers.
+/// Validate retained manual observations and reconcile complete scopes.
 ///
 /// # Arguments
 /// - `summary` - Session aggregates to complete and validate.
 /// - `events` - Retained observations paired with their producer identities.
-/// - `enabled` - Streams selected for coverage reporting.
 ///
 /// # Returns
-/// Success after reconciling the scope totals and validating the summary.
+/// Success after reconciling the manually retained scope totals.
 ///
 /// # Errors
 /// Reports unknown metrics, inconsistent events, invalid scope relationships or
 /// invalid summary data.
-pub(super) fn finalize(
+pub(super) fn reconcile(
   summary: &mut Summary,
   events: &[(ThreadId, Event)],
-  enabled: &[Stream],
 ) -> Result<(), SessionError> {
   let mut metrics = BTreeMap::new();
   for metric in &summary.metrics {
@@ -106,6 +104,24 @@ pub(super) fn finalize(
     summary.elapsed_ns = summary.elapsed_ns.max(after(event.time)?);
   }
   summary.scopes = summarize_scopes(&scopes).map_err(SessionError::Summary)?;
+  return Ok(());
+}
+
+/// Resolve coverage and validate the final summary for every storage mode.
+///
+/// # Arguments
+/// - `summary` - Complete totals and losses after all writers have drained.
+/// - `enabled` - Streams selected for coverage reporting.
+///
+/// # Returns
+/// Success when every interval and aggregate is valid.
+///
+/// # Errors
+/// Reports an unrepresentable timestamp or inconsistent summary data.
+pub(super) fn finalize(
+  summary: &mut Summary,
+  enabled: &[Stream],
+) -> Result<(), SessionError> {
   for gap in &summary.gaps {
     summary.elapsed_ns = summary.elapsed_ns.max(after(gap.last)?);
   }
