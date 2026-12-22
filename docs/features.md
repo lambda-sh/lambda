@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-22T18:54:35Z"
-version: "0.1.57"
+last_updated: "2026-12-22T19:08:19Z"
+version: "0.1.58"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "f334c48c0362982205b05288e617fcb59a22fc0e"
+repo_commit: "82bf88d62bf3cafcfbf59af81a5d76ce09e66046"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
@@ -32,8 +32,8 @@ runtime costs.
 
 ## Defaults
 - All profiling features default to **off in debug and release**. Enabling
-  a feature compiles support for a measurement. Applications start recording
-  separately and explicitly install an allocator wrapper for heap tracking.
+  a feature compiles support for a measurement. Choose a launch mode or
+  start a session in code. Heap tracking requires an allocator wrapper.
   The tables list costs while active unless they specify an idle cost.
 - Workspace defaults prefer `wgpu` on supported platforms and `naga` for shader compilation.
 - Debug builds enable all validations unconditionally via `debug_assertions`.
@@ -191,17 +191,29 @@ The consumer aggregates counters using the latest observed
 value unless the application selects another rule with
 [`ProfilerBuilder::with_counter`](specs/runtime/profiler.md#optional-application-measurements).
 
-Use `ProfilerBuilder::new()` for manual control independent of the
-environment. Call `ProfilerBuilder::from_env()` to read `LAMBDA_PROFILE`
-and `LAMBDA_PROFILE_DIR` once. Explicit builder calls override both
-settings before validation. The environment defaults to `off`, which
-skips device queries and rejects explicit calls to `start()`. Choose `manual` to
-prepare the profiler and call `start()` when the workload begins.
-Choose `rolling` to start recent history when an attached application
-runtime launches. Choose `automatic` with `profiling-runtime` to save
-hitches during play. Choose `continuous` with `profiling-continuous`
-to retain detail throughout a run. The builder rejects unavailable modes
-and empty paths. An unset directory uses `.cache/lambda/profiles`.
+Enable `lambda-rs/profiling` or individual probes on an existing Lambda
+dependency. Launch the application with `LAMBDA_PROFILE=manual` to record
+a bounded trace. No application changes are required. Lambda starts before
+renderer setup or on first standalone native use and finishes on normal
+exit. Sessions go to `.cache/lambda/profiles` unless you set
+`LAMBDA_PROFILE_DIR`.
+
+- Unset `LAMBDA_PROFILE` or use `off` for an inactive run.
+- Use `rolling` to retain a final window, `automatic` with `profiling-runtime`
+  to save slow frames, or `continuous` with `profiling-continuous` to write
+  segments. Windowless workloads without frame boundaries cannot trigger
+  slow-frame captures.
+- For a Lambda-owned launch, set `LAMBDA_PROFILE_DETAIL=render,physics`
+  to inspect draw commands and physics substeps. Each selection needs its
+  compiled detail feature and the underlying subsystem. See
+  [launch settings](specs/runtime/profiler.md#launch-settings-and-ownership)
+  for all choices.
+
+Attach a profiler explicitly for snapshots or application control.
+`ProfilerBuilder::new()` ignores the environment. `from_env()` reads
+mode and directory, which explicit setters can override. Attached manual
+profilers still require `start()`. An attached profiler controls its own
+detail and errors. Lambda leaves caller-started sessions under caller control.
 
 Try the [hitch example](../crates/lambda-rs/examples/profile_hitch.rs)
 with a visible window. Update 721 simulates an 80 ms asset load. The game
@@ -276,13 +288,11 @@ in nanoseconds from session start. A negative requested start means the
 session began inside the requested interval. Normal eviction shortens
 available history without adding losses. Check `lambda.gaps` for missing
 observations. Stopping completes pending saves and writes `summary.json`.
-Unsaved rolling detail expires when the session ends.
+Explicitly managed rolling sessions discard unsaved detail at stop.
 
-For a gradual slowdown, attach a profiler built with
-`ProfilerBuilder::from_env()` and launch with `LAMBDA_PROFILE=continuous`.
-An attached runtime starts and stops the session. A standalone application
-can select `CaptureMode::Continuous` and call `start()` and `stop()` itself.
-Compiling the feature leaves continuous recording inactive until requested.
+For a gradual slowdown, launch with `LAMBDA_PROFILE=continuous`. Code
+that needs a narrower interval can select `CaptureMode::Continuous` and
+call `start()` and `stop()` itself.
 
 The consumer rotates after `min(max_events, 4096)` records and flushes a
 partial segment at stop. Four batches can wait behind the disk writer.
@@ -1034,6 +1044,8 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.58 (2026-12-22) — Describe launch modes and selection of standard and
+  detailed native probes without application setup.
 - 0.1.57 (2026-12-22) — Run component capture and event timing checks
   through the dedicated profiler demo.
 

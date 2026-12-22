@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-22T03:03:30Z"
-version: "0.1.19"
+last_updated: "2026-12-22T19:08:19Z"
+version: "0.1.20"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "dbe5047ab8b2379a885e0c099f81ea43b615a0b9"
+repo_commit: "82bf88d62bf3cafcfbf59af81a5d76ce09e66046"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -31,6 +31,7 @@ tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"
     - [Optional Application Measurements](#optional-application-measurements)
     - [Programmatic Control](#programmatic-control)
   - [Session Lifecycle](#session-lifecycle)
+    - [Launch Settings and Ownership](#launch-settings-and-ownership)
   - [Capture Modes](#capture-modes)
   - [Frame Attribution](#frame-attribution)
   - [Engine Instrumentation](#engine-instrumentation)
@@ -171,32 +172,24 @@ MUST use the same metric definitions, aggregation, and comparison rules.
 
 #### Standard Application Setup
 
-For standard measurements, add `profiling` to the existing `lambda-rs`
-dependency's Cargo features. Attach the profiler once to the configured
-[application builder](../../../crates/lambda-rs/src/runtimes/application.rs)
-before `build` so the renderer can request timestamp support. Existing
-components need no changes.
+Enable `profiling` on the application's existing `lambda-rs` dependency
+or compile just the probes you need. Launch the same executable with
+`LAMBDA_PROFILE=manual` to capture a short run. For example, to inspect
+an existing game that uses Lambda's runtime, run
 
-```rust
-use lambda::{
-  profiling::{ProfilerBuilder, ProfilerError},
-  runtime::start_runtime,
-  runtimes::ApplicationRuntimeBuilder,
-};
-
-fn run_game(builder: ApplicationRuntimeBuilder) -> Result<(), ProfilerError> {
-  let profiler = ProfilerBuilder::from_env().build()?;
-  let runtime = builder.with_profiler(profiler).build();
-  start_runtime(runtime);
-  return Ok(());
-}
+```sh
+LAMBDA_PROFILE=manual cargo run --release --features lambda-rs/profiling
 ```
 
-With this setup, `LAMBDA_PROFILE=automatic cargo run --release` arms
-capture at launch. The runtime starts the session, records enabled engine
-and component phases, and finalizes it on exit. Unset `LAMBDA_PROFILE`
-or set it to `off` to run the same binary without recording. The
-[launch settings](#session-lifecycle) define the other modes.
+The [application runtime](../../../crates/lambda-rs/src/runtimes/application.rs)
+MUST handle setup before creating the renderer, including negotiation of
+supported GPU timestamps. A windowless tool can record a physics world
+or audio playback through the same launch settings. Neither path requires
+an import, a builder change, a marker, or a call to start or stop recording.
+
+Leave `LAMBDA_PROFILE` unset or set it to `off` for an ordinary launch.
+Use [programmatic control](#programmatic-control) for custom capture
+boundaries, snapshots, worker registration or heap measurements.
 
 Run the [windowed example](../../../crates/lambda-rs/examples/profile_hitch.rs)
 using the [feature guide](../../features.md#profiling). It adds an 80 ms
@@ -312,13 +305,56 @@ when it owns the session.
    [runtime entry point](../../../crates/lambda-rs/src/runtime.rs) exits.
    The host MAY wait outside latency-sensitive paths.
 
-`ProfilerBuilder::from_env()` explicitly opts into launch configuration.
-Explicit builder values override environment values, which override defaults.
-`LAMBDA_PROFILE` accepts `off` (default), `manual`, `rolling`, `automatic`,
-or `continuous`. `LAMBDA_PROFILE_DIR` selects the local recording root.
-In launch configuration, `manual` prepares for application control. The other
-active modes request a start when the runtime is ready. A launch setting MUST
-NOT enable code absent from a build.
+#### Launch Settings and Ownership
+
+With `profiling-core`, Lambda MUST resolve session ownership outside
+measured work. Compiling a probe makes it available. Launching with an
+active mode selects the compiled standard streams for enabled systems.
+Heap tracking still requires the application to install the allocator
+and select its streams. A build without the recorder ignores these settings.
+
+- **Application control.** An explicitly attached profiler takes precedence
+  over implicit launch settings, even when off or waiting for a manual start.
+  `ProfilerBuilder::new()` ignores the environment. `from_env()` reads mode
+  and directory, and explicit setters override them. An attached manual
+  handle waits for `start()`. Lambda MUST reuse an existing recording on
+  its owner thread and MUST NOT stop a recording started by the caller.
+- **Runtime control.** Without an explicit handle or active owner, read
+  launch settings once before the event loop. Component construction MUST
+  NOT start a competing standalone session. Stop and wait on success and
+  ordinary errors. Surface configuration and publication failures without
+  hiding a runtime failure.
+- **Standalone control.** Without a runtime, initialize once at native setup
+  on the calling thread, before building a physics world, opening or
+  enumerating audio devices, decoding audio, or creating a render context.
+  Share one recording across subsequent operations. If the same thread
+  enters a runtime, hand ownership to it. Otherwise publish on normal
+  process exit. Report failures on standard error and preserve native API
+  results. Forced termination can leave an unfinished session.
+- **Hot paths.** Never read launch settings or initialize a recorder from
+  a physics step, draw, allocator hook or audio callback. The caller's
+  thread supplies ordinary probes and the audio callback retains its
+  dedicated buffer. Additional application threads need explicit registration.
+  Frame triggers and frame-linked GPU timings require runtime frames.
+
+`LAMBDA_PROFILE_DIR` overrides `.cache/lambda/profiles`. The following
+`LAMBDA_PROFILE` values describe Lambda-owned launches. Starting a
+recording automatically is independent of the hitch trigger.
+
+| Mode             | Result on normal shutdown                                |
+| ---------------- | -------------------------------------------------------- |
+| Unset or `off`   | No implicit recorder, query requests or session files.   |
+| `manual`         | One bounded trace from setup through shutdown.           |
+| `rolling`        | Summary and the most recent window within limits.        |
+| `automatic`      | Summary and triggered windows with `profiling-runtime`.  |
+| `continuous`     | Summary and segments with `profiling-continuous`.        |
+
+For implicit launches, `LAMBDA_PROFILE_DETAIL` selects a comma-separated
+subset of `runtime`, `render`, `gpu`, `physics`, `audio` and `render-errors`.
+Validate each request against the corresponding [Cargo features](#cargo-features)
+and enabled systems. Omission selects standard probes. An inactive launch
+ignores detail and output settings. Explicit handles select their own
+detail and diagnostic options.
 
 ### Capture Modes
 
@@ -1316,6 +1352,11 @@ checks. Physical draw verification and both [overlay tasks](#deferred-overlay)
 remain deferred.
 
 - Functionality
+  - [ ] Launch an ordinary runtime with native probes and preserve explicit
+    ownership and disabled behavior.
+  - [ ] Collect windowless audio and physics measurements and finalize
+    them at normal exit without application setup.
+  - [ ] Verify that ordinary demos preserve their workload across modes.
   - [x] Correlate [runtime callbacks](../../../crates/lambda-rs/src/profiling/active/runtime.rs),
     [render commands](../../../crates/lambda-rs/src/profiling/active/render.rs),
     and [GPU passes](../../../crates/lambda-rs-profiler/tests/gpu.rs) by
@@ -1524,6 +1565,12 @@ Place unit tests beside their modules and add feature-specific scenarios
 through [the integration entry point](../../../crates/lambda-rs/tests/integration.rs).
 Run global allocator and environment cases in separate processes.
 
+- **Native launches.** Exercise unset, off, invalid and active settings,
+  explicit control, runtime failure and standalone process exit. Inspect
+  saved sessions from unmodified applications. Confirm one owner, no
+  synthetic work, expected standard or detailed measurements and no
+  unexpected gaps. Verify disabled builds leave the output root untouched.
+
 - **Downstream crate with no profiler flags.** Disabled macros skip side
   effects. No recorder dependency appears in the default engine graph.
 - **Repeated counter samples.** Verify last, sum, maximum, and sample
@@ -1632,10 +1679,10 @@ python3 -B scripts/test_profiler_packages.py
 Use Rust 1.100.1 with this workspace. Existing applications keep their
 callbacks, allocator, and default build behavior.
 
-1. Add `profiling` to an instrumented build and attach the profiler before
-   creating the renderer. Leave `LAMBDA_PROFILE` unset during ordinary
-   play. Use `automatic` to investigate a hitch or `continuous` when
-   the diagnosis needs detail from the full session.
+1. Add `profiling` to an instrumented build. A launcher that already sets
+   `LAMBDA_PROFILE` now opts in without any application changes. Unset it
+   or choose `off` for ordinary play. Use `automatic` to investigate a hitch
+   or `continuous` when the diagnosis needs detail from the full session.
 2. Add application scopes, counters, and markers without duplicating the
    engine's Cargo flags. For heap probes, explicitly install the
    [allocator wrapper](#heap-tracking-setup) before startup.
@@ -1652,6 +1699,8 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-22 (v0.1.20) — Define automatic native session ownership, explicit
+  control precedence, launch settings and windowless shutdown.
 - 2026-12-22 (v0.1.19) — Define optional counter lookup for continuous exports,
   its size limit, and compatibility with earlier indexes.
 
