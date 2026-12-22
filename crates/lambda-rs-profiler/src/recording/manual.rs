@@ -1651,14 +1651,9 @@ fn stalled_disk_preserves_producer_progress_and_bounds_memory() {
   let retained = 512 - limits.dropped;
   assert_eq!((limits.capacity, limits.queue_capacity), (8, 4));
   assert!((32..=40).contains(&retained));
-  assert_eq!(live.summary.gaps.len(), 1);
-
-  let gap = live.summary.gaps[0];
-  assert_eq!(
-    (gap.stream, gap.thread, gap.count),
-    (Stream::Application, producer.thread(), limits.dropped)
-  );
-  assert_eq!(gap.last, Timestamp(512));
+  let thread = producer.thread();
+  let reported: u64 = live.summary.gaps.iter().map(|gap| gap.count).sum();
+  assert_eq!(reported, limits.dropped);
 
   drop(lock);
   // A partial tail still reaches disk after the worker resumes.
@@ -1678,6 +1673,33 @@ fn stalled_disk_preserves_producer_progress_and_bounds_memory() {
   assert_eq!(saved.written + saved.dropped, 513);
   assert_eq!(saved.dropped, limits.dropped);
   assert_eq!(reader.summary().counters[0].samples, 512);
+
+  // The writer can dequeue one batch between two overflows. Reconstruct
+  // every missing run from saved timestamps, including that possible island.
+  let mut expected = Vec::new();
+  let mut next = 1;
+  for entry in &reader.index().captures {
+    let segment = crate::Segment::open(directory.join(&entry.path)).unwrap();
+    for record in segment.records {
+      let (owner, time) = record.origin();
+      assert_eq!(owner, thread);
+      assert!((next..=513).contains(&time.0));
+      if time.0 > next {
+        expected.push(Gap {
+          thread,
+          stream: Stream::Application,
+          reason: None,
+          first: Timestamp(next),
+          last: Timestamp(time.0 - 1),
+          count: time.0 - next,
+        });
+      }
+      next = time.0 + 1;
+    }
+  }
+  assert_eq!(next, 514);
+  assert_eq!(live.summary.gaps, expected);
+  assert_eq!(reader.summary().gaps, expected);
 
   let tail = crate::Segment::open(
     directory.join(&reader.index().captures.last().unwrap().path),
