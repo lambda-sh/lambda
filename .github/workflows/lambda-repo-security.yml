@@ -62,19 +62,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev
 
-      - name: Check formatting
-        run: |
-          rustup component add rustfmt --toolchain nightly-2025-09-26
-          cargo +nightly-2025-09-26 fmt --all --check
-
       - name: Run rust-clippy
+        shell: bash
         run: |
-          cargo clippy --workspace --all-targets --all-features --message-format=json -- -D warnings \
+          cargo clippy --workspace --all-targets --all-features --message-format=json -- --cap-lints warn \
             | clippy-sarif | tee rust-clippy-results.sarif | sarif-fmt
-        continue-on-error: true
 
       - name: Upload analysis results to GitHub
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: rust-clippy-results.sarif
           wait-for-processing: true
+
+      - name: Check formatting
+        run: |
+          rustup component add rustfmt --toolchain nightly-2025-09-26
+          cargo +nightly-2025-09-26 fmt --all --check
