@@ -1,8 +1,11 @@
-//! Winit wrapper to easily construct cross platform windows
+//! Create desktop windows on the active loop and forward native events.
 
-use std::time::{
-  Duration,
-  Instant,
+use std::{
+  sync::Arc,
+  time::{
+    Duration,
+    Instant,
+  },
 };
 
 use winit::{
@@ -12,18 +15,16 @@ use winit::{
   },
   event::Event,
   event_loop::{
+    ActiveEventLoop,
     ControlFlow,
     EventLoop,
-    EventLoopBuilder,
     EventLoopProxy,
-    EventLoopWindowTarget,
   },
   monitor::MonitorHandle,
-  window::{
-    Window,
-    WindowBuilder,
-  },
+  window::Window,
 };
+
+mod handler;
 
 /// Embedded module for exporting data/types from winit as minimally/controlled
 /// as possible. The exports from this module are not guaranteed to be stable.
@@ -38,10 +39,10 @@ pub mod winit_exports {
       WindowEvent,
     },
     event_loop::{
+      ActiveEventLoop,
       ControlFlow,
       EventLoop,
       EventLoopProxy,
-      EventLoopWindowTarget,
     },
     keyboard::{
       KeyCode,
@@ -68,280 +69,431 @@ pub enum EventLoopPolicy {
   WaitUntil { target_fps: u32 },
 }
 
+/// Limit timed wakeups to one per millisecond.
 const MAX_TARGET_FPS: u32 = 1000;
 
-fn div_ceil_u64(numerator: u64, denominator: u64) -> u64 {
-  let div = numerator / denominator;
-  let rem = numerator % denominator;
-  if rem == 0 {
-    return div;
+/// Determine the next wakeup without postponing an existing deadline.
+///
+/// # Arguments
+/// - `policy` - Requested update cadence in frames per second.
+/// - `previous` - Last control flow selected by the handler.
+/// - `now` - Clock sampled only when a deadline is needed.
+///
+/// # Returns
+/// The next control flow. Zero frames per second waits for events.
+fn next_flow(
+  policy: EventLoopPolicy,
+  previous: ControlFlow,
+  now: impl FnOnce() -> Instant,
+) -> ControlFlow {
+  let rate = match policy {
+    EventLoopPolicy::Poll => return ControlFlow::Poll,
+    EventLoopPolicy::Wait | EventLoopPolicy::WaitUntil { target_fps: 0 } => {
+      return ControlFlow::Wait;
+    }
+    EventLoopPolicy::WaitUntil { target_fps } => target_fps.min(MAX_TARGET_FPS),
+  };
+  let now = now();
+  if matches!(previous, ControlFlow::WaitUntil(deadline) if deadline > now) {
+    return previous;
   }
-  return div + 1;
+
+  let interval = Duration::from_nanos(1_000_000_000_u64.div_ceil(rate.into()));
+  return ControlFlow::WaitUntil(now + interval);
 }
 
-fn frame_interval_for_target_fps(target_fps: u32) -> Option<Duration> {
-  if target_fps == 0 {
-    return None;
-  }
-
-  // Clamp to a sane max to avoid impractically small intervals (which can
-  // busy-loop or require large catch-up work after sleeps).
-  let clamped_fps = target_fps.min(MAX_TARGET_FPS) as u64;
-
-  // Compute a non-zero interval in integer nanoseconds (ceil to ensure at
-  // least 1ns).
-  let nanos_per_frame = div_ceil_u64(1_000_000_000, clamped_fps);
-  return Some(Duration::from_nanos(nanos_per_frame));
-}
-
-/// LoopBuilder - Putting this here for consistency.
+/// Builder for the application's event loop.
 pub struct LoopBuilder;
 
 impl LoopBuilder {
+  /// Start configuring an event loop.
+  ///
+  /// # Returns
+  /// A builder with user event delivery enabled.
   pub fn new() -> Self {
     return Self;
   }
 
-  pub fn build<Events: 'static + std::fmt::Debug>(self) -> Loop<Events> {
-    let event_loop = EventLoopBuilder::<Events>::with_user_event()
+  /// Allocate the event loop on the platform's UI thread.
+  ///
+  /// # Returns
+  /// The event loop that owns application event processing.
+  ///
+  /// # Errors
+  /// Reports platform initialization failures, including loop recreation.
+  ///
+  /// # Panics
+  /// Some window systems require creation on the main thread.
+  pub fn build<Events: 'static>(self) -> Result<Loop<Events>, String> {
+    let event_loop = EventLoop::<Events>::with_user_event()
       .build()
-      .expect("Failed to build event loop");
-    return Loop { event_loop };
+      .map_err(|error| format!("Failed to create event loop: {error}"))?;
+    return Ok(Loop { event_loop });
   }
 }
 
 impl Default for LoopBuilder {
+  /// Return a fresh event loop builder.
+  ///
+  /// # Returns
+  /// The default builder.
   fn default() -> Self {
     return Self::new();
   }
 }
 
-/// Loop wrapping for the winit event loop.
-pub struct Loop<E: 'static + std::fmt::Debug> {
+/// A native event loop with application-defined user events.
+pub struct Loop<E: 'static> {
+  /// The loop is consumed when the application starts dispatching.
   event_loop: EventLoop<E>,
 }
 
-/// Structure that contains properties needed for building a window.
+/// Initial window configuration.
 pub struct WindowProperties {
+  /// Title displayed by the window manager.
   pub name: String,
+  /// Requested width and height in logical pixels.
   pub dimensions: (u32, u32),
 }
 
-/// Metadata for Lambda window sizing that supports Copy and Move operations.
+/// Requested window dimensions at creation time.
 #[derive(Clone, Copy)]
 pub struct WindowSize {
+  /// Requested logical width.
   pub width: u32,
+  /// Requested logical height.
   pub height: u32,
+  /// Original logical size before display scaling.
   pub logical: LogicalSize<u32>,
+  /// Requested physical size at the initial display scale.
   pub physical: PhysicalSize<u32>,
 }
 
-/// Aggregated window handle with cached sizing and monitor metadata.
+/// Native window and initial display metadata.
 pub struct WindowHandle {
-  pub window_handle: Window,
+  /// The surface shares ownership so its handles remain valid until drop.
+  pub window_handle: Arc<Window>,
+  /// Requested size at creation.
   pub size: WindowSize,
+  /// Initial monitor, if identified by the window system.
   pub monitor_handle: Option<MonitorHandle>,
 }
 
-// Should we take the loop as a field right here? Probably a ref or something? IDK
-/// Builder for constructing a `WindowHandle` from window properties.
+/// Window construction is valid only within an active loop callback.
 pub struct WindowHandleBuilder {
-  window_handle: Option<Window>,
-  size: WindowSize,
-  monitor_handle: Option<MonitorHandle>,
+  /// Requested title and dimensions.
+  properties: WindowProperties,
 }
 
 impl WindowHandleBuilder {
-  /// Instantiate an empty builder
-  pub fn new() -> Self {
-    // Initialize the window size with some default values.
-    let logical: LogicalSize<u32> = [0, 0].into();
-    let physical = logical.to_physical(1.0);
+  /// Prepare a window without accessing a native display.
+  ///
+  /// # Arguments
+  /// - `properties` - Requested title and size in logical pixels.
+  ///
+  /// # Returns
+  /// A builder ready for the active loop.
+  pub fn new(properties: WindowProperties) -> Self {
+    return Self { properties };
+  }
+
+  /// Create a window on the active display.
+  ///
+  /// # Arguments
+  /// - `target` - Active event loop borrowed for this callback only.
+  ///
+  /// # Returns
+  /// A shared native window and its initial display metadata.
+  ///
+  /// # Errors
+  /// Reports window system failures with the requested title.
+  pub fn build(self, target: &ActiveEventLoop) -> Result<WindowHandle, String> {
+    let WindowProperties { name, dimensions } = self.properties;
+    let logical = LogicalSize::from(dimensions);
+    let attributes = Window::default_attributes()
+      .with_title(&name)
+      .with_inner_size(logical);
+
+    let window = target
+      .create_window(attributes)
+      .map_err(|error| format!("Failed to create window '{name}': {error}"))?;
     let size = WindowSize {
-      width: 0,
-      height: 0,
+      width: dimensions.0,
+      height: dimensions.1,
       logical,
-      physical,
+      physical: logical.to_physical(window.scale_factor()),
     };
-
-    return Self {
-      window_handle: None,
+    return Ok(WindowHandle {
       size,
-      monitor_handle: None,
-    };
-  }
-
-  /// Set the window size for the WindowHandle
-  fn with_window_size(
-    mut self,
-    window_size: (u32, u32),
-    scale_factor: f64,
-  ) -> Self {
-    let logical: LogicalSize<u32> = window_size.into();
-    let physical: PhysicalSize<u32> = logical.to_physical(scale_factor);
-    let (width, height) = window_size;
-
-    let window_size = WindowSize {
-      width,
-      height,
-      logical,
-      physical,
-    };
-
-    self.size = window_size;
-    return self;
-  }
-
-  /// Probably the function that'll be used the most
-  pub fn with_window_properties<E: 'static + std::fmt::Debug>(
-    mut self,
-    window_properties: WindowProperties,
-    lambda_loop: &Loop<E>,
-  ) -> Self {
-    let WindowProperties { name, dimensions } = window_properties;
-
-    // Initialize using a neutral scale factor; recompute after creating the window.
-    self = self.with_window_size(dimensions, 1.0);
-
-    let window_handle: Window = WindowBuilder::new()
-      .with_title(name)
-      .with_inner_size(self.size.logical)
-      .build(&lambda_loop.event_loop)
-      .expect("Failed creation of window handle");
-
-    // Recompute size using the actual window scale factor and cache current monitor if available.
-    let scale_factor = window_handle.scale_factor();
-    self = self.with_window_size(dimensions, scale_factor);
-    self.monitor_handle = window_handle.current_monitor();
-    self.window_handle = Some(window_handle);
-    return self;
-  }
-
-  /// Build the WindowHandle
-  pub fn build(self) -> WindowHandle {
-    return WindowHandle {
-      monitor_handle: self.monitor_handle,
-      size: self.size,
-      window_handle: self.window_handle.expect("Unable to find WindowHandle."),
-    };
+      monitor_handle: window.current_monitor(),
+      window_handle: Arc::new(window),
+    });
   }
 }
 
-impl Default for WindowHandleBuilder {
-  fn default() -> Self {
-    return Self::new();
-  }
-}
-
-/// Event loop publisher wrapper for pushing events into a winit event loop.
+/// Publishes user events to an event loop.
 pub struct LoopPublisher<E: 'static> {
+  /// Handle that wakes the receiving loop.
   winit_proxy: EventLoopProxy<E>,
 }
 
-impl<E: 'static + std::fmt::Debug> LoopPublisher<E> {
-  /// New LoopPublishers are created from a lambda_loop directly and don't need
-  #[inline]
-  pub fn new(lambda_loop: &Loop<E>) -> Self {
-    let winit_proxy = lambda_loop.event_loop.create_proxy();
-    return LoopPublisher { winit_proxy };
+impl<E: 'static> LoopPublisher<E> {
+  /// Connect to the event queue before the loop starts.
+  ///
+  /// # Arguments
+  /// - `event_loop` - Loop that will receive the events.
+  ///
+  /// # Returns
+  /// An independent publisher for the borrowed event loop.
+  pub fn new(event_loop: &Loop<E>) -> Self {
+    return Self {
+      winit_proxy: event_loop.event_loop.create_proxy(),
+    };
   }
 
-  /// Publishes an event into the event loop that created this publisher.
-  #[inline]
-  pub fn publish_event(&self, event: E) {
-    self
+  /// Enqueue an application event.
+  ///
+  /// # Arguments
+  /// - `event` - Owned payload delivered when the event loop wakes.
+  ///
+  /// # Returns
+  /// Success when the loop accepted the event.
+  ///
+  /// # Errors
+  /// Returns the original event if the loop has closed.
+  pub fn publish_event(&self, event: E) -> Result<(), E> {
+    return self
       .winit_proxy
       .send_event(event)
-      .expect("Failed to send event");
+      .map_err(|closed| closed.0);
   }
 }
 
-impl<E: 'static + std::fmt::Debug> Loop<E> {
-  /// Create an event publisher for this Loop.
-  pub fn create_event_publisher(&mut self) -> LoopPublisher<E> {
+impl<E: 'static> Loop<E> {
+  /// Create a publisher before starting this loop.
+  ///
+  /// # Returns
+  /// A publisher tied to this event queue.
+  pub fn create_event_publisher(&self) -> LoopPublisher<E> {
     return LoopPublisher::new(self);
   }
 
-  /// Returns the primary monitor for the current OS if detectable.
-  pub fn get_primary_monitor(&self) -> Option<MonitorHandle> {
-    return self.event_loop.primary_monitor();
-  }
-
-  /// Get all monitors available on the system.
-  pub fn get_all_monitors(&self) -> impl Iterator<Item = MonitorHandle> {
-    return self.event_loop.available_monitors();
-  }
-
-  /// Gets the first available monitor or panics.
-  pub fn get_any_available_monitors(&self) -> Option<MonitorHandle> {
-    return self.event_loop.available_monitors().next();
-  }
-
-  /// Uses the winit event loop to run forever
-  pub fn run_forever<Callback>(self, callback: Callback)
-  where
-    Callback: 'static + FnMut(Event<E>, &EventLoopWindowTarget<E>),
-  {
-    self.run_forever_with_policy(EventLoopPolicy::Poll, callback);
-  }
-
-  /// Run the event loop with the requested control-flow policy.
+  /// Dispatch events with the default polling policy.
   ///
   /// # Arguments
-  /// - `policy` - Wake policy applied before dispatching each event.
-  /// - `callback` - Handles events synchronously and may borrow caller state
-  ///   for the duration of the loop.
+  /// - `callback` - Synchronous receiver for native and user events.
   ///
   /// # Returns
-  /// Returns after the event loop exits and releases the callback.
+  /// Success when the loop exits normally.
   ///
-  /// # Panics
-  /// If the platform reports an event loop error.
-  pub fn run_forever_with_policy<Callback>(
+  /// # Errors
+  /// Reports native event loop failures.
+  pub fn run_forever(
+    self,
+    callback: impl FnMut(Event<E>, &ActiveEventLoop),
+  ) -> Result<(), String> {
+    return self.run_forever_with_policy(EventLoopPolicy::Poll, callback);
+  }
+
+  /// Start application state once and deliver events only after it exists.
+  ///
+  /// # Arguments
+  /// - `policy` - Default wake policy for the event loop.
+  /// - `initialize` - Creates window-dependent resources on the first resume.
+  /// - `callback` - Receives live state and each event from that resume onward.
+  ///
+  /// # Returns
+  /// Success after the loop and the last callback have finished.
+  ///
+  /// # Errors
+  /// Returns the first setup or callback failure, or a native loop error.
+  pub fn run_active<State>(
     self,
     policy: EventLoopPolicy,
-    mut callback: Callback,
-  ) where
-    Callback: FnMut(Event<E>, &EventLoopWindowTarget<E>),
-  {
-    let frame_interval = match policy {
-      EventLoopPolicy::WaitUntil { target_fps } => {
-        frame_interval_for_target_fps(target_fps)
+    initialize: impl FnOnce(&ActiveEventLoop) -> Result<State, String>,
+    mut callback: impl FnMut(
+      &mut State,
+      Event<E>,
+      &ActiveEventLoop,
+    ) -> Result<(), String>,
+  ) -> Result<(), String> {
+    let mut pending = Some(initialize);
+    let mut active = None;
+    let mut failure = None;
+    let result = self.run_forever_with_policy(policy, |event, target| {
+      if failure.is_some() {
+        return;
       }
-      _ => None,
-    };
-    let mut next_frame_deadline: Option<Instant> = None;
 
-    self
-      .event_loop
-      .run(move |event, target| {
-        match policy {
-          EventLoopPolicy::Poll => {
-            target.set_control_flow(ControlFlow::Poll);
-          }
-          EventLoopPolicy::Wait => {
-            target.set_control_flow(ControlFlow::Wait);
-          }
-          EventLoopPolicy::WaitUntil { target_fps: 0 } => {
-            target.set_control_flow(ControlFlow::Wait);
-          }
-          EventLoopPolicy::WaitUntil { .. } => {
-            let now = Instant::now();
-            let interval = frame_interval.unwrap_or(Duration::from_secs(1));
+      let result = dispatch_active(
+        &mut pending,
+        &mut active,
+        target,
+        event,
+        &mut callback,
+      );
+      if let Err(error) = result {
+        failure = Some(error);
+        target.exit();
+      }
+    });
+    return failure.map_or(result, Err);
+  }
 
-            // Guarantee the deadline always advances and stays in the future.
-            let deadline = match next_frame_deadline {
-              Some(deadline) if deadline > now => deadline,
-              _ => now + interval,
-            };
-
-            next_frame_deadline = Some(deadline);
-            target.set_control_flow(ControlFlow::WaitUntil(deadline));
-          }
-        }
-
+  /// Dispatch native callbacks until the application exits.
+  ///
+  /// # Arguments
+  /// - `policy` - Default wake policy, adjustable by the callback.
+  /// - `callback` - Synchronous receiver that may borrow local application state.
+  ///
+  /// # Returns
+  /// Success once the native loop has exited.
+  ///
+  /// # Errors
+  /// Reports failures from the platform event loop.
+  pub fn run_forever_with_policy(
+    self,
+    policy: EventLoopPolicy,
+    mut callback: impl FnMut(Event<E>, &ActiveEventLoop),
+  ) -> Result<(), String> {
+    let mut flow = ControlFlow::Wait;
+    let mut handler =
+      handler::Handler::new(|event, target: &ActiveEventLoop| {
+        flow = next_flow(policy, flow, Instant::now);
+        target.set_control_flow(flow);
         callback(event, target);
-      })
-      .expect("Event loop terminated unexpectedly");
+      });
+    return self
+      .event_loop
+      .run_app(&mut handler)
+      .map_err(|error| format!("Event loop failed: {error}"));
+  }
+}
+
+/// Gate event delivery on successful initialization at the first resume.
+///
+/// # Arguments
+/// - `pending` - One-shot initializer consumed even when setup fails.
+/// - `active` - State retained through subsequent suspend and resume cycles.
+/// - `target` - The callback's borrowed event loop or a test substitute.
+/// - `event` - Notification in native dispatch order.
+/// - `callback` - Receiver for events after initialization.
+///
+/// # Returns
+/// Success when the event was delivered or arrived before the first resume.
+///
+/// # Errors
+/// Propagates setup and receiver errors to the loop owner.
+fn dispatch_active<State, Target, Payload: 'static>(
+  pending: &mut Option<impl FnOnce(&Target) -> Result<State, String>>,
+  active: &mut Option<State>,
+  target: &Target,
+  event: Event<Payload>,
+  callback: &mut impl FnMut(
+    &mut State,
+    Event<Payload>,
+    &Target,
+  ) -> Result<(), String>,
+) -> Result<(), String> {
+  if matches!(event, Event::Resumed) {
+    if let Some(initialize) = pending.take() {
+      *active = Some(initialize(target)?);
+    }
+  }
+  if let Some(state) = active {
+    return callback(state, event, target);
+  }
+  return Ok(());
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// Pre-resume waits cannot update state, and subsequent resumes retain it.
+  ///
+  /// # Panics
+  /// Fails on early, reordered or duplicate initialization.
+  #[test]
+  fn resumes_preserve_active_state_and_order() {
+    let mut pending = Some(|_: &()| Ok(vec!["initialize"]));
+    let mut active = None;
+    for event in [
+      Event::AboutToWait,
+      Event::Resumed,
+      Event::UserEvent("user"),
+      Event::Suspended,
+      Event::Resumed,
+      Event::LoopExiting,
+    ] {
+      dispatch_active(
+        &mut pending,
+        &mut active,
+        &(),
+        event,
+        &mut |state, event, _| {
+          state.push(match event {
+            Event::Resumed => "resume",
+            Event::Suspended => "suspend",
+            Event::UserEvent(value) => value,
+            Event::LoopExiting => "exit",
+            _ => "unexpected",
+          });
+          return Ok(());
+        },
+      )
+      .unwrap();
+    }
+    assert_eq!(
+      active.unwrap(),
+      ["initialize", "resume", "user", "suspend", "resume", "exit"]
+    );
+  }
+
+  /// Failed startup must leave no live callback state or second attempt.
+  ///
+  /// # Panics
+  /// Fails when a setup error is lost or a callback receives invalid state.
+  #[test]
+  fn startup_failure_prevents_dispatch() {
+    for reason in ["window creation", "renderer setup"] {
+      let mut pending = Some(|_: &()| Err::<(), _>(reason.to_owned()));
+      let mut active = None;
+      let result = dispatch_active(
+        &mut pending,
+        &mut active,
+        &(),
+        Event::<()>::Resumed,
+        &mut |_, _, _| panic!("unexpected dispatch"),
+      );
+      assert_eq!(result, Err(reason.to_owned()));
+      assert!(active.is_none() && pending.is_none());
+    }
+  }
+
+  /// Events before a deadline must not postpone the next scheduled update.
+  ///
+  /// # Panics
+  /// Fails if the policy changes, drifts or spins on a zero frame rate.
+  #[test]
+  fn control_flow_keeps_deadlines_until_they_expire() {
+    let now = Instant::now();
+    let policy = EventLoopPolicy::WaitUntil { target_fps: 20 };
+    let deadline = now + Duration::from_millis(50);
+    let flow = next_flow(policy, ControlFlow::Wait, || now);
+    assert_eq!(flow, ControlFlow::WaitUntil(deadline));
+    assert_eq!(
+      next_flow(policy, flow, || now + Duration::from_millis(1)),
+      flow
+    );
+    assert_ne!(next_flow(policy, flow, || deadline), flow);
+    assert_eq!(
+      next_flow(EventLoopPolicy::WaitUntil { target_fps: 0 }, flow, || now),
+      ControlFlow::Wait
+    );
+    assert_eq!(
+      next_flow(EventLoopPolicy::Poll, flow, || now),
+      ControlFlow::Poll
+    );
   }
 }

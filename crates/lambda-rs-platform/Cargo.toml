@@ -12,7 +12,7 @@ name = "lambda_platform"
 path = "src/lib.rs"
 
 [dependencies]
-winit = "=0.29.15"
+winit = "=0.30.13"
 naga = { version = "=29.0.0", optional = true, default-features = false, features = [
   "spv-out",
   "glsl-in",

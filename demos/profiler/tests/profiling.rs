@@ -233,3 +233,31 @@ fn downstream_probes_follow_the_engine_build() {
     Err(error) => panic!("unexpected profiler error: {error}"),
   }
 }
+
+/// A partial startup must detach only the component that attached successfully.
+///
+/// # Panics
+/// Fails if a frame ran, the startup error was lost, or the wrong component
+/// received a detach callback.
+#[test]
+#[ignore = "requires a display, GPU and lambda-rs/profiling-runtime-detail"]
+fn failed_attachment_cannot_enter_a_frame() {
+  let (output, trace) = capture_run(
+    "attach",
+    &["--frames", "1", "--two-components", "--fail-attach"],
+  );
+  assert_eq!(output.status.code(), Some(1), "{output:?}");
+  assert!(String::from_utf8_lossy(&output.stderr)
+    .contains("intentional attachment failure"));
+
+  let events = trace["traceEvents"].as_array().unwrap();
+  assert!(!events
+    .iter()
+    .any(|event| event["name"] == "runtime.component.update"));
+  let detached: Vec<_> = events
+    .iter()
+    .filter(|event| event["name"] == "runtime.component.detach")
+    .map(|event| event["lambda"]["component"].as_u64().unwrap())
+    .collect();
+  assert_eq!(detached, [2]);
+}

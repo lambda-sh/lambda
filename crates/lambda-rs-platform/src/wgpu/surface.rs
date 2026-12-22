@@ -1,8 +1,3 @@
-use wgpu::rwh::{
-  HasDisplayHandle as _,
-  HasWindowHandle as _,
-};
-
 use super::{
   gpu::Gpu,
   instance::Instance,
@@ -123,46 +118,33 @@ impl SurfaceBuilder {
     self
   }
 
-  /// Create a presentation surface for the provided `WindowHandle`.
+  /// Create a surface that keeps its own reference to the native window.
   ///
-  /// Safety: we use `create_surface_unsafe` by forwarding raw window/display
-  /// handles from `winit`. Lambda guarantees the window outlives the surface
-  /// for the duration of the runtime.
+  /// # Arguments
+  /// - `instance` - Graphics instance owning the presentation backend.
+  /// - `window` - Native window whose display handles back this surface.
+  ///
+  /// # Returns
+  /// A surface that can safely outlive the borrowed window wrapper.
+  ///
+  /// # Errors
+  /// Reports failure to create a surface for the display or window.
   pub fn build(
     self,
     instance: &Instance,
     window: &WindowHandle,
   ) -> Result<Surface<'static>, CreateSurfaceError> {
-    // SAFETY: We ensure the raw window/display handles outlive the surface by
-    // keeping the window alive for the duration of the application runtime.
-    // Obtain raw handles via raw-window-handle 0.6 traits.
-    let raw_display_handle = window
-      .window_handle
-      .display_handle()
-      .expect("Failed to get display handle from window")
-      .as_raw();
-    let raw_window_handle = window
-      .window_handle
-      .window_handle()
-      .expect("Failed to get window handle from window")
-      .as_raw();
+    let surface = instance
+      .raw()
+      .create_surface(window.window_handle.clone())
+      .map_err(CreateSurfaceError::from)?;
 
-    let surface = unsafe {
-      instance
-        .raw()
-        .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-          raw_display_handle: Some(raw_display_handle),
-          raw_window_handle,
-        })
-        .map_err(CreateSurfaceError::from)?
-    };
-
-    Ok(Surface {
+    return Ok(Surface {
       label: self.label.unwrap_or_else(|| "Lambda Surface".to_string()),
       surface,
       configuration: None,
       format: None,
-    })
+    });
   }
 }
 
