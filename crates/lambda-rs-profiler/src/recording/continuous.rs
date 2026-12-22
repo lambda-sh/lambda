@@ -297,17 +297,20 @@ impl Catalog {
           Stream::Gpu
         }
       };
-      let gap = self.losses.entry((thread, stream as u8)).or_insert(Gap {
+      // Once the writer fails, the remaining suffix is one interruption.
+      let gap = Gap {
         reason: None,
         thread,
         stream,
         first: time,
         last: time,
-        count: 0,
-      });
-      gap.first = gap.first.min(time);
-      gap.last = gap.last.max(time);
-      gap.count += 1;
+        count: 1,
+      };
+      self
+        .losses
+        .entry((thread, stream as u8))
+        .and_modify(|previous| super::loss::extend(previous, gap))
+        .or_insert(gap);
     }
   }
 

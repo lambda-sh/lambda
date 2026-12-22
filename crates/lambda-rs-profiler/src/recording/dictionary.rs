@@ -131,13 +131,30 @@ impl Dictionary {
   ///
   /// # Arguments
   /// - `event` - Resolved observation to include in the running aggregates.
-  pub(super) fn sample(&mut self, event: Event) {
+  ///
+  /// # Returns
+  /// False if either counter window would overflow, true otherwise.
+  pub(super) fn sample(&mut self, event: Event) -> bool {
     let Payload::Counter(value) = event.payload else {
-      return;
+      return true;
     };
     let Some(rule) = self.rules.get(&event.metric) else {
-      return;
+      return true;
     };
+
+    // A recent window may overflow even if earlier negative samples keep
+    // the cumulative value in range. Commit the two updates together.
+    if !value.is_finite()
+      || (*rule == Aggregation::Sum
+        && [&self.counters, &self.recent].into_iter().any(|window| {
+          window
+            .get(&event.metric)
+            .is_some_and(|(_, current)| !(current.value + value).is_finite())
+        }))
+    {
+      return false;
+    }
+
     for counters in [&mut self.counters, &mut self.recent] {
       let (latest, result) = counters.entry(event.metric).or_insert((
         event.time,
@@ -158,6 +175,7 @@ impl Dictionary {
       *latest = (*latest).max(event.time);
       result.samples += 1;
     }
+    return true;
   }
 
   /// Return only measured counters, ordered by session-local identifier.

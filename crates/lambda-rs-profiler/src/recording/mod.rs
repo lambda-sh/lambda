@@ -7,6 +7,7 @@ mod continuous;
 mod dictionary;
 mod gpu;
 mod heap;
+mod loss;
 mod manual;
 mod process;
 mod rolling;

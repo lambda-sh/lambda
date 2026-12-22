@@ -1205,17 +1205,7 @@ impl Capture {
   /// - `gap` - Rejected interval and count to merge into the matching loss
   ///   report.
   fn loss(&mut self, gap: Gap) {
-    if let Some(previous) = self.summary.gaps.iter_mut().find(|previous| {
-      return previous.thread == gap.thread
-        && previous.stream == gap.stream
-        && previous.reason == gap.reason;
-    }) {
-      previous.first = previous.first.min(gap.first);
-      previous.last = previous.last.max(gap.last);
-      previous.count = previous.count.saturating_add(gap.count);
-    } else {
-      self.summary.gaps.push(gap);
-    }
+    super::loss::record(&mut self.summary.gaps, gap);
   }
 }
 
@@ -1334,7 +1324,17 @@ impl Sink for Capture {
         }
       }
     }
-    self.dictionary.sample(event);
+    if !self.dictionary.sample(event) {
+      self.loss(Gap {
+        reason: Some(crate::GapReason::InvalidProbe),
+        thread,
+        stream: event.stream,
+        first: event.time,
+        last: event.time,
+        count: 1,
+      });
+      return;
+    }
     // Runtime emits the preceding interval at the following update start.
     // Observe before rolling eviction or a manual retention limit.
     if self.interval_metric == Some(event.metric)
