@@ -49,6 +49,34 @@ pub enum TextWrap {
   Grapheme,
 }
 
+/// Horizontal placement of each line within the layout box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAlign {
+  /// Left for left-to-right paragraphs and right for right-to-left ones.
+  #[default]
+  Start,
+  /// Half of the remaining space on each side.
+  Center,
+  /// Right for left-to-right paragraphs and left for right-to-left ones.
+  End,
+  /// Physical left edge regardless of reading direction.
+  Left,
+  /// Physical right edge regardless of reading direction.
+  Right,
+}
+
+/// Vertical placement of the complete group of lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VerticalAlign {
+  /// Align the top of the first line to the layout origin.
+  #[default]
+  Top,
+  /// Share remaining height equally above and below the lines.
+  Middle,
+  /// Align the last line's bottom edge to the box bottom.
+  Bottom,
+}
+
 /// A layout-space rectangle in logical pixels with positive Y downward.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextRect {
@@ -103,6 +131,12 @@ pub struct TextLayoutBuilder {
   direction: TextDirection,
   /// Available logical pixels per line, or no constraint.
   width: Option<f32>,
+  /// Logical alignment height, or the content height when unconstrained.
+  height: Option<f32>,
+  /// Placement policy for individual line advances.
+  align: TextAlign,
+  /// Placement policy for the entire group of lines.
+  vertical_align: VerticalAlign,
   /// Preferred break opportunities within a hard line.
   wrap: TextWrap,
 }
@@ -212,6 +246,9 @@ impl TextLayoutBuilder {
       language: "und".into(),
       direction: TextDirection::Auto,
       width: None,
+      height: None,
+      align: TextAlign::Start,
+      vertical_align: VerticalAlign::Top,
       wrap: TextWrap::Word,
     };
   }
@@ -268,6 +305,45 @@ impl TextLayoutBuilder {
     return self;
   }
 
+  /// Sets the height used for vertical alignment without clipping content.
+  ///
+  /// # Arguments
+  /// - `height` - Positive finite height in logical pixels.
+  ///
+  /// # Returns
+  /// The builder with the new height, checked when building a layout.
+  #[must_use]
+  pub fn with_height(mut self, height: f32) -> Self {
+    self.height = Some(height);
+    return self;
+  }
+
+  /// Aligns lines within the supplied width or the widest line's advance.
+  ///
+  /// # Arguments
+  /// - `align` - Horizontal alignment applied independently to each line.
+  ///
+  /// # Returns
+  /// The builder with the selected horizontal alignment.
+  #[must_use]
+  pub fn with_align(mut self, align: TextAlign) -> Self {
+    self.align = align;
+    return self;
+  }
+
+  /// Aligns the line group within the supplied height or content height.
+  ///
+  /// # Arguments
+  /// - `align` - Vertical alignment applied to all baselines and ink.
+  ///
+  /// # Returns
+  /// The builder with the selected vertical alignment.
+  #[must_use]
+  pub fn with_vertical_align(mut self, align: VerticalAlign) -> Self {
+    self.vertical_align = align;
+    return self;
+  }
+
   /// Selects how to break lines when a width is available.
   ///
   /// # Arguments
@@ -293,7 +369,11 @@ impl TextLayoutBuilder {
   /// Returns [`TextError::InvalidStyle`] for invalid sizes or language and
   /// [`TextError::LayoutFailed`] for failed shaping or metric overflow.
   pub fn build(&self, text: &str) -> Result<TextLayout, TextError> {
-    for (field, value) in [("size", Some(self.size)), ("width", self.width)] {
+    for (field, value) in [
+      ("size", Some(self.size)),
+      ("width", self.width),
+      ("height", self.height),
+    ] {
       if let Some(value) =
         value.filter(|value| !value.is_finite() || *value <= 0.0)
       {
@@ -358,7 +438,7 @@ impl TextLayoutBuilder {
         }
       }
     }
-    data.align(ranges, self.width.unwrap_or(data.size[0]))?;
+    data.align(ranges, self)?;
     data.missing.sort_unstable_by_key(|range| range.start);
     return Ok(TextLayout {
       data: Arc::new(data),
@@ -434,22 +514,39 @@ impl LayoutData {
     return Ok(());
   }
 
-  /// Aligns each line at its logical start and computes positioned ink.
+  /// Aligns lines within the requested box and computes positioned ink.
   ///
   /// # Arguments
   /// - `ranges` - Visual glyph range and right-to-left base flag per line.
-  /// - `width` - Horizontal alignment box in logical pixels.
+  /// - `builder` - Validated constraints and alignment policies.
   ///
   /// # Errors
   /// Rejects any nonfinite glyph position or union of ink bounds.
   fn align(
     &mut self,
     ranges: Vec<(Range<usize>, bool)>,
-    width: f32,
+    builder: &TextLayoutBuilder,
   ) -> Result<(), TextError> {
+    let width = builder.width.unwrap_or(self.size[0]);
+    let remaining = builder.height.unwrap_or(self.size[1]) - self.size[1];
+    let vertical = match builder.vertical_align {
+      VerticalAlign::Top => 0.0,
+      VerticalAlign::Middle => remaining * 0.5,
+      VerticalAlign::Bottom => remaining,
+    };
     for (line, (range, reversed)) in self.lines.iter_mut().zip(ranges) {
-      if reversed {
-        line.bounds.origin[0] = width - line.bounds.size[0];
+      let remaining = width - line.bounds.size[0];
+      line.bounds.origin[0] = match builder.align {
+        TextAlign::Start if reversed => remaining,
+        TextAlign::End if !reversed => remaining,
+        TextAlign::Right => remaining,
+        TextAlign::Center => remaining * 0.5,
+        TextAlign::Left | TextAlign::Start | TextAlign::End => 0.0,
+      };
+      line.bounds.origin[1] += vertical;
+      line.baseline += vertical;
+      if !line.baseline.is_finite() || !line.bounds.origin[1].is_finite() {
+        return Err(invalid_metrics(line.bytes.clone()));
       }
       for glyph in &mut self.glyphs[range] {
         glyph.origin[0] += line.bounds.origin[0];

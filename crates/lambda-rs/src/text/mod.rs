@@ -19,10 +19,12 @@ pub use font::{
   FontFamily,
 };
 pub use layout::{
+  TextAlign,
   TextDirection,
   TextLayout,
   TextLayoutBuilder,
   TextLine,
   TextRect,
   TextWrap,
+  VerticalAlign,
 };
