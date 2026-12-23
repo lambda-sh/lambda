@@ -38,6 +38,8 @@ pub mod render_pass;
 pub mod scene_math;
 pub mod shader;
 pub mod targets;
+#[cfg(feature = "text-rendering")]
+pub mod text;
 pub mod texture;
 pub mod validation;
 pub mod vertex;

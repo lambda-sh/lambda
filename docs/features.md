@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:47:42Z"
-version: "0.1.77"
+last_updated: "2026-12-23T23:49:37Z"
+version: "0.1.78"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "994ba0bc6dd41aaeffe1c655a014992e609fe982"
+repo_commit: "a24391b0d065e2634dbbaee833abe56a49a95c0e"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -181,8 +181,8 @@ Usage examples
 
 All `lambda-rs` text features default to **off in debug and release**.
 
-- `text` (umbrella) enables `text-layout` and `text-markup`. Its cost
-  comes from those members.
+- `text` (umbrella) enables `text-layout`, `text-rendering` and
+  `text-markup`. Its cost comes from those members.
 - `text-layout` enables `lambda::text` and platform `text-shaping`.
   Applications can group font styles, shape literal text or typed spans
   with fallback, set the language and direction, wrap at word or
@@ -194,17 +194,18 @@ All `lambda-rs` text features default to **off in debug and release**.
   Picking and selection use these indices without reshaping text.
   Clones share the layout, paint and original font storage. Recoloring
   a nonempty range copies only the per-glyph paint.
+- `text-rendering` enables `text-layout` and platform `text-rasterization`.
+  `lambda::render::text` places layouts on screen, at a world anchor or
+  in a 2D scene. Draws retain layouts and snapshot camera values. Batches
+  share storage until modified. Coordinate queries use CPU transforms.
 - `text-markup` enables `text-layout` and adds `build_markup`. Parsing
   styled strings takes CPU time and temporary span storage on request.
   Ordinary strings and typed spans bypass the parser.
 
-The [GPU text specification](specs/rendering/text-rendering.md) proposes
-adding `text-rendering` to `text`, off by default in debug and release.
-It would combine `text-layout` and platform `text-rasterization`, with
-costs for batch preparation, device caches, uploads and draws.
-
-The proposed renderer chooses bitmaps for screen and anchored text and signed
-distance fields (SDFs) for 2D world text. The proposed combination of
+Automatic selection uses bitmaps for screen and anchored text and signed
+distance fields (SDFs) for 2D world text. The [GPU text specification](specs/rendering/text-rendering.md)
+also proposes batch preparation, device caches, uploads and draws.
+The proposed combination of
 `text-rendering` and `profiling-render` adds text preparation timing and
 work counters. The benchmark separately uses `profiling-allocation-scopes`
 with an installed `ProfilingAllocator` to count requests and bytes in
@@ -1091,6 +1092,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.78 (2026-12-23) — Document text placement, picking and shared batches.
 - 0.1.77 (2026-12-23) — Record single-channel atlas storage and upload costs.
 - 0.1.76 (2026-12-23) — Describe distance field generation and temporary storage.
 - 0.1.75 (2026-12-23) — Document optional rasterization and mask storage.
