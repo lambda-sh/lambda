@@ -1921,6 +1921,13 @@ mod tests {
       viewport::ViewportBuilder,
     };
 
+    /// Compile the vertex offset and uniform color stages for this pass.
+    ///
+    /// # Returns
+    /// The vertex and fragment shaders sharing the test pipeline.
+    ///
+    /// # Panics
+    /// Fails if either inline shader cannot compile.
     fn compile_shaders(
     ) -> (crate::render::shader::Shader, crate::render::shader::Shader) {
       let vs_source = r#"
@@ -1930,12 +1937,11 @@ mod tests {
         layout(location = 0) in vec3 a_pos;
 
         layout(push_constant) uniform Immediates {
-          vec4 v;
-        } imms;
+          vec4 offset;
+        } data;
 
         void main() {
-          // Reference immediates to keep push constants alive.
-          gl_Position = vec4(a_pos, 1.0) + imms.v * 0.0;
+          gl_Position = vec4(a_pos + data.offset.xyz, 1.0);
         }
       "#;
 
@@ -2222,8 +2228,8 @@ mod tests {
       )
       .expect("encode headless surface pass");
 
-    // A new pass must initialize immediates even without an explicit write.
-    // Rebind after a partial write to cover retained layout state.
+    // Exercise a partial position update through the command list. The
+    // platform readback test checks the resulting layout transitions.
     let offscreen_commands = vec![
       RenderCommand::SetPipeline {
         pipeline: pipeline_id,
@@ -2231,7 +2237,7 @@ mod tests {
       RenderCommand::Immediates {
         pipeline: pipeline_id,
         offset: 4,
-        bytes: vec![0_u32],
+        bytes: vec![0.125_f32.to_bits()],
       },
       RenderCommand::SetPipeline {
         pipeline: pipeline_id,

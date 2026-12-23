@@ -205,8 +205,8 @@ fn verify_draws(graphics: Gpu, capable: bool) {
     encoder.copy_buffer_to_buffer(&resolve, 0, &staging, 0, 48);
   }
   assert!(queue.submit([encoder.finish()]).is_some());
-  verify_pixels(device, queue, &texture, &staging);
-  let data = staging.get_mapped_range(..).unwrap();
+  let data = super::readback::map_color_row(&graphics, &texture, &staging, 256);
+  assert_eq!(&data[256..], &[255; 256]);
   let mut pairs = Vec::new();
   if capable {
     for pair in data[..48].as_chunks::<16>().0 {
@@ -257,63 +257,11 @@ fn verify_draws(graphics: Gpu, capable: bool) {
     } else {
       assert!(!capable);
     }
-    verify_pixels(device, queue, &texture, &staging);
+    let data =
+      super::readback::map_color_row(&graphics, &texture, &staging, 256);
+    assert_eq!(&data[256..], &[255; 256]);
+    drop(data);
+    staging.unmap();
   }
   eprintln!("headless pixels=white ticks={pairs:?}");
-}
-
-/// Read a fresh aligned row after the instrumented submission.
-///
-/// # Arguments
-/// - `device` - Device used to submit and poll the copy.
-/// - `queue` - Queue that received the instrumented draw.
-/// - `texture` - Rendered target with a 64-pixel test row.
-/// - `staging` - Readable buffer with a 256-byte prefix and space for the
-///   copied row.
-///
-/// # Panics
-/// If the copy or mapping fails, times out, or the test row contains unexpected
-/// pixels.
-fn verify_pixels(
-  device: &wgpu::Device,
-  queue: &wgpu::Queue,
-  texture: &wgpu::Texture,
-  staging: &wgpu::Buffer,
-) {
-  let mut encoder = device.create_command_encoder(&Default::default());
-  encoder.copy_texture_to_buffer(
-    texture.as_image_copy(),
-    wgpu::TexelCopyBufferInfo {
-      buffer: staging,
-      layout: wgpu::TexelCopyBufferLayout {
-        offset: 256,
-        bytes_per_row: Some(256),
-        rows_per_image: Some(1),
-      },
-    },
-    wgpu::Extent3d {
-      width: 64,
-      height: 1,
-      depth_or_array_layers: 1,
-    },
-  );
-  assert!(queue.submit([encoder.finish()]).is_some());
-
-  let (sender, receiver) = std::sync::mpsc::channel();
-  staging.map_async(wgpu::MapMode::Read, .., move |result| {
-    sender.send(result).unwrap()
-  });
-  device
-    .poll(wgpu::PollType::Wait {
-      submission_index: None,
-      timeout: Some(std::time::Duration::from_secs(15)),
-    })
-    .unwrap();
-  receiver
-    .recv_timeout(std::time::Duration::from_secs(2))
-    .unwrap()
-    .unwrap();
-
-  let data = staging.get_mapped_range(..).unwrap();
-  assert_eq!(&data[256..], &[255; 256]);
 }

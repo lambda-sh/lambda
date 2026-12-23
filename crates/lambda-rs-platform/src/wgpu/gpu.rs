@@ -598,6 +598,9 @@ impl Gpu {
 ))]
 mod headless;
 
+#[cfg(test)]
+mod readback;
+
 #[cfg(all(test, feature = "profile-gpu-timestamps"))]
 mod timestamp_tests;
 
