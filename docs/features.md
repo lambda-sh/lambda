@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:10:54Z"
-version: "0.1.66"
+last_updated: "2026-12-23T23:16:04Z"
+version: "0.1.67"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "a045c004a2ab95cfbbef867aa8c13bb7343bd139"
+repo_commit: "96232d18aea07dac67cb5f37fa7ff9cd356c8571"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -186,6 +186,24 @@ All `lambda-rs` text features default to **off in debug and release**.
   Applications can load outline fonts and group their style variants
   without a graphics context. Each load reads and parses one face.
   Clones share the original font storage.
+
+The [GPU text specification](specs/rendering/text-rendering.md) also
+proposes typed spans, multilingual layout and picking under `text-layout`.
+These additions would use CPU time and layout storage. The following
+proposed features would join `text` and default to off in both debug
+and release.
+
+| Feature          | Composition and behavior                                                 | Runtime cost                                       |
+| ---------------- | ------------------------------------------------------------------------ | -------------------------------------------------- |
+| `text-rendering` | Bitmap and SDF draws via `text-layout` and platform `text-rasterization` | Batch preparation, device caches, uploads and draws |
+| `text-markup`    | Parse formatted strings into spans via `text-layout`                     | Parsing and span storage on request                 |
+
+The proposed renderer chooses bitmaps for screen and anchored text and signed
+distance fields (SDFs) for 2D world text. The proposed combination of
+`text-rendering` and `profiling-render` adds text preparation timing and
+work counters. The benchmark separately uses `profiling-allocation-scopes`
+with an installed `ProfilingAllocator` to count requests and bytes in
+preparation. Text features do not enable profiling.
 
 ### Profiling
 
@@ -948,6 +966,13 @@ debug and release**.
   paths and scaled metrics. It retains the font bytes and parsed tables
   and spends CPU time decoding each requested outline.
 
+The [GPU text specification](specs/rendering/text-rendering.md) also
+proposes segmentation, language data and glyph positioning under
+`text-shaping`. The proposed `text-rasterization` feature would join
+`text` and enable `text-shaping` and `wgpu`. It would generate coverage
+masks and distance fields on cache misses and stage atlas transfers.
+It would default to off in both debug and release.
+
 ### Profiling probes
 
 The internal `profile-gpu-timestamps` feature enables `wgpu` and lets the
@@ -1046,10 +1071,14 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.67 (2026-12-23) — Link the proposed text features to the draft
+  specification and distinguish their costs from available features.
 - 0.1.66 (2026-12-23) — Document retained fonts and style variants
   under the engine text features.
 - 0.1.65 (2026-12-23) — Document opt-in platform font loading,
   outline decoding and measurement.
+- 0.1.64 (2026-12-23) — Catalog proposed text layout, rendering, markup,
+  and platform features and their expected costs.
 - 0.1.63 (2026-12-22) — Clarify backend selection, OpenGL verification
   and the DirectX 11 compatibility alias.
 
