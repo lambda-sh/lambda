@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:41:54Z"
-version: "0.1.76"
+last_updated: "2026-12-23T23:47:42Z"
+version: "0.1.77"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "b4623dd26aa504c681a92d92453e7252a5c2e575"
+repo_commit: "994ba0bc6dd41aaeffe1c655a014992e609fe982"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -979,6 +979,8 @@ debug and release**.
   fields. Rasterization uses CPU time and temporary outline and pixel
   storage on demand. A distance field also needs a temporary distance
   per texel. Its generation cost is independent of display scale.
+  Each allocated atlas page uses 1 MiB of linear texture storage.
+  Updating a region stages one byte per texel, including gutters.
 
 The platform pins `icu_segmenter` and `icu_segmenter_data` 2.4.0
 for Unicode 18.0 graphemes, the stable Unicode 15.1 line rules and
@@ -990,7 +992,6 @@ access to ligature carets. The engine requires no installed language
 packs.
 
 `ab_glyph_rasterizer` 0.1.10 draws quadratic and cubic outlines.
-Atlas transfers are planned for `text-rasterization`.
 
 ### Profiling probes
 
@@ -1090,6 +1091,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.77 (2026-12-23) — Record single-channel atlas storage and upload costs.
 - 0.1.76 (2026-12-23) — Describe distance field generation and temporary storage.
 - 0.1.75 (2026-12-23) — Document optional rasterization and mask storage.
 - 0.1.74 (2026-12-23) — Document the optional text markup parser.

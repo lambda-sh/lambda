@@ -77,8 +77,18 @@ pub enum TextureBuildError {
 
 /// Align `value` up to the next multiple of `alignment`.
 ///
-/// `alignment` must be a power of two. This is used to compute
-/// `bytes_per_row` for `Queue::write_texture` (256‑byte requirement).
+/// The initial upload path pads rows to the portable buffer-copy pitch.
+/// Direct queue writes can also accept tightly packed rows.
+///
+/// # Arguments
+/// - `value` - Row length in bytes with room for the alignment adjustment.
+/// - `alignment` - Nonzero power of two in bytes.
+///
+/// # Returns
+/// The smallest aligned length at least as large as `value`.
+///
+/// # Panics
+/// Debug builds detect arithmetic overflow if the preconditions fail.
 fn align_up(value: u32, alignment: u32) -> u32 {
   let mask = alignment - 1;
   return (value + mask) & !mask;
@@ -769,6 +779,133 @@ impl Texture {
   /// Optional debug label used during creation.
   pub fn label(&self) -> Option<&str> {
     return self.label.as_deref();
+  }
+}
+
+#[cfg(feature = "text-rasterization")]
+impl Texture {
+  /// Allocates one linear, single-channel page without an initial upload.
+  ///
+  /// # Arguments
+  /// - `graphics` - Device that owns this page and its future writes.
+  ///
+  /// # Returns
+  /// A single-sampled texture with one mip level and a sampling view.
+  ///
+  /// # Errors
+  /// Reports insufficient device dimensions or a texture builder failure.
+  pub fn text_atlas_page(graphics: &Gpu) -> Result<Self, String> {
+    let edge = crate::text::bitmap::MAX_IMAGE_EDGE + 2;
+    let limit = graphics.device().limits().max_texture_dimension_2d;
+    if limit < edge {
+      return Err(format!(
+        "text page requires {edge} texels per side, device supports {limit}"
+      ));
+    }
+    let format = TextureFormat::from_wgpu(wgpu::TextureFormat::R8Unorm);
+    return TextureBuilder::new_2d(format)
+      .with_size(edge, edge)
+      .with_label("Lambda text atlas page")
+      .with_usage(
+        TextureUsages::TEXTURE_BINDING
+          | TextureUsages::COPY_DST
+          | TextureUsages::COPY_SRC,
+      )
+      .build(graphics)
+      .map_err(|error| format!("cannot create text page: {error:?}"));
+  }
+
+  /// Queues one tightly packed region, including any caller-supplied gutters.
+  ///
+  /// # Arguments
+  /// - `graphics` - Device and queue owning this page.
+  /// - `origin` - Top-left destination texel in the base mip level.
+  /// - `size` - Positive width and height in texels.
+  /// - `pixels` - Exactly one byte per texel in row-major order.
+  ///
+  /// # Returns
+  /// Success after queuing the write and registering pending transfers.
+  ///
+  /// # Errors
+  /// Rejects incompatible destinations, bounds or row data before queuing.
+  pub fn write_text_region(
+    &self,
+    graphics: &Gpu,
+    origin: [u32; 2],
+    size: [u32; 2],
+    pixels: &[u8],
+  ) -> Result<(), String> {
+    let texture = &self.raw;
+    if texture.format() != wgpu::TextureFormat::R8Unorm {
+      return Err("text uploads require a linear R8Unorm texture".into());
+    }
+    if !texture.usage().contains(
+      wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+    ) {
+      return Err(
+        "text uploads require copy destination and sampling usage".into(),
+      );
+    }
+    let extent = texture.size();
+    if texture.dimension() != wgpu::TextureDimension::D2
+      || texture.sample_count() != 1
+      || texture.mip_level_count() != 1
+      || extent.depth_or_array_layers != 1
+    {
+      return Err(
+        "text uploads require a single 2D image without mipmaps".into(),
+      );
+    }
+    let [left, top] = origin;
+    let [width, height] = size;
+    if width == 0
+      || height == 0
+      || left.checked_add(width).is_none_or(|end| end > extent.width)
+      || top
+        .checked_add(height)
+        .is_none_or(|end| end > extent.height)
+    {
+      return Err(format!(
+        "text region {size:?} at {origin:?} must be nonempty and fit {} by {}",
+        extent.width, extent.height
+      ));
+    }
+    // One R8 texel occupies one byte. Derive the pitch from the checked
+    // width so a caller cannot accidentally pass buffer-copy row padding.
+    let expected = (width as usize)
+      .checked_mul(height as usize)
+      .ok_or("text region byte count overflow")?;
+    if pixels.len() != expected {
+      return Err(format!(
+        "expected {expected} text bytes at pitch {width}, received {}",
+        pixels.len()
+      ));
+    }
+    graphics.queue().write_texture(
+      wgpu::TexelCopyTextureInfo {
+        texture,
+        mip_level: 0,
+        origin: wgpu::Origin3d {
+          x: left,
+          y: top,
+          z: 0,
+        },
+        aspect: wgpu::TextureAspect::All,
+      },
+      pixels,
+      wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(width),
+        rows_per_image: Some(height),
+      },
+      wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+      },
+    );
+    graphics.mark_upload();
+    return Ok(());
   }
 }
 
