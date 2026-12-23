@@ -31,6 +31,10 @@ symphonia = { version = "=0.5.5", optional = true, default-features = false, fea
   "pcm",
 ] }
 rapier2d = { version = "=0.32.0", optional = true }
+owned_ttf_parser = { version = "=0.25.1", optional = true, default-features = false, features = [
+  "std",
+  "variable-fonts",
+] }
 
 # Force windows crate to 0.62 to unify wgpu-hal and gpu-allocator dependencies.
 # Both crates support this version range, but Cargo may resolve to different
@@ -57,6 +61,11 @@ wgpu-with-vulkan = ["wgpu"]
 wgpu-with-metal = ["wgpu", "wgpu/metal"]
 wgpu-with-dx12 = ["wgpu", "wgpu/dx12"]
 wgpu-with-gl = ["wgpu", "wgpu/webgl"]
+
+# ---------------------------------- TEXT -------------------------------------
+
+text = ["text-shaping"]
+text-shaping = ["dep:owned_ttf_parser"]
 
 # -------------------------------- PROFILING ----------------------------------
 

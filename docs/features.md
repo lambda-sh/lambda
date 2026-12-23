@@ -3,16 +3,16 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-22T21:46:00Z"
-version: "0.1.63"
+last_updated: "2026-12-23T23:07:59Z"
+version: "0.1.65"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "c65ec6aac41ba32aae2e43a0377c62886a910a65"
+repo_commit: "c4e8223b2c7084b550b237b4db2ddaa1755e1b3f"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
-tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
+tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
 ---
 
 ## Overview
@@ -26,6 +26,7 @@ runtime costs.
 - [lambda-rs](#lambda-rs)
   - [Profiling](#profiling)
 - [lambda-rs-platform](#lambda-rs-platform)
+  - [Text backend](#text-backend)
   - [Profiling probes](#profiling-probes)
 - [lambda-rs-profiler](#lambda-rs-profiler)
 - [Changelog](#changelog)
@@ -926,6 +927,16 @@ Physics
   backend (currently backed by `rapier2d`). Applications MUST NOT depend on
   `rapier2d` directly via this crate.
 
+### Text backend
+
+The following internal `lambda-rs-platform` features default to **off in
+debug and release**.
+
+- `text` (umbrella) enables `text-shaping`. Its cost comes from that member.
+- `text-shaping` loads standalone outline fonts and reads their glyphs,
+  paths and scaled metrics. It retains the font bytes and parsed tables
+  and spends CPU time decoding each requested outline.
+
 ### Profiling probes
 
 The internal `profile-gpu-timestamps` feature enables `wgpu` and lets the
@@ -1024,6 +1035,8 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.65 (2026-12-23) — Document opt-in platform font loading,
+  outline decoding and measurement.
 - 0.1.63 (2026-12-22) — Clarify backend selection, OpenGL verification
   and the DirectX 11 compatibility alias.
 

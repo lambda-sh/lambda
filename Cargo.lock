@@ -1030,6 +1030,7 @@ dependencies = [
  "libc",
  "naga",
  "obj-rs",
+ "owned_ttf_parser",
  "pollster",
  "rand",
  "rapier2d",

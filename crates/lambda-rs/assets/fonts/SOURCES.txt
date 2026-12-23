@@ -1,0 +1,58 @@
+Lambda test fonts
+
+These are renamed, reduced fixtures for tests and demos. OFL.txt contains
+the copyright notices and SIL Open Font License 1.1 for these fonts. The
+license also applies to the modified fixtures. Verify the binaries with
+shasum -a 256 -c SHA256SUMS in this directory. coverage.txt lists the
+actual Unicode character maps. Shaping can also produce unencoded glyphs.
+
+Google Fonts
+https://github.com/google/fonts/tree/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl
+
+  latin-variable.ttf, latin-bold.ttf
+    notosans/NotoSans[wdth,wght].ttf
+  latin-italic.ttf, latin-bold-italic.ttf
+    notosans/NotoSans-Italic[wdth,wght].ttf
+  arabic.ttf
+    notosansarabic/NotoSansArabic[wdth,wght].ttf
+  devanagari.ttf
+    notosansdevanagari/NotoSansDevanagari[wdth,wght].ttf
+  hebrew.ttf
+    notosanshebrew/NotoSansHebrew[wdth,wght].ttf
+  japanese.ttf
+    notosansjp/NotoSansJP[wght].ttf
+  thai.ttf
+    notosansthai/NotoSansThai[wdth,wght].ttf
+
+Adobe Source Sans
+https://github.com/adobe-fonts/source-sans/tree/6ff242b93a9b863cbe55a27630e0d2d26bcc11de/OTF
+
+  latin-cff.otf
+    SourceSans3-Regular.otf
+
+Noto Emoji
+https://github.com/googlefonts/noto-emoji/tree/v2.047/fonts
+
+  bitmap.ttf
+    NotoColorEmoji.ttf, a bitmap-only rejection case.
+
+Preparation
+
+Use FontTools 4.69.1 with timestamp recalculation disabled. Subset each
+source to its listed coverage without hinting, retaining all layout
+features, name IDs and the missing-glyph outline. Keep both axes on
+latin-variable. Instantiate the other variable sources after subsetting
+at width 100 where available and weight 400 or 700 for bold. Rename the
+families to Lambda Test followed by the title-cased filename stem with
+spaces. Remove spaces for PostScript names. Update the compact font
+format (CFF) names as well.
+
+Independent reference values
+
+FontTools reports 1,000 design units per em and zero line gap for both
+regular Latin faces. The variable font defaults to weight 400 and width
+100. Its ascent and descent are 1,069 and -293. The advances for A and é
+are 639 and 564. The bold face reuses the same index for A with advance
+692. The CFF face has ascent 1,000, descent -326 and advances 544 and 496.
+It lacks the combining acute accent, so the whole grapheme e + U+0301
+needs a fallback face. The Arabic subset omits Latin letters by design.
