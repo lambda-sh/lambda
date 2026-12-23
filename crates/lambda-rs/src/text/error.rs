@@ -4,6 +4,7 @@ use std::{
   error::Error,
   fmt,
   io,
+  ops::Range,
   path::PathBuf,
 };
 
@@ -32,6 +33,24 @@ pub enum TextError {
     /// Kind of input and the path when loading from disk.
     source: FontSource,
     /// Explanation of the failed validation without raw font data.
+    reason: String,
+  },
+  /// A style or layout setting falls outside its supported range.
+  InvalidStyle {
+    /// Name of the offending field.
+    field: &'static str,
+    /// Invalid value formatted independently of the text content.
+    value: String,
+    /// Zero-based supplying span, or `None` for a builder setting.
+    span: Option<usize>,
+    /// Requirement violated by the supplied value.
+    reason: String,
+  },
+  /// Layout cannot produce a complete, representable result.
+  LayoutFailed {
+    /// Affected byte range in the visible text.
+    bytes: Range<usize>,
+    /// Cause of the failure without the user-provided content.
     reason: String,
   },
 }
@@ -68,6 +87,20 @@ impl fmt::Display for TextError {
           );
         }
       },
+      Self::InvalidStyle {
+        field,
+        value,
+        span,
+        reason,
+      } => {
+        if let Some(index) = span {
+          write!(formatter, "span {index}: ")?;
+        }
+        return write!(formatter, "invalid {field} {value}: {reason}");
+      }
+      Self::LayoutFailed { bytes, reason } => {
+        return write!(formatter, "layout failed at bytes {bytes:?}: {reason}");
+      }
     }
   }
 }
@@ -80,7 +113,9 @@ impl Error for TextError {
   fn source(&self) -> Option<&(dyn Error + 'static)> {
     match self {
       Self::FontIo { cause, .. } => return Some(cause),
-      Self::InvalidFont { .. } => return None,
+      Self::InvalidFont { .. }
+      | Self::InvalidStyle { .. }
+      | Self::LayoutFailed { .. } => return None,
     }
   }
 }

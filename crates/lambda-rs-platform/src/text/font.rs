@@ -1,5 +1,14 @@
 //! Owned outline faces and measurements independent of a render device.
 
+use std::{
+  fmt,
+  sync::Arc,
+};
+
+use harfrust::font::{
+  Blob,
+  Font,
+};
 use owned_ttf_parser::{
   AsFaceRef,
   GlyphId,
@@ -7,11 +16,44 @@ use owned_ttf_parser::{
   OwnedFace,
 };
 
-/// A validated standalone font with immutable bytes and default variation axes.
-#[derive(Debug)]
-pub struct FontFace {
-  /// Keeps the original storage and its parsed tables together.
+/// Shares a single allocation between the outline parser and shaping tables.
+struct FontData {
+  /// Parsed tables and their original immutable bytes.
   face: OwnedFace,
+}
+
+impl AsRef<[u8]> for FontData {
+  /// Borrows the same byte buffer for shaping.
+  ///
+  /// # Returns
+  /// The entire standalone font file for the lifetime of the borrow.
+  fn as_ref(&self) -> &[u8] {
+    return self.face.as_slice();
+  }
+}
+
+/// A validated standalone font with immutable bytes and default variation axes.
+pub struct FontFace {
+  /// Owner of the shared storage and outline tables.
+  data: Arc<FontData>,
+  /// Cached shaping tables referencing the same bytes at the default axes.
+  pub(super) shaping: Font,
+}
+
+impl fmt::Debug for FontFace {
+  /// Omits private parser data and the original font file.
+  ///
+  /// # Arguments
+  /// - `formatter` - Diagnostic destination.
+  ///
+  /// # Returns
+  /// Success after writing the type name.
+  ///
+  /// # Errors
+  /// Propagates formatting failures.
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    return formatter.debug_struct("FontFace").finish_non_exhaustive();
+  }
 }
 
 /// Horizontal writing metrics in logical pixels at a single font size.
@@ -83,7 +125,10 @@ impl FontFace {
       return Err("missing or invalid horizontal metrics".into());
     }
 
-    return Ok(Self { face });
+    let data = Arc::new(FontData { face });
+    let shaping = Font::new(Blob::Shared(data.clone()), 0)
+      .ok_or_else(|| "cannot read shaping tables for this face".to_owned())?;
+    return Ok(Self { data, shaping });
   }
 
   /// Scales the face metrics without rounding to integral pixels.
@@ -95,7 +140,7 @@ impl FontFace {
   /// The scaled metrics, or `None` for an invalid size or unrepresentable
   /// scale or line height.
   pub fn metrics(&self, size: f32) -> Option<FontMetrics> {
-    let face = self.face.as_face_ref();
+    let face = self.data.face.as_face_ref();
     let scale = size / f32::from(face.units_per_em());
     if !scale.is_finite() || scale <= 0.0 {
       return None;
@@ -124,7 +169,7 @@ impl FontFace {
   /// # Returns
   /// A face-local glyph index, or `None` for missing or invalid mappings.
   pub fn glyph_index(&self, character: char) -> Option<u16> {
-    let face = self.face.as_face_ref();
+    let face = self.data.face.as_face_ref();
     let index = face.glyph_index(character)?.0;
     return (index != 0 && index < face.number_of_glyphs()).then_some(index);
   }
@@ -137,12 +182,28 @@ impl FontFace {
   /// # Returns
   /// The advance in design units, or `None` for an invalid glyph or metric.
   pub fn advance(&self, glyph: u16) -> Option<u16> {
-    let face = self.face.as_face_ref();
+    let face = self.data.face.as_face_ref();
     if glyph >= face.number_of_glyphs() {
       return None;
     }
 
     return face.glyph_hor_advance(GlyphId(glyph));
+  }
+
+  /// Measures outline extents without retaining a path.
+  ///
+  /// # Arguments
+  /// - `glyph` - Glyph index in this face.
+  ///
+  /// # Returns
+  /// Design-unit extents, or `None` for an unavailable or empty outline.
+  pub fn bounds(&self, glyph: u16) -> Option<OutlineBounds> {
+    let face = self.data.face.as_face_ref();
+    let bounds = face.glyph_bounding_box(GlyphId(glyph))?;
+    return Some(OutlineBounds {
+      minimum: [bounds.x_min, bounds.y_min],
+      maximum: [bounds.x_max, bounds.y_max],
+    });
   }
 
   /// Replaces the caller's path with a glyph outline at the default axes.
@@ -159,7 +220,7 @@ impl FontFace {
     output: &mut Vec<OutlineCommand>,
   ) -> Option<OutlineBounds> {
     output.clear();
-    let face = self.face.as_face_ref();
+    let face = self.data.face.as_face_ref();
     if glyph >= face.number_of_glyphs() {
       return None;
     }

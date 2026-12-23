@@ -54,5 +54,8 @@ regular Latin faces. The variable font defaults to weight 400 and width
 100. Its ascent and descent are 1,069 and -293. The advances for A and é
 are 639 and 564. The bold face reuses the same index for A with advance
 692. The CFF face has ascent 1,000, descent -326 and advances 544 and 496.
-It lacks the combining acute accent, so the whole grapheme e + U+0301
-needs a fallback face. The Arabic subset omits Latin letters by design.
+HarfBuzz 15.0.0 shapes e + U+0301 in this face as glyph 58 with advance
+496, even though the mark has no nominal glyph. The input still occupies
+three UTF-8 bytes. Use x + U+0301 to force whole-grapheme fallback. Its
+mark produces glyph zero in the CFF face. The Arabic subset omits Latin
+letters by design.

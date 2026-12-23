@@ -3,13 +3,13 @@ title: "GPU Text Rendering and Layout"
 document_id: "rendering-text-2026-12-22"
 status: "draft"
 created: "2026-12-22T21:12:12Z"
-last_updated: "2026-12-23T23:15:53Z"
-version: "0.1.3"
+last_updated: "2026-12-23T23:25:23Z"
+version: "0.1.4"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "96232d18aea07dac67cb5f37fa7ff9cd356c8571"
+repo_commit: "ba3a5df69e652028ef97e1ab9e3a681bf0d36319"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "text", "ui"]
@@ -409,8 +409,11 @@ four corners of each local rectangle with `to_target` for a rotated label.
    style wins. Check the span family (or the builder family), then
    fallback families in append order. Within each, try the requested face
    then regular. Use the first face that can shape the entire grapheme,
-   preserving surrounding script context. Keep base letters and combining
-   marks together. For an uncovered grapheme, emit one visible replacement
+   preserving surrounding script context. A font can shape `e` plus
+   U+0301 as a single `é` even when it lacks a separate accent glyph.
+   Accept that result and retain all three original UTF-8 bytes. If the
+   same face cannot shape `x` plus U+0301, retry the whole grapheme in
+   the next face. For an uncovered grapheme, emit one visible replacement
    using U+FFFD in family order or a built-in missing-glyph box with a
    one-em advance. Record its original byte range in `missing_ranges`,
    in logical order. Treat an em as the requested font size. Formatting
@@ -1094,6 +1097,8 @@ can supply the placement view directly. Neither requires a widget tree.
 
 ## Changelog
 
+- 2026-12-23 (v0.1.4) — Clarify successful composition and whole-grapheme
+  fallback while preserving source bytes.
 - 2026-12-23 (v0.1.3) — Define how vertical tab, form feed and next
   line affect wrapping and paragraph direction.
 - 2026-12-23 (v0.1.2) — Describe developer use cases, explain the effects

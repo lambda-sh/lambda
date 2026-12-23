@@ -2,3 +2,4 @@
 
 pub mod analysis;
 pub mod font;
+pub mod shape;

@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:18:40Z"
-version: "0.1.68"
+last_updated: "2026-12-23T23:25:23Z"
+version: "0.1.69"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "b0a045fda0691692804c79a0394bd7adbf087937"
+repo_commit: "ba3a5df69e652028ef97e1ab9e3a681bf0d36319"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -183,12 +183,14 @@ All `lambda-rs` text features default to **off in debug and release**.
 
 - `text` (umbrella) enables `text-layout`. Its cost comes from that member.
 - `text-layout` enables `lambda::text` and platform `text-shaping`.
-  Applications can load outline fonts and group their style variants
-  without a graphics context. Each load reads and parses one face.
-  Clones share the original font storage.
+  Applications can group font styles, shape literal multilingual text
+  with fallback and measure the resulting lines without a graphics
+  context. Layout construction uses CPU time and stores the visible
+  string, lines, positioned glyphs and retained font handles. Clones
+  share the layout and original font storage.
 
 The [GPU text specification](specs/rendering/text-rendering.md) also
-proposes typed spans, multilingual layout and picking under `text-layout`.
+proposes typed spans, wrapping, alignment and picking under `text-layout`.
 These additions would use CPU time and layout storage. The following
 proposed features would join `text` and default to off in both debug
 and release.
@@ -966,16 +968,18 @@ debug and release**.
   scaled metrics, and analyzes UTF-8 text. It retains font bytes and
   parsed tables. Analysis uses CPU time and temporary storage for
   grapheme boundaries, break opportunities and directional runs.
+  Contextual shaping adds font table caches and CPU work for glyph
+  selection, advances, positioning and ligature carets.
 
 The platform pins `icu_segmenter` and `icu_segmenter_data` 2.4.0
 for Unicode 18.0 graphemes, the stable Unicode 15.1 line rules and
 the compiled Thai dictionary. The data uses Common Locale Data
 Repository (CLDR) 49.0. `unicode-bidi` 0.3.18 provides Unicode 16.0
 directional classes. `language-tags` 0.3.2 parses language tags.
-The engine requires no installed language packs.
+`harfrust` 0.16.2 shapes each run. `read-fonts` 0.47.0 provides
+access to ligature carets. The engine requires no installed language
+packs.
 
-The [GPU text specification](specs/rendering/text-rendering.md) also
-proposes glyph positioning under `text-shaping`.
 The proposed `text-rasterization` feature would join
 `text` and enable `text-shaping` and `wgpu`. It would generate coverage
 masks and distance fields on cache misses and stage atlas transfers.
@@ -1079,6 +1083,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.69 (2026-12-23) — Describe contextual shaping and retained layout costs.
 - 0.1.68 (2026-12-23) — Record the platform's text analysis data and costs.
 - 0.1.67 (2026-12-23) — Link the proposed text features to the draft
   specification and distinguish their costs from available features.

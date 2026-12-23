@@ -178,6 +178,29 @@ pub struct FontFamily {
 }
 
 impl FontFamily {
+  /// Selects the requested face before trying the regular fallback.
+  ///
+  /// # Arguments
+  /// - `style` - Style requested by the current span.
+  ///
+  /// # Returns
+  /// Borrowed candidates in preference order without duplicate identities.
+  pub(super) fn candidates(
+    &self,
+    style: FaceStyle,
+  ) -> impl Iterator<Item = &Font> {
+    let preferred = match style {
+      FaceStyle::Regular => None,
+      FaceStyle::Bold => self.bold.as_ref(),
+      FaceStyle::Italic => self.italic.as_ref(),
+      FaceStyle::BoldItalic => self.bold_italic.as_ref(),
+    };
+    return preferred
+      .filter(|font| font.identity != self.regular.identity)
+      .into_iter()
+      .chain(std::iter::once(&self.regular));
+  }
+
   /// Starts a family with a regular face.
   ///
   /// # Arguments

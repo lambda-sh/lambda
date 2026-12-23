@@ -5,6 +5,8 @@
 
 mod error;
 mod font;
+mod layout;
+mod shaping;
 
 pub use error::{
   FontSource,
@@ -14,4 +16,10 @@ pub use font::{
   FaceStyle,
   Font,
   FontFamily,
+};
+pub use layout::{
+  TextLayout,
+  TextLayoutBuilder,
+  TextLine,
+  TextRect,
 };
