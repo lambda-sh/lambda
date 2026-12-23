@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:16:04Z"
-version: "0.1.67"
+last_updated: "2026-12-23T23:18:40Z"
+version: "0.1.68"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "96232d18aea07dac67cb5f37fa7ff9cd356c8571"
+repo_commit: "b0a045fda0691692804c79a0394bd7adbf087937"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -962,13 +962,21 @@ The following internal `lambda-rs-platform` features default to **off in
 debug and release**.
 
 - `text` (umbrella) enables `text-shaping`. Its cost comes from that member.
-- `text-shaping` loads standalone outline fonts and reads their glyphs,
-  paths and scaled metrics. It retains the font bytes and parsed tables
-  and spends CPU time decoding each requested outline.
+- `text-shaping` loads standalone outline fonts, reads glyph paths and
+  scaled metrics, and analyzes UTF-8 text. It retains font bytes and
+  parsed tables. Analysis uses CPU time and temporary storage for
+  grapheme boundaries, break opportunities and directional runs.
+
+The platform pins `icu_segmenter` and `icu_segmenter_data` 2.4.0
+for Unicode 18.0 graphemes, the stable Unicode 15.1 line rules and
+the compiled Thai dictionary. The data uses Common Locale Data
+Repository (CLDR) 49.0. `unicode-bidi` 0.3.18 provides Unicode 16.0
+directional classes. `language-tags` 0.3.2 parses language tags.
+The engine requires no installed language packs.
 
 The [GPU text specification](specs/rendering/text-rendering.md) also
-proposes segmentation, language data and glyph positioning under
-`text-shaping`. The proposed `text-rasterization` feature would join
+proposes glyph positioning under `text-shaping`.
+The proposed `text-rasterization` feature would join
 `text` and enable `text-shaping` and `wgpu`. It would generate coverage
 masks and distance fields on cache misses and stage atlas transfers.
 It would default to off in both debug and release.
@@ -1071,6 +1079,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.68 (2026-12-23) — Record the platform's text analysis data and costs.
 - 0.1.67 (2026-12-23) — Link the proposed text features to the draft
   specification and distinguish their costs from available features.
 - 0.1.66 (2026-12-23) — Document retained fonts and style variants

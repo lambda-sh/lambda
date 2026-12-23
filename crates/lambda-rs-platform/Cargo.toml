@@ -35,6 +35,12 @@ owned_ttf_parser = { version = "=0.25.1", optional = true, default-features = fa
   "std",
   "variable-fonts",
 ] }
+icu_segmenter = { version = "=2.4.0", optional = true, default-features = false, features = ["compiled_data"] }
+# Pin the baked grapheme tables and Thai dictionary independently of ICU's
+# compatible patch releases. Use the dictionary constructor without LSTM.
+icu_segmenter_data = { version = "=2.4.0", optional = true }
+unicode-bidi = { version = "=0.3.18", optional = true }
+language-tags = { version = "=0.3.2", optional = true }
 
 # Force windows crate to 0.62 to unify wgpu-hal and gpu-allocator dependencies.
 # Both crates support this version range, but Cargo may resolve to different
@@ -65,7 +71,13 @@ wgpu-with-gl = ["wgpu", "wgpu/webgl"]
 # ---------------------------------- TEXT -------------------------------------
 
 text = ["text-shaping"]
-text-shaping = ["dep:owned_ttf_parser"]
+text-shaping = [
+  "dep:owned_ttf_parser",
+  "dep:icu_segmenter",
+  "dep:icu_segmenter_data",
+  "dep:unicode-bidi",
+  "dep:language-tags",
+]
 
 # -------------------------------- PROFILING ----------------------------------
 
