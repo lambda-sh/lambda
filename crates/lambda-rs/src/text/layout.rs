@@ -25,6 +25,30 @@ use super::{
   TextError,
 };
 
+/// Base direction used for alignment and embedded reading order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextDirection {
+  /// Use the first strong character in each paragraph, otherwise left to right.
+  #[default]
+  Auto,
+  /// Resolve every paragraph from a left-to-right base.
+  LeftToRight,
+  /// Resolve every paragraph from a right-to-left base.
+  RightToLeft,
+}
+
+/// Wrapping policy for text with a finite width constraint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextWrap {
+  /// Honor only explicit hard breaks, allowing overflowing lines.
+  None,
+  /// Prefer legal word breaks and split an overlong word by grapheme.
+  #[default]
+  Word,
+  /// Allow every extended grapheme boundary as a break.
+  Grapheme,
+}
+
 /// A layout-space rectangle in logical pixels with positive Y downward.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextRect {
@@ -73,6 +97,14 @@ pub struct TextLayoutBuilder {
   fallbacks: Vec<FontFamily>,
   /// Unvalidated logical pixels per em, checked at build time.
   size: f32,
+  /// BCP 47 tag for line breaking and contextual shaping.
+  language: String,
+  /// Requested base direction of each paragraph.
+  direction: TextDirection,
+  /// Available logical pixels per line, or no constraint.
+  width: Option<f32>,
+  /// Preferred break opportunities within a hard line.
+  wrap: TextWrap,
 }
 
 /// Shared content retained even after the caller releases its fonts and text.
@@ -177,6 +209,10 @@ impl TextLayoutBuilder {
       family: family.clone(),
       fallbacks: Vec::new(),
       size,
+      language: "und".into(),
+      direction: TextDirection::Auto,
+      width: None,
+      wrap: TextWrap::Word,
     };
   }
 
@@ -193,6 +229,58 @@ impl TextLayoutBuilder {
     return self;
   }
 
+  /// Sets the language used for breaking and shaping text.
+  ///
+  /// # Arguments
+  /// - `language` - BCP 47 language tag copied into the builder.
+  ///
+  /// # Returns
+  /// The updated builder. Unknown well-formed tags use default rules.
+  #[must_use]
+  pub fn with_language(mut self, language: &str) -> Self {
+    self.language = language.to_owned();
+    return self;
+  }
+
+  /// Sets the base direction without disabling embedded directional runs.
+  ///
+  /// # Arguments
+  /// - `direction` - Direction to apply independently to each paragraph.
+  ///
+  /// # Returns
+  /// The builder with the selected reading direction.
+  #[must_use]
+  pub fn with_direction(mut self, direction: TextDirection) -> Self {
+    self.direction = direction;
+    return self;
+  }
+
+  /// Constrains wrapping and horizontal alignment.
+  ///
+  /// # Arguments
+  /// - `width` - Positive finite width in logical pixels.
+  ///
+  /// # Returns
+  /// The builder using the new width, checked when building a layout.
+  #[must_use]
+  pub fn with_width(mut self, width: f32) -> Self {
+    self.width = Some(width);
+    return self;
+  }
+
+  /// Selects how to break lines when a width is available.
+  ///
+  /// # Arguments
+  /// - `wrap` - Soft wrapping policy. Hard breaks always apply.
+  ///
+  /// # Returns
+  /// The builder with the selected policy.
+  #[must_use]
+  pub fn with_wrap(mut self, wrap: TextWrap) -> Self {
+    self.wrap = wrap;
+    return self;
+  }
+
   /// Shapes literal text without interpreting any markup.
   ///
   /// # Arguments
@@ -202,16 +290,20 @@ impl TextLayoutBuilder {
   /// A complete, immutable layout retaining the fonts used by its glyphs.
   ///
   /// # Errors
-  /// Returns [`TextError::InvalidStyle`] for an invalid size and
+  /// Returns [`TextError::InvalidStyle`] for invalid sizes or language and
   /// [`TextError::LayoutFailed`] for failed shaping or metric overflow.
   pub fn build(&self, text: &str) -> Result<TextLayout, TextError> {
-    if !self.size.is_finite() || self.size <= 0.0 {
-      return Err(TextError::InvalidStyle {
-        field: "size",
-        value: self.size.to_string(),
-        span: None,
-        reason: "expected a positive finite number of logical pixels".into(),
-      });
+    for (field, value) in [("size", Some(self.size)), ("width", self.width)] {
+      if let Some(value) =
+        value.filter(|value| !value.is_finite() || *value <= 0.0)
+      {
+        return Err(TextError::InvalidStyle {
+          field,
+          value: value.to_string(),
+          span: None,
+          reason: "expected a positive finite number of logical pixels".into(),
+        });
+      }
     }
     let base = self
       .family
@@ -223,10 +315,17 @@ impl TextLayoutBuilder {
       .chain(&self.fallbacks)
       .flat_map(|family| family.candidates(FaceStyle::Regular))
       .collect();
+    let direction = match self.direction {
+      TextDirection::Auto => Direction::Auto,
+      TextDirection::LeftToRight => Direction::LeftToRight,
+      TextDirection::RightToLeft => Direction::RightToLeft,
+    };
     let paragraphs =
-      analyze(text, "und", Direction::Auto).map_err(|reason| {
-        TextError::LayoutFailed {
-          bytes: 0..text.len(),
+      analyze(text, &self.language, direction).map_err(|reason| {
+        TextError::InvalidStyle {
+          field: "language",
+          value: self.language.clone(),
+          span: None,
           reason,
         }
       })?;
@@ -243,15 +342,23 @@ impl TextLayoutBuilder {
           bytes: line.bytes.clone(),
           faces: &faces,
           size: self.size,
-          language: "und",
+          language: &self.language,
         };
-        let glyphs = shaper.shape(paragraph, line.graphemes.clone())?;
-        let start = data.glyphs.len();
-        data.place_line(line.bytes.clone(), glyphs, base, &self.family)?;
-        ranges.push((start..data.glyphs.len(), paragraph.base_level() == 1));
+        let font = &self.family.regular.face;
+        let tab = font
+          .glyph_index(' ')
+          .and_then(|index| font.advance(index))
+          .map(|space| 4.0 * f32::from(space) * base.scale);
+        for result in
+          shaper.wrap_line(paragraph, line, self.wrap, self.width, tab)?
+        {
+          let start = data.glyphs.len();
+          data.place_line(result.bytes, result.glyphs, base)?;
+          ranges.push((start..data.glyphs.len(), paragraph.base_level() == 1));
+        }
       }
     }
-    data.align(ranges)?;
+    data.align(ranges, self.width.unwrap_or(data.size[0]))?;
     data.missing.sort_unstable_by_key(|range| range.start);
     return Ok(TextLayout {
       data: Arc::new(data),
@@ -280,44 +387,26 @@ impl LayoutData {
   /// - `bytes` - Original line range excluding hard breaks.
   /// - `glyphs` - Shaped visual glyphs to retain.
   /// - `base` - Minimum line metrics from the regular face.
-  /// - `family` - Base family used for four-space tab stops.
   ///
   /// # Errors
-  /// Reports a missing tab metric or overflow before publishing a layout.
+  /// Reports metric overflow before publishing a layout.
   fn place_line(
     &mut self,
     bytes: Range<usize>,
     mut glyphs: Vec<Glyph>,
     base: FontMetrics,
-    family: &FontFamily,
   ) -> Result<(), TextError> {
     let mut metrics = base;
     let mut advance = 0.0;
     for glyph in &mut glyphs {
-      match &glyph.source {
-        GlyphSource::Face(font, _) => {
-          let current = font
-            .face
-            .metrics(glyph.size)
-            .ok_or_else(|| invalid_metrics(glyph.bytes.clone()))?;
-          metrics.ascent = metrics.ascent.max(current.ascent);
-          metrics.descent = metrics.descent.max(current.descent);
-          metrics.line_gap = metrics.line_gap.max(current.line_gap);
-        }
-        GlyphSource::Tab => {
-          let face = &family.regular.face;
-          let space = face
-            .glyph_index(' ')
-            .and_then(|index| face.advance(index))
-            .filter(|width| *width > 0)
-            .ok_or_else(|| TextError::LayoutFailed {
-              bytes: glyph.bytes.clone(),
-              reason: "base font has no positive space advance for tabs".into(),
-            })?;
-          let interval = 4.0 * f32::from(space) * base.scale;
-          glyph.advance = interval - advance % interval;
-        }
-        GlyphSource::MissingBox => {}
+      if let GlyphSource::Face(font, _) = &glyph.source {
+        let current = font
+          .face
+          .metrics(glyph.size)
+          .ok_or_else(|| invalid_metrics(glyph.bytes.clone()))?;
+        metrics.ascent = metrics.ascent.max(current.ascent);
+        metrics.descent = metrics.descent.max(current.descent);
+        metrics.line_gap = metrics.line_gap.max(current.line_gap);
       }
       if glyph.replaced {
         self.missing.push(glyph.bytes.clone());
@@ -349,16 +438,18 @@ impl LayoutData {
   ///
   /// # Arguments
   /// - `ranges` - Visual glyph range and right-to-left base flag per line.
+  /// - `width` - Horizontal alignment box in logical pixels.
   ///
   /// # Errors
   /// Rejects any nonfinite glyph position or union of ink bounds.
   fn align(
     &mut self,
     ranges: Vec<(Range<usize>, bool)>,
+    width: f32,
   ) -> Result<(), TextError> {
     for (line, (range, reversed)) in self.lines.iter_mut().zip(ranges) {
       if reversed {
-        line.bounds.origin[0] = self.size[0] - line.bounds.size[0];
+        line.bounds.origin[0] = width - line.bounds.size[0];
       }
       for glyph in &mut self.glyphs[range] {
         glyph.origin[0] += line.bounds.origin[0];

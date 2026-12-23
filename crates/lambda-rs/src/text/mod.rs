@@ -7,6 +7,7 @@ mod error;
 mod font;
 mod layout;
 mod shaping;
+mod wrapping;
 
 pub use error::{
   FontSource,
@@ -18,8 +19,10 @@ pub use font::{
   FontFamily,
 };
 pub use layout::{
+  TextDirection,
   TextLayout,
   TextLayoutBuilder,
   TextLine,
   TextRect,
+  TextWrap,
 };

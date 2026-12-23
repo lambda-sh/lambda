@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:25:23Z"
-version: "0.1.69"
+last_updated: "2026-12-23T23:28:00Z"
+version: "0.1.70"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "ba3a5df69e652028ef97e1ab9e3a681bf0d36319"
+repo_commit: "e69578640638b835838544ac8e3372d6de5cdbde"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -184,13 +184,15 @@ All `lambda-rs` text features default to **off in debug and release**.
 - `text` (umbrella) enables `text-layout`. Its cost comes from that member.
 - `text-layout` enables `lambda::text` and platform `text-shaping`.
   Applications can group font styles, shape literal multilingual text
-  with fallback and measure the resulting lines without a graphics
-  context. Layout construction uses CPU time and stores the visible
+  with fallback, set the language and direction, wrap at word or
+  grapheme boundaries and measure the resulting lines without a
+  graphics context. Width constraints may require reshaping at breaks.
+  Layout construction uses CPU time and stores the visible
   string, lines, positioned glyphs and retained font handles. Clones
   share the layout and original font storage.
 
 The [GPU text specification](specs/rendering/text-rendering.md) also
-proposes typed spans, wrapping, alignment and picking under `text-layout`.
+proposes typed spans, alignment and picking under `text-layout`.
 These additions would use CPU time and layout storage. The following
 proposed features would join `text` and default to off in both debug
 and release.
@@ -1083,6 +1085,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.70 (2026-12-23) — Document language, direction and wrapping controls.
 - 0.1.69 (2026-12-23) — Describe contextual shaping and retained layout costs.
 - 0.1.68 (2026-12-23) — Record the platform's text analysis data and costs.
 - 0.1.67 (2026-12-23) — Link the proposed text features to the draft

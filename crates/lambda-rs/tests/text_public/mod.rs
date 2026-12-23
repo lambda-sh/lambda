@@ -2,3 +2,4 @@
 
 mod font;
 mod shaping;
+mod wrapping;
