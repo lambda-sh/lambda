@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:36:54Z"
-version: "0.1.74"
+last_updated: "2026-12-23T23:39:37Z"
+version: "0.1.75"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "b243cbc8b11e36ec53ff7be25c3da34da7da8167"
+repo_commit: "dda8cd2da05b2f17e742ff6eb5cc31deb88fa205"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -966,13 +966,17 @@ Physics
 The following internal `lambda-rs-platform` features default to **off in
 debug and release**.
 
-- `text` (umbrella) enables `text-shaping`. Its cost comes from that member.
+- `text` (umbrella) enables `text-shaping` and `text-rasterization`.
+  Its cost comes from those members.
 - `text-shaping` loads standalone outline fonts, reads glyph paths and
   scaled metrics, and analyzes UTF-8 text. It retains font bytes and
   parsed tables. Analysis uses CPU time and temporary storage for
   grapheme boundaries, break opportunities and directional runs.
   Contextual shaping adds font table caches and CPU work for glyph
   selection, advances, positioning and ligature carets.
+- `text-rasterization` enables `text-shaping` and `wgpu`. It converts
+  shaped glyph outlines into linear coverage masks. Rasterization uses
+  CPU time and temporary outline and pixel storage on demand.
 
 The platform pins `icu_segmenter` and `icu_segmenter_data` 2.4.0
 for Unicode 18.0 graphemes, the stable Unicode 15.1 line rules and
@@ -983,10 +987,8 @@ directional classes. `language-tags` 0.3.2 parses language tags.
 access to ligature carets. The engine requires no installed language
 packs.
 
-The proposed `text-rasterization` feature would join
-`text` and enable `text-shaping` and `wgpu`. It would generate coverage
-masks and distance fields on cache misses and stage atlas transfers.
-It would default to off in both debug and release.
+`ab_glyph_rasterizer` 0.1.10 draws quadratic and cubic outlines.
+Distance fields and atlas transfers are planned for `text-rasterization`.
 
 ### Profiling probes
 
@@ -1086,6 +1088,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.75 (2026-12-23) — Document optional rasterization and mask storage.
 - 0.1.74 (2026-12-23) — Document the optional text markup parser.
 - 0.1.73 (2026-12-23) — Describe typed spans and the cost of recoloring a layout.
 - 0.1.72 (2026-12-23) — Document retained caret and selection geometry.

@@ -1146,6 +1146,7 @@ version = "2023.1.30"
 name = "lambda-rs-platform"
 version = "2023.1.30"
 dependencies = [
+ "ab_glyph_rasterizer",
  "cpal",
  "harfrust",
  "icu_segmenter",

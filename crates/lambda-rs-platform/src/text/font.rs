@@ -94,6 +94,15 @@ pub enum OutlineCommand {
 }
 
 impl FontFace {
+  /// Reads the denominator for converting design units into physical pixels.
+  ///
+  /// # Returns
+  /// The validated, nonzero number of design units per em.
+  #[cfg(feature = "text-rasterization")]
+  pub(super) fn units_per_em(&self) -> u16 {
+    return self.data.face.as_face_ref().units_per_em();
+  }
+
   /// Parses a single face without copying its bytes or loading system fonts.
   ///
   /// # Arguments
