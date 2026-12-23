@@ -16,7 +16,9 @@ use lambda_platform::text::{
 };
 
 use super::{
+  span::StyleRun,
   Font,
+  FontFamily,
   TextError,
 };
 
@@ -54,10 +56,10 @@ pub(super) struct LineShaper<'a> {
   pub text: &'a str,
   /// Context limits for joining at this line's edges.
   pub bytes: Range<usize>,
-  /// Font candidates in style and fallback order.
-  pub faces: &'a [&'a Font],
-  /// Logical size of the active style in pixels per em.
-  pub size: f32,
+  /// Contiguous font and size ranges in logical order.
+  pub styles: &'a [StyleRun<'a>],
+  /// Families to try after the span's primary family.
+  pub fallbacks: &'a [FontFamily],
   /// Language tag validated by paragraph analysis.
   pub language: &'a str,
 }
@@ -98,33 +100,44 @@ impl LineShaper<'_> {
       while start < clusters.len() {
         let (script, tab) = scripts[start];
         let script = script.or(leading);
+        let index = self
+          .styles
+          .partition_point(|style| style.end <= clusters[start].bytes.start);
+        let style = &self.styles[index];
         let mut end = start + 1;
         while !tab
           && end < clusters.len()
+          && clusters[end].bytes.start < style.end
           && !scripts[end].1
           && scripts[end].0.or(leading) == script
         {
           end += 1;
         }
-        groups.push((start..end, script, tab));
+        groups.push((start..end, script, tab, style));
         start = end;
       }
       if reversed {
         groups.reverse();
       }
 
-      for (range, script, tab) in groups {
+      for (range, script, tab, style) in groups {
         if tab {
           output.push(Glyph {
             source: GlyphSource::Tab,
             bytes: clusters[range.start].bytes.clone(),
-            size: self.size,
+            size: style.size,
             advance: 0.0,
             origin: [0.0; 2],
             replaced: false,
           });
         } else {
-          self.shape_group(&clusters[range], script, reversed, &mut output)?;
+          self.shape_group(
+            &clusters[range],
+            style,
+            script,
+            reversed,
+            &mut output,
+          )?;
         }
       }
     }
@@ -135,6 +148,7 @@ impl LineShaper<'_> {
   ///
   /// # Arguments
   /// - `clusters` - Nonempty logical slice sharing a script and direction.
+  /// - `style` - Primary family, requested face and logical size.
   /// - `script` - Resolved writing system, if the run has one.
   /// - `reversed` - True for right-to-left visual order.
   /// - `output` - Destination for fully resolved glyphs in visual order.
@@ -144,18 +158,28 @@ impl LineShaper<'_> {
   fn shape_group(
     &self,
     clusters: &[Grapheme],
+    style: &StyleRun<'_>,
     script: Option<WritingSystem>,
     reversed: bool,
     output: &mut Vec<Glyph>,
   ) -> Result<(), TextError> {
+    let faces: Vec<_> = std::iter::once(style.family)
+      .chain(self.fallbacks)
+      .flat_map(|family| family.candidates(style.style))
+      .collect();
+
     // Re-shape both sides of each fallback boundary. Context outside a
     // group is available to joining rules but cannot form a ligature in it.
     let mut pending = vec![(clusters, 0)];
     while let Some((group, candidate)) = pending.pop() {
-      let Some(font) = self.faces.get(candidate) else {
+      let Some(font) = faces.get(candidate) else {
         let start = output.len();
         for cluster in group {
-          output.push(self.replacement(cluster.bytes.clone())?);
+          output.push(Self::replacement(
+            cluster.bytes.clone(),
+            &faces,
+            style.size,
+          )?);
         }
         if reversed {
           output[start..].reverse();
@@ -208,7 +232,7 @@ impl LineShaper<'_> {
 
       let scale = font
         .face
-        .metrics(self.size)
+        .metrics(style.size)
         .ok_or_else(|| TextError::LayoutFailed {
           bytes: bytes.clone(),
           reason: "font scale exceeds layout precision".into(),
@@ -220,7 +244,7 @@ impl LineShaper<'_> {
         output.push(Glyph {
           source: GlyphSource::Face((*font).clone(), glyph.index),
           bytes: start..end,
-          size: self.size,
+          size: style.size,
           advance: glyph.advance as f32 * scale,
           origin: [
             glyph.offset[0] as f32 * scale,
@@ -237,29 +261,37 @@ impl LineShaper<'_> {
   ///
   /// # Arguments
   /// - `bytes` - One uncovered extended grapheme in the original input.
+  /// - `faces` - Font candidates in style and fallback order.
+  /// - `size` - Logical pixels per em for this span.
   ///
   /// # Returns
   /// The first available replacement face, or a one-em built-in box.
   ///
   /// # Errors
   /// Reports an unrepresentable scale for the selected replacement face.
-  fn replacement(&self, bytes: Range<usize>) -> Result<Glyph, TextError> {
+  fn replacement(
+    bytes: Range<usize>,
+    faces: &[&Font],
+    size: f32,
+  ) -> Result<Glyph, TextError> {
     let mut glyph = Glyph {
       source: GlyphSource::MissingBox,
       bytes,
-      size: self.size,
-      advance: self.size,
+      size,
+      advance: size,
       origin: [0.0; 2],
       replaced: true,
     };
-    for font in self.faces {
+    for font in faces {
       if let Some(index) = font.face.glyph_index('\u{fffd}') {
-        let metrics = font.face.metrics(self.size).ok_or_else(|| {
-          TextError::LayoutFailed {
-            bytes: glyph.bytes.clone(),
-            reason: "replacement metrics exceed layout precision".into(),
-          }
-        })?;
+        let metrics =
+          font
+            .face
+            .metrics(size)
+            .ok_or_else(|| TextError::LayoutFailed {
+              bytes: glyph.bytes.clone(),
+              reason: "replacement metrics exceed layout precision".into(),
+            })?;
         if let Some(advance) = font.face.advance(index) {
           glyph.source = GlyphSource::Face((*font).clone(), index);
           glyph.advance = f32::from(advance) * metrics.scale;

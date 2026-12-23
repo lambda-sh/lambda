@@ -21,9 +21,13 @@ use super::{
     GlyphSource,
     LineShaper,
   },
-  FaceStyle,
+  span::{
+    validate_color,
+    SpanRuns,
+  },
   FontFamily,
   TextError,
+  TextSpan,
 };
 
 /// Base direction used for alignment and embedded reading order.
@@ -166,6 +170,8 @@ struct LayoutData {
 pub struct TextLayout {
   /// Shared geometry, font handles and visible source bytes.
   data: Arc<LayoutData>,
+  /// One straight linear color per glyph in visual order.
+  paint: Arc<[[f32; 4]]>,
 }
 
 impl fmt::Debug for TextLayout {
@@ -237,6 +243,39 @@ impl TextLayout {
   /// One range per uncovered grapheme in logical source order.
   pub fn missing_ranges(&self) -> &[Range<usize>] {
     return &self.data.missing;
+  }
+
+  /// Replaces paint while sharing the text, positioned glyphs and geometry.
+  ///
+  /// A ligature takes its first logical grapheme's color. An empty range
+  /// returns a clone that also shares the paint storage.
+  ///
+  /// # Arguments
+  /// - `bytes` - Half-open visible byte range on grapheme boundaries.
+  /// - `color` - Straight linear red, green, blue and alpha in `[0, 1]`.
+  ///
+  /// # Returns
+  /// A new layout with the requested paint and unchanged measurements.
+  ///
+  /// # Errors
+  /// Rejects invalid offsets, reversed ranges and invalid color components.
+  pub fn recolored(
+    &self,
+    bytes: Range<usize>,
+    color: [f32; 4],
+  ) -> Result<Self, TextError> {
+    self.validate_range(&bytes)?;
+    validate_color(color, None)?;
+    let mut result = self.clone();
+    if !bytes.is_empty() {
+      let paint = Arc::make_mut(&mut result.paint);
+      for (glyph, current) in self.data.glyphs.iter().zip(paint) {
+        if bytes.contains(&glyph.bytes.start) {
+          *current = color;
+        }
+      }
+    }
+    return Ok(result);
   }
 }
 
@@ -380,6 +419,44 @@ impl TextLayoutBuilder {
   /// Returns [`TextError::InvalidStyle`] for invalid sizes or language and
   /// [`TextError::LayoutFailed`] for failed shaping or metric overflow.
   pub fn build(&self, text: &str) -> Result<TextLayout, TextError> {
+    return self.layout(text.to_owned(), &[]);
+  }
+
+  /// Shapes literal spans together with paragraph-wide wrapping and direction.
+  ///
+  /// # Arguments
+  /// - `spans` - Ordered runs joined without inserting separators.
+  ///
+  /// # Returns
+  /// A self-contained layout indexed by the concatenated visible bytes.
+  ///
+  /// # Errors
+  /// Reports invalid styles, joins inside graphemes or shaping failures.
+  pub fn build_spans(
+    &self,
+    spans: &[TextSpan],
+  ) -> Result<TextLayout, TextError> {
+    let text = spans.iter().map(|span| span.text.as_str()).collect();
+    return self.layout(text, spans);
+  }
+
+  /// Resolves paragraph geometry before assigning paint in visual order.
+  ///
+  /// # Arguments
+  /// - `text` - Owned visible string retained by the finished layout.
+  /// - `spans` - Source styles, empty for literal input.
+  ///
+  /// # Returns
+  /// The immutable layout with paint indexed by positioned glyph.
+  ///
+  /// # Errors
+  /// Reports invalid builder settings, span styles, boundaries or metrics
+  /// and propagates shaping failures with visible byte ranges.
+  fn layout(
+    &self,
+    text: String,
+    spans: &[TextSpan],
+  ) -> Result<TextLayout, TextError> {
     for (field, value) in [
       ("size", Some(self.size)),
       ("width", self.width),
@@ -402,17 +479,14 @@ impl TextLayoutBuilder {
       .face
       .metrics(self.size)
       .ok_or_else(|| invalid_metrics(0..text.len()))?;
-    let faces: Vec<_> = std::iter::once(&self.family)
-      .chain(&self.fallbacks)
-      .flat_map(|family| family.candidates(FaceStyle::Regular))
-      .collect();
+    let runs = SpanRuns::new(spans, text.len(), &self.family, self.size)?;
     let direction = match self.direction {
       TextDirection::Auto => Direction::Auto,
       TextDirection::LeftToRight => Direction::LeftToRight,
       TextDirection::RightToLeft => Direction::RightToLeft,
     };
     let paragraphs =
-      analyze(text, &self.language, direction).map_err(|reason| {
+      analyze(&text, &self.language, direction).map_err(|reason| {
         TextError::InvalidStyle {
           field: "language",
           value: self.language.clone(),
@@ -421,19 +495,33 @@ impl TextLayoutBuilder {
         }
       })?;
 
+    // Check joins even when both sides have identical styles. Graphemes
+    // include hard breaks, so splitting a CRLF pair is also rejected.
+    let mut clusters = paragraphs
+      .iter()
+      .flat_map(|paragraph| paragraph.graphemes());
+    for paint in &runs.paints {
+      if paint.end < text.len()
+        && !clusters
+          .find(|cluster| cluster.bytes.end >= paint.end)
+          .is_some_and(|cluster| cluster.bytes.end == paint.end)
+      {
+        return Err(TextError::InvalidBoundary { byte: paint.end });
+      }
+    }
+
     let mut data = LayoutData {
       geometry: Geometry::new(base.ascent + base.descent + base.line_gap),
-      text: text.to_owned(),
       ..LayoutData::default()
     };
     let mut ranges = Vec::new();
     for paragraph in &paragraphs {
       for line in paragraph.lines() {
         let shaper = LineShaper {
-          text,
+          text: &text,
           bytes: line.bytes.clone(),
-          faces: &faces,
-          size: self.size,
+          styles: &runs.styles,
+          fallbacks: &self.fallbacks,
           language: &self.language,
         };
         let font = &self.family.regular.face;
@@ -453,8 +541,20 @@ impl TextLayoutBuilder {
     }
     data.align(ranges, self)?;
     data.missing.sort_unstable_by_key(|range| range.start);
+    data.text = text;
+    let paint = data
+      .glyphs
+      .iter()
+      .map(|glyph| {
+        let index = runs
+          .paints
+          .partition_point(|run| run.end <= glyph.bytes.start);
+        return runs.paints[index].color;
+      })
+      .collect();
     return Ok(TextLayout {
       data: Arc::new(data),
+      paint,
     });
   }
 }
@@ -618,5 +718,40 @@ impl Glyph {
         }));
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// Confirms that repainting never detaches immutable layout storage.
+  ///
+  /// # Panics
+  /// Panics on a lost ligature, a changed original or incorrect paint.
+  #[test]
+  fn shares_geometry_and_colors_each_glyph_by_its_first_grapheme() {
+    let font = crate::text::Font::from_bytes(include_bytes!(
+      "../../assets/fonts/latin-variable.ttf"
+    ))
+    .unwrap();
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let green = [0.0, 1.0, 0.0, 0.5];
+    let white = [1.0; 4];
+    let original = TextLayoutBuilder::new(&FontFamily::new(&font), 16.0)
+      .build_spans(&[
+        TextSpan::new("f").with_color(green).with_color(red),
+        TextSpan::new("fi").with_color(green),
+        TextSpan::new("AB"),
+      ])
+      .unwrap();
+    let empty = original.recolored(1..1, green).unwrap();
+    assert!(Arc::ptr_eq(&original.paint, &empty.paint));
+    let first = original.recolored(1..5, green).unwrap();
+    let second = first.recolored(0..4, red).unwrap();
+    assert!(Arc::ptr_eq(&original.data, &second.data));
+    assert_eq!(&*original.paint, &[red, white, white]);
+    assert_eq!(&*first.paint, &[red, green, green]);
+    assert_eq!(&*second.paint, &[red, red, green]);
   }
 }

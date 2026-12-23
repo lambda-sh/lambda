@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:32:41Z"
-version: "0.1.72"
+last_updated: "2026-12-23T23:36:13Z"
+version: "0.1.73"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "c329f353cdda2f3357fd084853aef7d6db059971"
+repo_commit: "960db394f76dde469b79f816353107e45b75d9e4"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -183,7 +183,7 @@ All `lambda-rs` text features default to **off in debug and release**.
 
 - `text` (umbrella) enables `text-layout`. Its cost comes from that member.
 - `text-layout` enables `lambda::text` and platform `text-shaping`.
-  Applications can group font styles, shape literal multilingual text
+  Applications can group font styles, shape literal text or typed spans
   with fallback, set the language and direction, wrap at word or
   grapheme boundaries and align text within a box without a graphics
   context. Line, baseline and ink measurements include alignment.
@@ -191,13 +191,11 @@ All `lambda-rs` text features default to **off in debug and release**.
   Layout construction uses CPU time and stores the visible string,
   lines, positioned glyphs, retained fonts and indexed caret stops.
   Picking and selection use these indices without reshaping text.
-  Clones share the layout and original font storage.
+  Clones share the layout, paint and original font storage. Recoloring
+  a nonempty range copies only the per-glyph paint.
 
-The [GPU text specification](specs/rendering/text-rendering.md) also
-proposes typed spans under `text-layout`.
-Styled text would use CPU time and layout storage. The following
-proposed features would join `text` and default to off in both debug
-and release.
+The [GPU text specification](specs/rendering/text-rendering.md) proposes
+two more members of `text`, both off by default in debug and release.
 
 | Feature          | Composition and behavior                                                 | Runtime cost                                       |
 | ---------------- | ------------------------------------------------------------------------ | -------------------------------------------------- |
@@ -1087,6 +1085,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.73 (2026-12-23) — Describe typed spans and the cost of recoloring a layout.
 - 0.1.72 (2026-12-23) — Document retained caret and selection geometry.
 - 0.1.71 (2026-12-23) — Describe text alignment and ink measurements.
 - 0.1.70 (2026-12-23) — Document language, direction and wrapping controls.

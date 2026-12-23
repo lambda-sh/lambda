@@ -8,6 +8,7 @@ mod font;
 mod geometry;
 mod layout;
 mod shaping;
+mod span;
 mod wrapping;
 
 pub use error::{
@@ -33,3 +34,4 @@ pub use layout::{
   TextWrap,
   VerticalAlign,
 };
+pub use span::TextSpan;

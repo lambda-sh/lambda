@@ -4,4 +4,5 @@ mod font;
 mod geometry;
 mod metrics;
 mod shaping;
+mod spans;
 mod wrapping;
