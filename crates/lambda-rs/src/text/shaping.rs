@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use lambda_platform::text::{
   analysis::{
+    DirectionalRun,
     Grapheme,
     Paragraph,
   },
@@ -66,28 +67,21 @@ impl LineShaper<'_> {
   ///
   /// # Arguments
   /// - `paragraph` - Direction and boundaries for the containing paragraph.
-  /// - `range` - Grapheme indices for this line, excluding its hard break.
+  /// - `runs` - Resolved visual runs within the current line.
   ///
   /// # Returns
   /// Visual glyphs ready for placement. Empty lines produce no glyphs.
   ///
   /// # Errors
-  /// Reports invalid line ranges, shaping failures or unrepresentable metrics.
+  /// Reports shaping failures or unrepresentable metrics.
   pub fn shape(
     &self,
     paragraph: &Paragraph<'_>,
-    range: Range<usize>,
+    runs: &[DirectionalRun],
   ) -> Result<Vec<Glyph>, TextError> {
-    let runs =
-      paragraph
-        .visual_runs(range)
-        .ok_or_else(|| TextError::LayoutFailed {
-          bytes: self.bytes.clone(),
-          reason: "invalid line boundaries".into(),
-        })?;
     let mut output = Vec::new();
     for run in runs {
-      let clusters = &paragraph.graphemes()[run.graphemes];
+      let clusters = &paragraph.graphemes()[run.graphemes.clone()];
       let reversed = run.level % 2 == 1;
       let mut previous = None;
       let mut scripts = Vec::with_capacity(clusters.len());

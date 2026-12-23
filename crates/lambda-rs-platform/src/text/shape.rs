@@ -4,7 +4,6 @@ use std::ops::Range;
 
 use harfrust::{
   Buffer,
-  BufferFlags,
   Direction,
   Language,
   Script,
@@ -21,6 +20,10 @@ use read_fonts::{
 };
 
 use super::font::FontFace;
+
+/// Outside the index range of a standalone face with a 16-bit glyph count.
+/// Keep invisible clusters until their neighboring byte ranges are finalized.
+const INVISIBLE_GLYPH: u16 = u16::MAX;
 
 /// A writing system chosen for a run, with the backend identifier kept private.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,7 +112,7 @@ impl FontFace {
     });
     buffer.set_script(run.script.map(|script| script.0));
     buffer.set_language(Language::new(run.language));
-    buffer.set_flags(BufferFlags::REMOVE_DEFAULT_IGNORABLES);
+    buffer.set_invisible_glyph(Some(GlyphId::new(u32::from(INVISIBLE_GLYPH))));
     buffer.guess_segment_properties();
 
     let font = ShaperFont::new(&self.shaping);
@@ -126,7 +129,8 @@ impl FontFace {
       let index = u16::try_from(info.glyph_id)
         .map_err(|_| "glyph index exceeds the outline format")?;
       let start = info.cluster as usize;
-      if info.glyph_id >= self.shaping.num_glyphs()
+      if (index != INVISIBLE_GLYPH
+        && info.glyph_id >= self.shaping.num_glyphs())
         || start >= run.text.len()
         || !run.text.is_char_boundary(start)
       {
@@ -159,6 +163,7 @@ impl FontFace {
       glyphs.iter_mut().rev().for_each(finish);
     }
 
+    glyphs.retain(|glyph| glyph.index != INVISIBLE_GLYPH);
     return Ok(glyphs);
   }
 

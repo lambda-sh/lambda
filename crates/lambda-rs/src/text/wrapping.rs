@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use lambda_platform::text::analysis::{
+  DirectionalRun,
   Grapheme,
   HardLine,
   Paragraph,
@@ -20,6 +21,10 @@ use super::{
 
 /// Shaped content of one measured line before alignment.
 pub(super) struct ShapedLine {
+  /// Original grapheme indices in the containing paragraph.
+  pub graphemes: Range<usize>,
+  /// Final directional runs in visual order for interaction geometry.
+  pub runs: Vec<DirectionalRun>,
   /// Original visible bytes, excluding the hard break.
   pub bytes: Range<usize>,
   /// Glyphs with final joining forms, spacing and directional ordering.
@@ -78,11 +83,17 @@ impl LineShaper<'_> {
       (Some(first), Some(last)) => first.bytes.start..last.bytes.end,
       _ => self.bytes.clone(),
     };
+    let runs = paragraph.visual_runs(range.clone()).ok_or_else(|| {
+      TextError::LayoutFailed {
+        bytes: bytes.clone(),
+        reason: "invalid line boundaries".into(),
+      }
+    })?;
     let mut glyphs = Self {
       bytes: bytes.clone(),
       ..*self
     }
-    .shape(paragraph, range)?;
+    .shape(paragraph, &runs)?;
     let mut width = 0.0;
     let mut advance = |glyph: &mut Glyph| -> Result<(), TextError> {
       if matches!(glyph.source, GlyphSource::Tab) {
@@ -105,6 +116,8 @@ impl LineShaper<'_> {
       });
     }
     return Ok(ShapedLine {
+      graphemes: range,
+      runs,
       bytes,
       glyphs,
       width,

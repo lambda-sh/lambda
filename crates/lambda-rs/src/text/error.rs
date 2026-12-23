@@ -53,6 +53,25 @@ pub enum TextError {
     /// Cause of the failure without the user-provided content.
     reason: String,
   },
+  /// A supplied byte offset splits an extended grapheme or a CRLF pair.
+  InvalidBoundary {
+    /// Offending visible UTF-8 offset.
+    byte: usize,
+  },
+  /// The supplied range is reversed or extends past the visible text.
+  InvalidRange {
+    /// Invalid half-open range, or an empty range for a single offset.
+    bytes: Range<usize>,
+    /// Available visible UTF-8 byte length.
+    length: usize,
+  },
+  /// A geometry query or transform has an invalid numeric value.
+  InvalidGeometry {
+    /// Name of the input or output field.
+    field: &'static str,
+    /// Failed numeric constraint.
+    reason: String,
+  },
 }
 
 impl fmt::Display for TextError {
@@ -101,6 +120,18 @@ impl fmt::Display for TextError {
       Self::LayoutFailed { bytes, reason } => {
         return write!(formatter, "layout failed at bytes {bytes:?}: {reason}");
       }
+      Self::InvalidBoundary { byte } => {
+        return write!(formatter, "byte {byte} is inside a grapheme");
+      }
+      Self::InvalidRange { bytes, length } => {
+        return write!(
+          formatter,
+          "expected an ordered range within {length} bytes, got {bytes:?}"
+        );
+      }
+      Self::InvalidGeometry { field, reason } => {
+        return write!(formatter, "invalid {field}: {reason}");
+      }
     }
   }
 }
@@ -114,6 +145,9 @@ impl Error for TextError {
     match self {
       Self::FontIo { cause, .. } => return Some(cause),
       Self::InvalidFont { .. }
+      | Self::InvalidBoundary { .. }
+      | Self::InvalidRange { .. }
+      | Self::InvalidGeometry { .. }
       | Self::InvalidStyle { .. }
       | Self::LayoutFailed { .. } => return None,
     }

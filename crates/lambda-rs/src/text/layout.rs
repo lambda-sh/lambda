@@ -15,6 +15,7 @@ use lambda_platform::text::{
 };
 
 use super::{
+  geometry::Geometry,
   shaping::{
     Glyph,
     GlyphSource,
@@ -144,6 +145,8 @@ pub struct TextLayoutBuilder {
 /// Shared content retained even after the caller releases its fonts and text.
 #[derive(Default)]
 struct LayoutData {
+  /// Query indices computed once from the final shaped lines.
+  geometry: Geometry,
   /// Visible UTF-8 input with original spelling and controls preserved.
   text: String,
   /// Aligned lines in vertical order.
@@ -187,6 +190,14 @@ impl fmt::Debug for TextLayout {
 }
 
 impl TextLayout {
+  /// Borrows the immutable interaction indices shared by layout clones.
+  ///
+  /// # Returns
+  /// Source boundaries and caret stops aligned with the stored lines.
+  pub(super) fn geometry(&self) -> &Geometry {
+    return &self.data.geometry;
+  }
+
   /// Borrows the visible string used for all source offsets.
   ///
   /// # Returns
@@ -411,6 +422,7 @@ impl TextLayoutBuilder {
       })?;
 
     let mut data = LayoutData {
+      geometry: Geometry::new(base.ascent + base.descent + base.line_gap),
       text: text.to_owned(),
       ..LayoutData::default()
     };
@@ -433,6 +445,7 @@ impl TextLayoutBuilder {
           shaper.wrap_line(paragraph, line, self.wrap, self.width, tab)?
         {
           let start = data.glyphs.len();
+          data.geometry.push(paragraph, &result);
           data.place_line(result.bytes, result.glyphs, base)?;
           ranges.push((start..data.glyphs.len(), paragraph.base_level() == 1));
         }

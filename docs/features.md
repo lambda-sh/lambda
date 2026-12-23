@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:29:28Z"
-version: "0.1.71"
+last_updated: "2026-12-23T23:32:41Z"
+version: "0.1.72"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "d85479f1f39482afcbf2b4f4dabc2dbb23809f39"
+repo_commit: "c329f353cdda2f3357fd084853aef7d6db059971"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -188,13 +188,14 @@ All `lambda-rs` text features default to **off in debug and release**.
   grapheme boundaries and align text within a box without a graphics
   context. Line, baseline and ink measurements include alignment.
   Width constraints may require reshaping at breaks.
-  Layout construction uses CPU time and stores the visible
-  string, lines, positioned glyphs and retained font handles. Clones
-  share the layout and original font storage.
+  Layout construction uses CPU time and stores the visible string,
+  lines, positioned glyphs, retained fonts and indexed caret stops.
+  Picking and selection use these indices without reshaping text.
+  Clones share the layout and original font storage.
 
 The [GPU text specification](specs/rendering/text-rendering.md) also
-proposes typed spans and picking under `text-layout`.
-These additions would use CPU time and layout storage. The following
+proposes typed spans under `text-layout`.
+Styled text would use CPU time and layout storage. The following
 proposed features would join `text` and default to off in both debug
 and release.
 
@@ -1086,6 +1087,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.72 (2026-12-23) — Document retained caret and selection geometry.
 - 0.1.71 (2026-12-23) — Describe text alignment and ink measurements.
 - 0.1.70 (2026-12-23) — Document language, direction and wrapping controls.
 - 0.1.69 (2026-12-23) — Describe contextual shaping and retained layout costs.

@@ -5,6 +5,7 @@
 
 mod error;
 mod font;
+mod geometry;
 mod layout;
 mod shaping;
 mod wrapping;
@@ -17,6 +18,10 @@ pub use font::{
   FaceStyle,
   Font,
   FontFamily,
+};
+pub use geometry::{
+  Affinity,
+  TextPosition,
 };
 pub use layout::{
   TextAlign,
