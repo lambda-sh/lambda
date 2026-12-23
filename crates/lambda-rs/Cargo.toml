@@ -89,6 +89,11 @@ with-wgpu-metal=["with-wgpu", "lambda-rs-platform/wgpu-with-metal"]
 with-wgpu-dx12=["with-wgpu", "lambda-rs-platform/wgpu-with-dx12"]
 with-wgpu-gl=["with-wgpu", "lambda-rs-platform/wgpu-with-gl"]
 
+# ---------------------------------- TEXT -------------------------------------
+
+text = ["text-layout"]
+text-layout = ["lambda-rs-platform/text-shaping"]
+
 # -------------------------------- PROFILING ----------------------------------
 
 profiling-core = ["dep:lambda-rs-profiler", "lambda-rs-profiler/record"]

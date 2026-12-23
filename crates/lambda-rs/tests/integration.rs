@@ -18,3 +18,6 @@ mod physics_2d;
 
 mod profiler_overhead;
 mod profiling;
+
+#[cfg(feature = "text-layout")]
+mod text_public;

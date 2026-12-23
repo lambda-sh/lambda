@@ -1,0 +1,86 @@
+//! Recoverable text errors with source context and no font payloads.
+
+use std::{
+  error::Error,
+  fmt,
+  io,
+  path::PathBuf,
+};
+
+/// Origin of a font that could not be decoded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FontSource {
+  /// An application-provided byte slice. The error retains no bytes.
+  Bytes,
+  /// The owned path passed to the file loader.
+  File(PathBuf),
+}
+
+/// A failure while loading fonts or preparing text.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum TextError {
+  /// The operating system could not read the requested file.
+  FontIo {
+    /// Owned copy of the path as supplied by the caller.
+    path: PathBuf,
+    /// Original failure, including the operating system error code if present.
+    cause: io::Error,
+  },
+  /// The input cannot be used as a single outline font.
+  InvalidFont {
+    /// Kind of input and the path when loading from disk.
+    source: FontSource,
+    /// Explanation of the failed validation without raw font data.
+    reason: String,
+  },
+}
+
+impl fmt::Display for TextError {
+  /// Writes the failing operation and its cause.
+  ///
+  /// # Arguments
+  /// - `formatter` - Destination for the human-readable diagnostic.
+  ///
+  /// # Returns
+  /// Success when the diagnostic has been written.
+  ///
+  /// # Errors
+  /// Propagates failures from the formatting destination.
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::FontIo { path, cause } => {
+        return write!(
+          formatter,
+          "cannot read font {}: {cause}",
+          path.display()
+        );
+      }
+      Self::InvalidFont { source, reason } => match source {
+        FontSource::Bytes => {
+          return write!(formatter, "invalid font bytes: {reason}");
+        }
+        FontSource::File(path) => {
+          return write!(
+            formatter,
+            "invalid font {}: {reason}",
+            path.display()
+          );
+        }
+      },
+    }
+  }
+}
+
+impl Error for TextError {
+  /// Exposes the operating system error for file read failures.
+  ///
+  /// # Returns
+  /// The underlying I/O error, or `None` for a validation failure.
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    match self {
+      Self::FontIo { cause, .. } => return Some(cause),
+      Self::InvalidFont { .. } => return None,
+    }
+  }
+}

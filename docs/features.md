@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:07:59Z"
-version: "0.1.65"
+last_updated: "2026-12-23T23:10:54Z"
+version: "0.1.66"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "c4e8223b2c7084b550b237b4db2ddaa1755e1b3f"
+repo_commit: "a045c004a2ab95cfbbef867aa8c13bb7343bd139"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -24,6 +24,7 @@ runtime costs.
 - [Overview](#overview)
 - [Defaults](#defaults)
 - [lambda-rs](#lambda-rs)
+  - [Text features](#text-features)
   - [Profiling](#profiling)
 - [lambda-rs-platform](#lambda-rs-platform)
   - [Text backend](#text-backend)
@@ -175,6 +176,16 @@ Usage examples
   - `cargo test -p lambda-rs --features render-validation-all`
 - Enable only MSAA validation in release:
   - `cargo test -p lambda-rs --features render-validation-msaa`
+
+### Text features
+
+All `lambda-rs` text features default to **off in debug and release**.
+
+- `text` (umbrella) enables `text-layout`. Its cost comes from that member.
+- `text-layout` enables `lambda::text` and platform `text-shaping`.
+  Applications can load outline fonts and group their style variants
+  without a graphics context. Each load reads and parses one face.
+  Clones share the original font storage.
 
 ### Profiling
 
@@ -1035,6 +1046,8 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.66 (2026-12-23) — Document retained fonts and style variants
+  under the engine text features.
 - 0.1.65 (2026-12-23) — Document opt-in platform font loading,
   outline decoding and measurement.
 - 0.1.63 (2026-12-22) — Clarify backend selection, OpenGL verification

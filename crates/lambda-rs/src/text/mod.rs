@@ -1,0 +1,17 @@
+//! Load and retain fonts for text layout without creating a window or GPU.
+//!
+//! Use [`Font::from_file`] or [`Font::from_bytes`] for each standalone
+//! face. Build a [`FontFamily`] from its regular face and any styled faces.
+
+mod error;
+mod font;
+
+pub use error::{
+  FontSource,
+  TextError,
+};
+pub use font::{
+  FaceStyle,
+  Font,
+  FontFamily,
+};

@@ -24,6 +24,8 @@ pub mod profiling;
 pub mod render;
 pub mod runtime;
 pub mod runtimes;
+#[cfg(feature = "text-layout")]
+pub mod text;
 pub mod util;
 
 #[cfg(any(
