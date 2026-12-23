@@ -2,6 +2,8 @@
 
 mod font;
 mod geometry;
+#[cfg(feature = "text-markup")]
+mod markup;
 mod metrics;
 mod shaping;
 mod spans;

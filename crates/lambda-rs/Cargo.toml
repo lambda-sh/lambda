@@ -91,8 +91,9 @@ with-wgpu-gl=["with-wgpu", "lambda-rs-platform/wgpu-with-gl"]
 
 # ---------------------------------- TEXT -------------------------------------
 
-text = ["text-layout"]
+text = ["text-layout", "text-markup"]
 text-layout = ["lambda-rs-platform/text-shaping"]
+text-markup = ["text-layout"]
 
 # -------------------------------- PROFILING ----------------------------------
 

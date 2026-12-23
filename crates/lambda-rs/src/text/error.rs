@@ -46,6 +46,14 @@ pub enum TextError {
     /// Requirement violated by the supplied value.
     reason: String,
   },
+  /// A tag violates the grammar or nesting limit of the markup parser.
+  #[cfg(feature = "text-markup")]
+  InvalidMarkup {
+    /// Byte of the offending opening bracket in the original markup.
+    byte: usize,
+    /// Description of the malformed or unmatched tag without source text.
+    reason: String,
+  },
   /// Layout cannot produce a complete, representable result.
   LayoutFailed {
     /// Affected byte range in the visible text.
@@ -117,6 +125,10 @@ impl fmt::Display for TextError {
         }
         return write!(formatter, "invalid {field} {value}: {reason}");
       }
+      #[cfg(feature = "text-markup")]
+      Self::InvalidMarkup { byte, reason } => {
+        return write!(formatter, "invalid markup at byte {byte}: {reason}");
+      }
       Self::LayoutFailed { bytes, reason } => {
         return write!(formatter, "layout failed at bytes {bytes:?}: {reason}");
       }
@@ -144,6 +156,8 @@ impl Error for TextError {
   fn source(&self) -> Option<&(dyn Error + 'static)> {
     match self {
       Self::FontIo { cause, .. } => return Some(cause),
+      #[cfg(feature = "text-markup")]
+      Self::InvalidMarkup { .. } => return None,
       Self::InvalidFont { .. }
       | Self::InvalidBoundary { .. }
       | Self::InvalidRange { .. }

@@ -7,6 +7,8 @@ mod error;
 mod font;
 mod geometry;
 mod layout;
+#[cfg(feature = "text-markup")]
+mod markup;
 mod shaping;
 mod span;
 mod wrapping;

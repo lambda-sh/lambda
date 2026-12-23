@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:36:13Z"
-version: "0.1.73"
+last_updated: "2026-12-23T23:36:54Z"
+version: "0.1.74"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "960db394f76dde469b79f816353107e45b75d9e4"
+repo_commit: "b243cbc8b11e36ec53ff7be25c3da34da7da8167"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -181,7 +181,8 @@ Usage examples
 
 All `lambda-rs` text features default to **off in debug and release**.
 
-- `text` (umbrella) enables `text-layout`. Its cost comes from that member.
+- `text` (umbrella) enables `text-layout` and `text-markup`. Its cost
+  comes from those members.
 - `text-layout` enables `lambda::text` and platform `text-shaping`.
   Applications can group font styles, shape literal text or typed spans
   with fallback, set the language and direction, wrap at word or
@@ -193,14 +194,14 @@ All `lambda-rs` text features default to **off in debug and release**.
   Picking and selection use these indices without reshaping text.
   Clones share the layout, paint and original font storage. Recoloring
   a nonempty range copies only the per-glyph paint.
+- `text-markup` enables `text-layout` and adds `build_markup`. Parsing
+  styled strings takes CPU time and temporary span storage on request.
+  Ordinary strings and typed spans bypass the parser.
 
 The [GPU text specification](specs/rendering/text-rendering.md) proposes
-two more members of `text`, both off by default in debug and release.
-
-| Feature          | Composition and behavior                                                 | Runtime cost                                       |
-| ---------------- | ------------------------------------------------------------------------ | -------------------------------------------------- |
-| `text-rendering` | Bitmap and SDF draws via `text-layout` and platform `text-rasterization` | Batch preparation, device caches, uploads and draws |
-| `text-markup`    | Parse formatted strings into spans via `text-layout`                     | Parsing and span storage on request                 |
+adding `text-rendering` to `text`, off by default in debug and release.
+It would combine `text-layout` and platform `text-rasterization`, with
+costs for batch preparation, device caches, uploads and draws.
 
 The proposed renderer chooses bitmaps for screen and anchored text and signed
 distance fields (SDFs) for 2D world text. The proposed combination of
@@ -1085,6 +1086,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.74 (2026-12-23) — Document the optional text markup parser.
 - 0.1.73 (2026-12-23) — Describe typed spans and the cost of recoloring a layout.
 - 0.1.72 (2026-12-23) — Document retained caret and selection geometry.
 - 0.1.71 (2026-12-23) — Describe text alignment and ink measurements.

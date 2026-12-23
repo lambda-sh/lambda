@@ -725,6 +725,38 @@ impl Glyph {
 mod tests {
   use super::*;
 
+  /// Verifies color conversion and restoration against linear typed input.
+  ///
+  /// # Panics
+  /// Panics on wrong alpha, transfer function, nesting or default paint.
+  #[cfg(feature = "text-markup")]
+  #[test]
+  fn markup_preserves_linear_alpha_and_restores_outer_paint() {
+    let font = crate::text::Font::from_bytes(include_bytes!(
+      "../../assets/fonts/latin-variable.ttf"
+    ))
+    .unwrap();
+    let builder = TextLayoutBuilder::new(&FontFamily::new(&font), 16.0);
+    let parsed = builder
+      .build_markup("[color=#800aff40]A[color=#FF0000]B[/color]C[/color]D")
+      .unwrap();
+    let outer = [0.2158605, 0.00303527, 1.0, 64.0 / 255.0];
+    let typed = builder
+      .build_spans(&[
+        TextSpan::new("A").with_color(outer),
+        TextSpan::new("B").with_color([1.0, 0.0, 0.0, 1.0]),
+        TextSpan::new("C").with_color(outer),
+        TextSpan::new("D"),
+      ])
+      .unwrap();
+    assert_eq!(parsed.paint.len(), 4);
+    for (actual, expected) in parsed.paint.iter().zip(typed.paint.iter()) {
+      for (component, reference) in actual.iter().zip(expected) {
+        assert!((component - reference).abs() < 0.000001);
+      }
+    }
+  }
+
   /// Confirms that repainting never detaches immutable layout storage.
   ///
   /// # Panics
