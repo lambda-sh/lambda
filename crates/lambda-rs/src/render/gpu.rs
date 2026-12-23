@@ -111,14 +111,19 @@ impl Gpu {
 
   /// Submit command buffers to the GPU queue.
   ///
-  /// The submitted buffers are executed in order. This method does not block;
-  /// use fences or map callbacks for synchronization.
+  /// The queue executes buffers in order without blocking the caller.
+  /// This method logs rejected submissions.
+  ///
+  /// # Arguments
+  /// - `buffers` - Owned command buffers recorded for this device.
   #[inline]
   pub fn submit<I>(&self, buffers: I)
   where
     I: IntoIterator<Item = platform::command::CommandBuffer>,
   {
-    self.inner.submit(buffers);
+    if !self.inner.submit(buffers) {
+      logging::error!("The graphics queue rejected the command buffers");
+    }
   }
 
   /// Check if the GPU supports the given sample count for a texture format.

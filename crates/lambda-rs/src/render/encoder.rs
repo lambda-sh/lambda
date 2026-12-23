@@ -244,10 +244,17 @@ impl Prepared {
     let device = context.gpu().platform();
     #[cfg(feature = "profiling-render")]
     let phase = CheckedPhase::begin("render.submit", device);
-    device.submit(std::iter::once(self.buffer));
+    let accepted = device.submit(std::iter::once(self.buffer));
+    #[cfg(feature = "profiling-render")]
+    phase.finish()?;
+    if !accepted {
+      return Err(super::RenderError::Configuration(
+        "The graphics queue rejected the command buffers".into(),
+      ));
+    }
+
     #[cfg(feature = "profiling-render")]
     {
-      phase.finish()?;
       if let Some(mut batch) = self.batch {
         batch.submitted = true;
       }

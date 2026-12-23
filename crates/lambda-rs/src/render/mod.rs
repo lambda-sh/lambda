@@ -627,6 +627,22 @@ impl RenderContext {
       .view_ref();
   }
 
+  /// Submit queued uploads even if a render pass cannot run.
+  ///
+  /// # Returns
+  /// Success if no transfer was needed or the queue accepted the uploads.
+  ///
+  /// # Errors
+  /// Reports transfer submission failure without presenting a frame.
+  pub(crate) fn flush_uploads(&self) -> Result<(), RenderError> {
+    return self
+      .gpu
+      .platform()
+      .try_flush_pending_uploads()
+      .map(|_| ())
+      .map_err(|message| RenderError::Configuration(message.into()));
+  }
+
   /// Render one command list and report whether it reached presentation.
   ///
   /// # Arguments
@@ -647,7 +663,7 @@ impl RenderContext {
     // Components can queue writes before handing us the command list.
     // On an early exit there is no command buffer to carry those writes.
     if commands.is_empty() || self.size.0 == 0 || self.size.1 == 0 {
-      self.gpu.platform().flush_pending_uploads();
+      self.flush_uploads()?;
       return Ok(false);
     }
     return self.submit_commands(commands).inspect_err(|_| {
@@ -1857,6 +1873,10 @@ mod tests {
 
   /// End-to-end GPU test that renders into both "surface-style" and offscreen
   /// passes without requiring an actual window/surface.
+  ///
+  /// # Panics
+  /// Fails on invalid resource bindings, incomplete immediate data, rejected
+  /// submissions, mismatched profiling data or missed upload flushes.
   #[test]
   fn render_context_builder_renders_surface_and_offscreen_passes() {
     use std::num::NonZeroU64;
@@ -1901,6 +1921,13 @@ mod tests {
       viewport::ViewportBuilder,
     };
 
+    /// Compile the vertex offset and uniform color stages for this pass.
+    ///
+    /// # Returns
+    /// The vertex and fragment shaders sharing the test pipeline.
+    ///
+    /// # Panics
+    /// Fails if either inline shader cannot compile.
     fn compile_shaders(
     ) -> (crate::render::shader::Shader, crate::render::shader::Shader) {
       let vs_source = r#"
@@ -1910,12 +1937,11 @@ mod tests {
         layout(location = 0) in vec3 a_pos;
 
         layout(push_constant) uniform Immediates {
-          vec4 v;
-        } imms;
+          vec4 offset;
+        } data;
 
         void main() {
-          // Reference immediates to keep push constants alive.
-          gl_Position = vec4(a_pos, 1.0) + imms.v * 0.0;
+          gl_Position = vec4(a_pos + data.offset.xyz, 1.0);
         }
       "#;
 
@@ -2202,8 +2228,17 @@ mod tests {
       )
       .expect("encode headless surface pass");
 
-    // Encode an offscreen pass as well.
+    // Exercise a partial position update through the command list. The
+    // platform readback test checks the resulting layout transitions.
     let offscreen_commands = vec![
+      RenderCommand::SetPipeline {
+        pipeline: pipeline_id,
+      },
+      RenderCommand::Immediates {
+        pipeline: pipeline_id,
+        offset: 4,
+        bytes: vec![0.125_f32.to_bits()],
+      },
       RenderCommand::SetPipeline {
         pipeline: pipeline_id,
       },

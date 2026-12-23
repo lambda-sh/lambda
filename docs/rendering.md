@@ -3,13 +3,13 @@ title: "Lambda RS Rendering Guide"
 document_id: "rendering-guide-2025-09-24"
 status: "living"
 created: "2025-09-24T00:00:00Z"
-last_updated: "2026-12-21T02:58:05Z"
-version: "0.2.1"
+last_updated: "2026-12-22T21:46:00Z"
+version: "0.3.0"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "29.0.0"
+wgpu_version: "31.0.1"
 shader_backend_default: "naga"
-winit_version: "0.29.15"
-repo_commit: "b4e0f9a34bfcfb30dfd703dfcb2bc7dd5bbc5970"
+winit_version: "0.30.13"
+repo_commit: "c65ec6aac41ba32aae2e43a0377c62886a910a65"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "rendering", "wgpu", "shaders", "pipelines"]
@@ -17,227 +17,325 @@ tags: ["guide", "rendering", "wgpu", "shaders", "pipelines"]
 
 # Lambda RS Rendering Guide (wgpu backend)
 
-This guide shows how to build windows, compile shaders, create pipelines,
-upload vertex data, and submit draw commands using Lambda RS with the wgpu
-backend (default).
+Start with the [minimal application][minimal] to let Lambda manage a window,
+or use the [direct example][direct] to control redraw and shutdown yourself.
+The [render demos][demos] show how to draw, resize and handle input.
 
-The examples below mirror the code in `crates/lambda-rs/examples/` and are
-intended as a concise reference.
+## Dependency migration
+
+The [platform manifest][manifest] and [lockfile][lock] pin the following
+stable releases. The [workspace toolchain](../rust-toolchain.toml) stays on
+Rust 1.100.1 with the 2021 edition.
+
+| Dependency | Previous | Current | Upstream changes                   |
+| ---------- | -------- | ------- | ---------------------------------- |
+| `winit`    | 0.29.15  | 0.30.13 | [Windowing release notes][winit]   |
+| `wgpu`     | 29.0.0   | 31.0.1  | [Graphics release notes][graphics] |
+| `naga`     | 29.0.0   | 31.0.1  | [Shader release notes][graphics]   |
+
+### Windowing and input
+
+- **winit 0.30** dispatches events through `ApplicationHandler`. Lambda
+  creates the window and renderer on the [first resume][resume]. Further
+  resumes reuse both and preserve component state. Applications using
+  `ApplicationRuntimeBuilder` keep their existing setup.
+- **Direct callers** must [move window creation into the loop](#direct-windows)
+  and handle its result. The surface holds a shared window reference until
+  the surface is released.
+- **Keyboard input** still uses `lambda::events::VirtualKey` and physical
+  keys such as `VirtualKey::KeyD`. Raw `KeyCode` values from winit 0.29
+  have a different Rust type. Use Lambda's alias throughout the application
+  or update a separate winit integration to the same version.
+- **X11** now resolves `x11-dl` 2.21.0. The older 2.19.1 loader aborted
+  during window startup under the Linux virtual display used for testing.
+
+### Rendering and profiling
+
+- **wgpu 29 patches** fixed binding updates and builds with individual
+  backends. Lambda still binds buffers by slot. **wgpu 30** makes vertex
+  buffer layouts optional per slot. Lambda fills each declared slot without
+  changing attribute offsets or vertex and instance step modes.
+- **wgpu 30** adds surface color space selection and moves presentation
+  [onto the queue][present]. Lambda keeps automatic color space selection,
+  prefers sRGB formats, and retains the queue used to configure the surface.
+  `Frame::present()` still consumes the frame. Patches address Vulkan
+  presentation, acquisition leaks, device loss and Metal sRGB output.
+- **wgpu 31** adds default queue settings, limit buckets, texture binding
+  view dimensions and channel swizzles. Lambda requests the adapter's
+  limits, uses its default queue, keeps automatic view selection and
+  leaves channels in their original order. The new sRGB predicate stays
+  behind `TextureFormat::is_srgb`. Automatic alpha selection accommodates
+  Metal's premultiplied alpha support.
+- **Immediate data** must cover the shader's required region before a draw.
+  Lambda preserves the old zero initialization when a pass first binds
+  a layout or changes layouts. Rebinding the same layout preserves writes.
+- **Submission** can return no index in wgpu 31. Lambda reports native
+  rejection through `try_render`, skips presentation and discards pending
+  timing samples for that submission. Browser WebGPU normally omits the
+  index. The 31.0.1 patch corrects dependency bounds in `wgpu-sync`.
+- **Readback** uses [fallible mapped ranges][mapping] with the requested
+  access mode. Lambda drops views before unmapping and returns failed
+  leases to the timestamp pool. Pass and draw timings remain optional.
+  An unavailable measurement has no duration.
+
+### Shader compilation
+
+- **naga 30** moves shared types into `naga-types` and tightens integer
+  interpolation checks. Use explicit flat interpolation on both sides of
+  a stage boundary. An ordinary integer vertex attribute is a separate
+  input and needs no edit for this change.
+- **naga 31** boxes validation errors, checks a capability for linear
+  interpolation and requires an explicit extension for WGSL double
+  precision. Lambda keeps GLSL validation and SPIR-V 1.5 generation for
+  vertex, fragment and compute shaders. The platform retains WGSL support.
+  Both processing paths use the same naga version.
+
+For example, replace these implicit integer varyings in the respective
+shader files.
+
+```glsl
+// Vertex shader
+layout(location = 0) out int index;
+// Fragment shader
+layout(location = 0) in int index;
+```
+
+Keep the location and type identical across the two stages.
+
+```glsl
+// Vertex shader
+layout(location = 0) flat out int index;
+// Fragment shader
+layout(location = 0) flat in int index;
+```
+
+In WGSL, specify `@interpolate(flat)` on the matching integer varyings.
 
 ## Prerequisites
 
-- Rust 1.100.1 or newer. The [workspace toolchain](../rust-toolchain.toml)
-  selects Rust 1.100.1 for repository builds.
-- Run `scripts/setup.sh` once (git hooks, git-lfs)
-- Build: `cargo build --workspace`
-- Test: `cargo test --workspace`
+Run `scripts/setup.sh` once for the hooks and Git LFS. From the workspace
+root, build the examples and run one application at a time on a desktop.
+
+```sh
+cargo build --locked -p lambda-rs --examples
+cargo run --locked -p lambda-rs --example minimal
+cargo run --locked -p lambda-rs --example direct_window
+```
 
 ## Features and Backends
 
-Lambda uses `wgpu` by default. You can select specific platform backends via
-crate features:
+`with-wgpu` is enabled by default. Backend features add support to the
+build. At runtime the default desktop instance considers Vulkan, Metal
+and DirectX 12 according to the host. See the [feature catalog][features]
+for aliases and the [backend checks](WGPU.md) for explicit GL selection.
+Lambda uses naga for shaders. The migration adds no Cargo features.
 
-- `with-wgpu` (default)
-- `with-wgpu-vulkan`, `with-wgpu-metal`, `with-wgpu-dx12`, `with-wgpu-gl`
-- Optional shader backends: `with-shaderc`,
-  `with-shaderc-build-from-source`
+## Runtime and window
 
-In your `Cargo.toml` (consumer project):
+Configure the window before running the application. The runtime creates
+the native resources on the main thread when the display becomes active.
 
-```toml
-[dependencies]
-lambda-rs = { path = "crates/lambda-rs", features = ["with-wgpu-metal"] }
-```
-
-## Runtime + Window
-
-Create a windowed runtime and start it:
-
-```rust
+```rust,no_run
 use lambda::{runtime::start_runtime, runtimes::ApplicationRuntimeBuilder};
 
 fn main() {
-  let runtime = ApplicationRuntimeBuilder::new("Minimal App")
-    .with_window_configured_as(|w| w.with_dimensions(800, 600).with_name("Window"))
+  let application = ApplicationRuntimeBuilder::new("Minimal App")
+    .with_window_configured_as(|window| {
+      return window.with_dimensions(800, 600).with_name("Window");
+    })
     .build();
 
-  start_runtime(runtime);
+  start_runtime(application);
 }
 ```
 
-## Components: lifecycle and events
+`start_runtime` logs the result. To handle failures directly, import
+`lambda::runtime::Runtime` and call `application.run()?` instead.
 
-Implement `Component` to receive events and render access:
+### Direct windows
 
-```rust
-use lambda::{
-  component::Component,
-  events::{Events, WindowEvent},
-  render::{command::RenderCommand, RenderContext},
+Previously, `WindowBuilder::new().build(&mut event_loop)` returned a
+window before the loop started. Now, call `build(context)` inside
+`run_window_loop`. The initializer returns owned state once. The event
+handler borrows that state and can request shutdown through `context.exit()`.
+
+```rust,no_run
+use lambda::render::window::{
+  run_window_loop, WindowBuilder, WindowLoopEvent,
 };
 
-#[derive(Default)]
-struct MyComponent { width: u32, height: u32 }
-
-impl Component<(), String> for MyComponent {
-  fn on_attach(&mut self, _rc: &mut RenderContext) -> Result<(), String> { Ok(()) }
-  fn on_detach(&mut self, _rc: &mut RenderContext) -> Result<(), String> { Ok(()) }
-
-  fn on_event(&mut self, e: Events) -> Result<(), String> {
-    if let Events::Window { event: WindowEvent::Resize { width, height }, .. } = e {
-      self.width = width; self.height = height;
-    }
-    Ok(())
-  }
-
-  fn on_update(&mut self, _dt: &std::time::Duration) -> Result<(), String> { Ok(()) }
-
-  fn on_render(&mut self, _rc: &mut RenderContext) -> Vec<RenderCommand> {
-    Vec::new()
-  }
-}
-```
-
-Attach your component via the builder’s `with_component` method.
-
-## Shaders (GLSL via Naga)
-
-Compile GLSL into SPIR-V at runtime using the default Naga backend:
-
-```rust
-use lambda::render::shader::{Shader, ShaderBuilder, ShaderKind, VirtualShader};
-
-let vs_src = VirtualShader::Source {
-  source: include_str!("../assets/shaders/triangle.vert").to_string(),
-  kind: ShaderKind::Vertex,
-  name: "triangle".into(),
-  entry_point: "main".into(),
-};
-let fs_src = VirtualShader::Source {
-  source: include_str!("../assets/shaders/triangle.frag").to_string(),
-  kind: ShaderKind::Fragment,
-  name: "triangle".into(),
-  entry_point: "main".into(),
-};
-
-let mut shader_builder = ShaderBuilder::new();
-let vs: Shader = shader_builder.build(vs_src);
-let fs: Shader = shader_builder.build(fs_src);
-```
-
-## Render Pass
-
-Create a pass with a clear color:
-
-```rust
-use lambda::render::render_pass::RenderPassBuilder;
-use lambda_platform::wgpu::types as wgpu;
-
-let pass = RenderPassBuilder::new()
-  .with_clear_color(wgpu::Color { r: 0.02, g: 0.02, b: 0.06, a: 1.0 })
-  .build(
-    render_context.gpu(),
-    render_context.surface_format(),
-    render_context.depth_format(),
+fn main() -> Result<(), String> {
+  return run_window_loop(
+    |context| {
+      return WindowBuilder::new()
+        .with_name("Direct window")
+        .with_dimensions(640, 480)
+        .build(context);
+    },
+    |window, context, event| {
+      match event {
+        WindowLoopEvent::Resumed => window.redraw(),
+        WindowLoopEvent::RedrawRequested | WindowLoopEvent::CloseRequested => {
+          context.exit();
+        }
+        _ => {}
+      }
+      return Ok(());
+    },
   );
+}
 ```
 
-## Vertex Data: Mesh and Buffer
+This example closes after its first redraw. For continuous rendering,
+create a `RenderContext` after the window in the initializer, retain both
+in the returned state and draw on `RedrawRequested`. Request another redraw
+as needed. Pause presentation on `Suspended` and resume on `Resumed`.
+The borrowed `WindowContext` is valid only during its callback. The loop
+returns setup, callback or event loop errors to the caller.
 
-Build a mesh and upload to GPU:
+### Components and events
+
+Use `with_component` for applications with automatic dispatch. Set the
+component's event mask and implement the matching callbacks. The
+[triangle component][triangle] demonstrates window and keyboard events.
+Components attach once after renderer creation. A startup failure prevents
+updates and draws. Shutdown detaches each successfully attached component
+once and retains the first error.
+
+The runtime preserves `Poll`, `Wait` and `WaitUntil`. It paces continuous
+polling at 60 Hz while presentation is unavailable. Independent offscreen
+work and frame limits can continue while a window is hidden.
+
+## Shaders
+
+Choose `VirtualShader::File` for a path or `VirtualShader::Source` for
+inline GLSL. `ShaderBuilder::try_build` returns a diagnostic containing
+the name, stage and entry point. `build` remains available for trusted
+shaders and panics on compilation failure.
+
+```rust
+use lambda::render::shader::{ShaderBuilder, ShaderKind, VirtualShader};
+
+fn main() -> Result<(), String> {
+  let shader = ShaderBuilder::new().try_build(VirtualShader::Source {
+    name: "solid".into(),
+    kind: ShaderKind::Fragment,
+    entry_point: "main".into(),
+    source: r#"#version 450
+      layout(location = 0) out vec4 color;
+      void main() { color = vec4(1.0); }"#.into(),
+  })?;
+
+  assert!(!shader.binary().is_empty());
+  return Ok(());
+}
+```
+
+## Render passes and vertex data
+
+Build attachments against the same context as the pipeline. Supply clear
+colors as normalized red, green, blue and alpha values.
+
+```rust
+use lambda::render::{render_pass::RenderPassBuilder, RenderContext, ResourceId};
+
+fn attach_pass(context: &mut RenderContext) -> ResourceId {
+  let pass = RenderPassBuilder::new()
+    .with_clear_color([0.02, 0.02, 0.06, 1.0])
+    .build(
+      context.gpu(),
+      context.surface_format(),
+      context.depth_format(),
+    );
+  return context.attach_render_pass(pass);
+}
+```
+
+The [immediates demo][immediates] builds a mesh with positions, normals
+and colors. Each vertex attribute identifies a shader location, storage
+format and byte offset. Use `BufferBuilder::build_from_mesh(mesh, gpu)`
+to upload the mesh and `with_buffer` to add its layout to the pipeline.
+The [indexed example][indexed] binds multiple buffers in declaration order.
+The [instancing example][instances] advances an instance buffer once per
+instance.
+
+## Pipelines and immediate data
+
+Use `RenderPipelineBuilder::with_immediate_data` to declare the size in
+bytes. A four-component float vector followed by a four-by-four float
+matrix occupies 80 bytes. Bind the pipeline and supply
+`RenderCommand::Immediates` with a four-byte aligned byte offset and
+a vector of 32-bit words. Pass all 20 words to initialize this example
+in one command. See the [uniform buffer demo][uniforms] for the same
+transform in a bind group.
+
+## Submitting draw commands
+
+Record pipeline, viewport, scissor, buffer and immediate state inside
+the pass. A component returns the list from `on_render`. A direct caller
+submits the list through `RenderContext::try_render`.
 
 ```rust
 use lambda::render::{
-  buffer::BufferBuilder,
-  mesh::MeshBuilder,
-  vertex::{VertexAttribute, VertexElement},
-  ColorFormat,
+  command::RenderCommand, viewport::ViewportBuilder, ResourceId,
 };
 
-let mut mesh = MeshBuilder::new();
-// Push vertices by builder; positions/colors shown
-// ... populate mesh ...
-
-let attrs = vec![
-  VertexAttribute { location: 0, offset: 0, element: VertexElement { format: ColorFormat::Rgb32Sfloat, offset: 0 }},
-  VertexAttribute { location: 2, offset: 0, element: VertexElement { format: ColorFormat::Rgb32Sfloat, offset: 24}},
-];
-mesh = mesh.with_attributes(attrs).build();
-
-let vbo = BufferBuilder::build_from_mesh(&mesh, &mut render_context)
-  .expect("failed to create VBO");
-```
-
-## Pipeline + Push Constants
-
-Create a pipeline, with optional push constants:
-
-```rust
-use lambda::render::pipeline::{BlendMode, RenderPipelineBuilder, PipelineStage};
-
-let pipeline = RenderPipelineBuilder::new()
-  // Pipelines default to opaque (no blending). Opt in for transparent geometry:
-  // .with_blend(BlendMode::AlphaBlending)
-  .with_push_constant(PipelineStage::VERTEX, 64) // size in bytes
-  .with_buffer(vbo, mesh.attributes().to_vec())
-  .build(&mut render_context, &pass, &vs, Some(&fs));
-
-let pipeline_id = render_context.attach_pipeline(pipeline);
-let pass_id = render_context.attach_render_pass(pass);
-```
-
-## Viewport and Scissor
-
-```rust
-use lambda::render::viewport::ViewportBuilder;
-
-let vp = ViewportBuilder::new().build(width, height);
-```
-
-## Submitting Draw Commands
-
-Important: All state (pipeline, viewport, scissors, buffers, push constants,
-draw) must be recorded inside a render pass.
-
-```rust
-use lambda::render::command::RenderCommand as RC;
-
-let cmds = vec![
-  RC::BeginRenderPass { render_pass: pass_id, viewport: vp.clone() },
-  RC::SetPipeline { pipeline: pipeline_id },
-  RC::SetViewports { start_at: 0, viewports: vec![vp.clone()] },
-  RC::SetScissors  { start_at: 0, viewports: vec![vp.clone()] },
-  RC::BindVertexBuffer { pipeline: pipeline_id, buffer: 0 },
-  RC::PushConstants { pipeline: pipeline_id, stage: PipelineStage::VERTEX, offset: 0, bytes: vec![0u32; 16] },
-  RC::Draw { vertices: 0..3 },
-  RC::EndRenderPass,
-];
-
-render_context.render(cmds);
-```
-
-## Resizing
-
-When you receive a window resize event, the runtime already reconfigures the
-surface; your component can track width/height for viewport setup:
-
-```rust
-if let Events::Window { event: WindowEvent::Resize { width, height }, .. } = e {
-  self.width = width; self.height = height;
+fn triangle(
+  pass: ResourceId,
+  pipeline: ResourceId,
+  size: (u32, u32),
+) -> Vec<RenderCommand> {
+  let viewport = ViewportBuilder::new().build(size.0, size.1);
+  return vec![
+    RenderCommand::BeginRenderPass { render_pass: pass, viewport },
+    RenderCommand::SetPipeline { pipeline },
+    RenderCommand::BindVertexBuffer { pipeline, buffer: 0 },
+    RenderCommand::Draw { vertices: 0..3, instances: 0..1 },
+    RenderCommand::EndRenderPass,
+  ];
 }
 ```
 
-## Notes and Tips
+This list assumes a pipeline with one vertex buffer and no required bind
+groups. A successful `true` result means Lambda called present. Empty
+lists and offscreen-only passes return `false`. An offscreen-only list
+skips surface acquisition and presentation. The [multipass demo][offscreen]
+samples the offscreen texture in a subsequent surface pass.
 
-- The engine enables `wgpu::Features::PUSH_CONSTANTS` for convenience.
-  If your adapter doesn’t support push constants, consider a uniform buffer
-  fallback.
-- Shaders are compiled from GLSL via Naga; you can switch to `shaderc` with
-  the feature flag `with-shaderc`.
-- All examples live under `crates/lambda-rs/examples/` and are runnable via:
-  `cargo run -p lambda-rs --example <name>`
+## Resizing
+
+`Window::dimensions()` reports the original logical request. Use
+`RenderContext::surface_size()` for physical pixels. The runtime handles
+surface resize before notifying components. Rebuild viewports from the
+current drawable size and skip presentation while either dimension is zero.
+Direct loops receive physical dimensions in `WindowLoopEvent::Resized`.
+
+Lambda retries acquisition once after an outdated configuration or lost
+surface. It recreates a lost surface using the existing window. Suboptimal
+frames remain usable. Timeouts, occlusion and validation failures remain
+distinct so applications can handle them separately.
 
 ## Changelog
 
+- 2026-12-22 (v0.3.0) — Document the active window lifecycle, graphics
+  and shader upgrades, caller changes and tested examples.
 - 2026-12-21 (v0.2.1) — Update the compiler prerequisite and link the
   pinned workspace toolchain.
+
+[minimal]: ../crates/lambda-rs/examples/minimal.rs
+[direct]: ../crates/lambda-rs/examples/direct_window.rs
+[demos]: ../demos/README.md
+[manifest]: ../crates/lambda-rs-platform/Cargo.toml
+[lock]: ../Cargo.lock
+[features]: features.md#lambda-rs
+[triangle]: ../demos/render/src/bin/triangle.rs
+[immediates]: ../demos/render/src/bin/immediates.rs
+[indexed]: ../demos/render/src/bin/indexed_multi_vertex_buffers.rs
+[instances]: ../demos/render/src/bin/instanced_quads.rs
+[uniforms]: ../demos/render/src/bin/uniform_buffer_triangle.rs
+[offscreen]: ../demos/render/src/bin/offscreen_post.rs
+[winit]: https://docs.rs/winit/0.30.13/winit/changelog/v0_30/index.html
+[resume]: https://docs.rs/winit/0.30.13/winit/application/trait.ApplicationHandler.html#tymethod.resumed
+[graphics]: https://github.com/gfx-rs/wgpu/blob/v31.0.1/CHANGELOG.md
+[present]: https://docs.rs/wgpu/31.0.1/wgpu/struct.Queue.html#method.present
+[mapping]: https://github.com/gfx-rs/wgpu/blob/v31.0.1/wgpu/src/api/buffer.rs

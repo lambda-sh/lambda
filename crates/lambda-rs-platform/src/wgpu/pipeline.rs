@@ -262,7 +262,11 @@ impl ShaderModule {
 /// Wrapper around `wgpu::PipelineLayout`.
 #[derive(Debug)]
 pub struct PipelineLayout {
+  /// Native layout shared with every pipeline built from it.
   raw: wgpu::PipelineLayout,
+  /// Size of the contiguous immediate data region in bytes.
+  immediate_size: u32,
+  /// Optional diagnostic label.
   label: Option<String>,
 }
 
@@ -407,6 +411,16 @@ impl<'a> PipelineLayoutBuilder<'a> {
   }
 
   /// Build the layout.
+  ///
+  /// # Arguments
+  /// - `gpu` - Device that owns the bind group layouts.
+  ///
+  /// # Returns
+  /// A layout with a single aligned immediate data region.
+  ///
+  /// # Panics
+  /// Debug builds reject gaps or misaligned ranges. Device validation can
+  /// reject layouts that exceed the requested limits.
   pub fn build(self, gpu: &Gpu) -> PipelineLayout {
     let layouts_raw: Vec<Option<&wgpu::BindGroupLayout>> = self
       .layouts
@@ -456,6 +470,7 @@ declaring immediate ranges as a single contiguous span starting at 0."
     }
     return PipelineLayout {
       raw,
+      immediate_size,
       label: self.label,
     };
   }
@@ -515,7 +530,11 @@ mod immediate_size_tests {
 /// Wrapper around `wgpu::RenderPipeline`.
 #[derive(Debug)]
 pub struct RenderPipeline {
+  /// Native pipeline for the selected shaders and attachments.
   raw: wgpu::RenderPipeline,
+  /// Layout identity and byte count for passes using immediate data.
+  pub(super) immediate_layout: Option<(wgpu::PipelineLayout, u32)>,
+  /// Optional diagnostic label.
   label: Option<String>,
 }
 
@@ -533,7 +552,8 @@ impl RenderPipeline {
 /// Builder for creating a graphics render pipeline.
 pub struct RenderPipelineBuilder<'a> {
   label: Option<String>,
-  layout: Option<&'a wgpu::PipelineLayout>,
+  /// Explicit layout used to initialize immediate data, if requested.
+  layout: Option<&'a PipelineLayout>,
   vertex_buffers: Vec<VertexBufferLayoutDesc>,
   cull_mode: CullingMode,
   color_target_format: Option<wgpu::TextureFormat>,
@@ -570,8 +590,14 @@ impl<'a> RenderPipelineBuilder<'a> {
   }
 
   /// Use the provided pipeline layout.
+  ///
+  /// # Arguments
+  /// - `layout` - Layout borrowed until the pipeline is built.
+  ///
+  /// # Returns
+  /// The builder with explicit resource and immediate bindings.
   pub fn with_layout(mut self, layout: &'a PipelineLayout) -> Self {
-    self.layout = Some(layout.raw());
+    self.layout = Some(layout);
     return self;
   }
 
@@ -687,6 +713,18 @@ impl<'a> RenderPipelineBuilder<'a> {
   }
 
   /// Build the render pipeline from provided shader modules.
+  ///
+  /// # Arguments
+  /// - `gpu` - Device that owns the shader modules and layouts.
+  /// - `vertex_shader` - Vertex stage with a `main` entry point.
+  /// - `fragment_shader` - Optional fragment stage with a `main` entry point.
+  ///
+  /// # Returns
+  /// A pipeline retaining the original vertex slots and immediate layout.
+  ///
+  /// # Panics
+  /// Unhandled device validation errors can reject incompatible shaders,
+  /// layouts or attachments.
   pub fn build(
     self,
     gpu: &Gpu,
@@ -715,14 +753,13 @@ impl<'a> RenderPipelineBuilder<'a> {
       step_modes.push(buffer_desc.step_mode);
     }
     // Now build layouts referencing the stable storage in `attr_storage`.
-    let mut vbl: Vec<wgpu::VertexBufferLayout<'_>> = Vec::new();
-    for (i, boxed) in attr_storage.iter().enumerate() {
-      let slice = boxed.as_ref();
-      vbl.push(wgpu::VertexBufferLayout {
-        array_stride: strides[i],
-        step_mode: step_modes[i].to_wgpu(),
-        attributes: slice,
-      });
+    let mut layouts = Vec::with_capacity(attr_storage.len());
+    for (index, attributes) in attr_storage.iter().enumerate() {
+      layouts.push(Some(wgpu::VertexBufferLayout {
+        array_stride: strides[index],
+        step_mode: step_modes[index].to_wgpu(),
+        attributes,
+      }));
     }
 
     let color_targets: Vec<Option<wgpu::ColorTargetState>> =
@@ -746,7 +783,7 @@ impl<'a> RenderPipelineBuilder<'a> {
       module: vertex_shader.raw(),
       entry_point: Some("main"),
       compilation_options: wgpu::PipelineCompilationOptions::default(),
-      buffers: vbl.as_slice(),
+      buffers: &layouts,
     };
 
     let primitive_state = wgpu::PrimitiveState {
@@ -754,7 +791,7 @@ impl<'a> RenderPipelineBuilder<'a> {
       ..wgpu::PrimitiveState::default()
     };
 
-    let layout_ref = self.layout;
+    let layout_ref = self.layout.map(PipelineLayout::raw);
     let raw =
       gpu
         .device()
@@ -773,8 +810,13 @@ impl<'a> RenderPipelineBuilder<'a> {
           cache: None,
         });
 
+    let immediate_layout = self
+      .layout
+      .filter(|layout| layout.immediate_size != 0)
+      .map(|layout| (layout.raw.clone(), layout.immediate_size));
     return RenderPipeline {
       raw,
+      immediate_layout,
       label: self.label,
     };
   }

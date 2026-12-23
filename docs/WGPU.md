@@ -1,116 +1,88 @@
-# WGPU Support Overview
+---
+title: "Lambda graphics backend checks"
+document_id: "wgpu-support-2025-09-24"
+status: "living"
+created: "2025-09-24T04:48:39Z"
+last_updated: "2026-12-22T21:46:00Z"
+version: "0.2.0"
+engine_workspace_version: "2023.1.30"
+wgpu_version: "31.0.1"
+shader_backend_default: "naga"
+winit_version: "0.30.13"
+repo_commit: "c65ec6aac41ba32aae2e43a0377c62886a910a65"
+owners: ["lambda-sh"]
+reviewers: ["engine", "rendering"]
+tags: ["guide", "rendering", "wgpu"]
+---
 
-Lambda now ships with an experimental, opt-in rendering path implemented on top of [`wgpu`](https://github.com/gfx-rs/wgpu). This document walks through the changes introduced, how to enable the new feature, and provides code samples for building wgpu-powered experiences.
+# Lambda graphics backend checks
 
-## Feature Summary
-- Added `wgpu` and `pollster` as optional dependencies of `lambda-rs-platform`, plus new feature flags (`with-wgpu`, `with-wgpu-vulkan`, `with-wgpu-metal`, `with-wgpu-dx12`, `with-wgpu-gl`).
-- Introduced `lambda_platform::wgpu`, a thin wrapper that mirrors the existing gfx-hal builders (instance, surface, GPU, frame acquisition) and exposes the `wgpu` types when the feature is enabled.
-- Exposed `lambda::render::wgpu`, providing a high-level `ContextBuilder` and `RenderContext` so applications can render by issuing closures instead of manually managing swapchains.
-- Added `lambda::runtimes::wgpu::WgpuRuntimeBuilder`, a runtime implementation that integrates the new context with Lambda's existing event loop and component model.
-- Shipped a `wgpu_clear` example demonstrating a minimal runtime-driven wgpu application.
+Lambda uses wgpu and naga by default. See the [rendering guide][guide]
+for the dependency changelist, window lifecycle, GLSL examples and
+render commands. Use the [feature catalog][features] to check backend
+aliases and the cost of optional validation and profiling.
 
-## Enabling WGPU
-1. Opt into the feature on the `lambda` crate:
-   ```bash
-   cargo run --example wgpu_clear --features lambda-rs/with-wgpu
-   ```
-   You can also add the feature in your own `Cargo.toml`:
-   ```toml
-   [dependencies]
-   lambda = { version = "2023.1.30", features = ["with-wgpu"] }
-   ```
-2. Choose a backend feature if you need more control (e.g. `with-wgpu-metal` on macOS).
-3. Recent versions of `wgpu` depend on building `shaderc`; ensure CMake ≥ 3.5 and Ninja are installed. On macOS:
-   ```bash
-   brew install cmake ninja
-   ```
+## Check the active backend
 
-## Key APIs
-### Platform Builders
-```rust
-use lambda_platform::wgpu::{InstanceBuilder, SurfaceBuilder, GpuBuilder};
+Build the [minimal example][minimal] to exercise the default desktop
+adapter and run the [triangle demo][triangle] with validation enabled.
 
-let instance = InstanceBuilder::new()
-  .with_label("Lambda Instance")
-  .build();
-
-let mut surface = SurfaceBuilder::new()
-  .with_label("Lambda Surface")
-  .build(&instance, window_handle)?;
-
-let gpu = GpuBuilder::new()
-  .with_label("Lambda Device")
-  .build(&instance, Some(&surface))?;
+```sh
+cargo run --locked -p lambda-rs --example minimal
+cargo run --locked -p lambda-demos-render --features validation-all --bin triangle
 ```
 
-### Render Context
-```rust
-use lambda::render::wgpu::ContextBuilder;
+The default desktop instance considers Vulkan, Metal and DirectX 12.
+The platform's `InstanceBuilder::with_backends` restricts the candidate
+set. For example, select `Backends::GL` explicitly to test OpenGL.
+Enabling a backend feature alone can leave another adapter selected.
 
-let mut context = ContextBuilder::new()
-  .with_present_mode(wgpu::types::PresentMode::Fifo)
-  .with_texture_usage(wgpu::types::TextureUsages::RENDER_ATTACHMENT)
-  .build(&window)?;
+These tests require a graphics driver. The first selects GL and checks
+the rendered pixels. The second uses a primary backend and checks
+per-draw timings when the device supports them.
 
-context.render(|device, queue, view, encoder| {
-  let mut pass = encoder.begin_render_pass(&wgpu::types::RenderPassDescriptor {
-    label: Some("lambda-wgpu-pass"),
-    color_attachments: &[Some(wgpu::types::RenderPassColorAttachment {
-      view,
-      resolve_target: None,
-      ops: wgpu::types::Operations {
-        load: wgpu::types::LoadOp::Clear(wgpu::types::Color::BLACK),
-        store: true,
-      },
-    })],
-    depth_stencil_attachment: None,
-  });
-  drop(pass);
-});
+```sh
+cargo test --locked -p lambda-rs-platform --features wgpu-with-gl \
+  --lib gl_render_readback -- --ignored --nocapture
+cargo test --locked -p lambda-rs-platform \
+  --features profile-gpu-draw-timestamps \
+  --lib wgpu::gpu::headless::headless_draw_clock \
+  -- --exact --ignored --nocapture
 ```
 
-### Runtime Integration
-```rust
-use lambda::{
-  runtime::start_runtime,
-  runtimes::wgpu::WgpuRuntimeBuilder,
-};
+Check that each command runs one test, prints the expected adapter and
+reports a white reference row. An empty timing list is valid on adapters
+without in-pass timestamps. Lambda still requires immediate data support
+for device creation.
 
-let runtime = WgpuRuntimeBuilder::new("Lambda WGPU App")
-  .with_window_configured_as(|builder| builder.with_dimensions(960, 600))
-  .with_render_callback(|_, _, view, encoder| {
-    let mut pass = encoder.begin_render_pass(&wgpu::types::RenderPassDescriptor {
-      label: Some("lambda-wgpu-clear"),
-      color_attachments: &[Some(wgpu::types::RenderPassColorAttachment {
-        view,
-        resolve_target: None,
-        ops: wgpu::types::Operations {
-          load: wgpu::types::LoadOp::Clear(wgpu::types::Color {
-            r: 0.15,
-            g: 0.25,
-            b: 0.45,
-            a: 1.0,
-          }),
-          store: true,
-        },
-      })],
-      depth_stencil_attachment: None,
-    });
-    drop(pass);
-    Ok(())
-  })
-  .build()?;
+## Migrating platform integrations
 
-start_runtime(runtime);
-```
+Applications normally use `lambda::runtimes::ApplicationRuntimeBuilder`
+or [direct window callbacks][direct]. For code that calls
+`lambda-rs-platform` itself, the following interfaces changed.
 
-## Testing & Examples
-- Unit tests cover builder defaults and error conversions for both platform and render layers (`cargo test --features lambda-rs/with-wgpu`).
-- Run the sample: `cargo run --example wgpu_clear --features lambda-rs/with-wgpu`.
-- If `cargo` fails while compiling `shaderc`, install/update CMake ≥ 3.5 or use a prebuilt shaderc toolchain.
+- `LoopBuilder::build`, `run_forever` and `run_forever_with_policy` return
+  results. Use `run_active` for initialization on first resume.
+  `LoopPublisher::publish_event` returns the undelivered event on failure.
+- Pass properties to `WindowHandleBuilder::new(properties)` and call
+  `build(target)?` on the active loop. Query `target.primary_monitor()`
+  or `target.available_monitors()` inside the callback. The window handle
+  uses shared ownership so a surface can retain the native window.
+- Borrow `Surface` mutably for `acquire_next_frame` so it can remember
+  a lost surface until reconfiguration. `Gpu::submit` returns whether
+  the queue accepted the work. Only present an acquired frame after a
+  successful submission. `try_flush_pending_uploads` distinguishes an idle
+  queue from a failed transfer.
+- `ShaderCompiler::try_compile_into_binary` provides recoverable diagnostics.
+  Use `ShaderBuilder::try_build` in application code.
 
-## Migration Notes
-- Existing gfx-hal paths remain the default; no code changes are required for current applications unless opting into wgpu.
-- The feature set targets wgpu 23.x to align with the current `shaderc` toolchain. Future upgrades may require revisiting dependency versions or enabling wgpu's native shader translation features.
+## Changelog
 
-For further questions or suggestions, please open an issue in the repository.
+- 2026-12-22 (v0.2.0) — Replace the experimental backend instructions
+  with the current defaults, platform changes and explicit driver checks.
+
+[guide]: rendering.md#dependency-migration
+[direct]: rendering.md#direct-windows
+[features]: features.md#lambda-rs
+[minimal]: ../crates/lambda-rs/examples/minimal.rs
+[triangle]: ../demos/render/src/bin/triangle.rs

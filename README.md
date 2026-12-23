@@ -3,13 +3,13 @@ title: "Lambda"
 document_id: "lambda-readme-2020-03-29"
 status: "living"
 created: "2020-03-29T22:00:16Z"
-last_updated: "2026-12-22T18:54:35Z"
-version: "0.1.1"
+last_updated: "2026-12-22T21:46:00Z"
+version: "0.1.2"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "29.0.0"
+wgpu_version: "31.0.1"
 shader_backend_default: "naga"
-winit_version: "0.29.15"
-repo_commit: "f334c48c0362982205b05288e617fcb59a22fc0e"
+winit_version: "0.30.13"
+repo_commit: "c65ec6aac41ba32aae2e43a0377c62886a910a65"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["guide", "installation"]
@@ -73,6 +73,7 @@ on implementing a Rust native UI framework built on top of our rendering engine.
 ## Documentation <a name="documentation"></a>
 
 * [lambda-rs API documentation](https://docs.rs/lambda-rs/2023.1.29/lambda/)
+* [Window and rendering migration guide](./docs/rendering.md#dependency-migration)
 * [Cargo features](./docs/features.md)
 * [Environment variables](./docs/environment-variables.md)
 
@@ -194,9 +195,10 @@ cargo run -p lambda-demos-render --bin immediates
 
 #### Notes
 
-* On windows, you need to run this example with
-`--features lambda-rs/with-vulkan` as the shader used in the example does not work
-in either dx11 or dx12.
+* This demo requires immediate data support. Earlier versions had shader
+  issues with DirectX on Windows. If you encounter one, check the active
+  adapter and try Vulkan. The [graphics backend checks](./docs/WGPU.md)
+  explain how backend selection works.
 
 ### Triangle
 
@@ -294,6 +296,9 @@ all of the build pipelines are configured to run at merge.
 [Creator of Logo](https://github.com/RinniSwift)
 
 ## Changelog
+
+- 2026-12-22 (v0.1.2) — Link the active window and graphics migration
+  guide and clarify adapter selection for the immediates demo.
 
 - 2026-12-22 (v0.1.1) — List the profiler demo separately from the
   minimal window example.

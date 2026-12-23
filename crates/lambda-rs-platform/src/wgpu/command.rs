@@ -108,6 +108,7 @@ impl CommandEncoder {
     let raw = self.raw.begin_render_pass(&desc);
     return super::render_pass::RenderPass {
       raw,
+      immediate_layout: None,
       #[cfg(feature = "profile-gpu-draw-timestamps")]
       timestamps: if retained {
         self.timestamps.as_mut()

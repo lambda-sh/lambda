@@ -37,7 +37,10 @@ use crate::{
   },
   render::{
     targets::surface::SurfaceError,
-    window::WindowBuilder,
+    window::{
+      WindowBuilder,
+      WindowContext,
+    },
     RenderContextBuilder,
     RenderError,
   },
@@ -935,13 +938,12 @@ impl ApplicationRuntime {
   /// `Ok(())` after the event loop returns normally.
   ///
   /// # Errors
-  /// Returns a diagnostic if input validation or renderer setup fails.
+  /// Reports input validation, event loop, window and renderer errors.
   /// After teardown, returns the first component error, even if later
   /// updates succeeded.
   ///
   /// # Panics
-  /// Native window or event loop creation may panic when the platform
-  /// cannot initialize them.
+  /// Some platforms require the main thread for event loop creation.
   fn run_loop(self) -> Result<(), String> {
     let mut remaining_frames = self.frame_limit;
     #[cfg(any(
@@ -962,8 +964,8 @@ impl ApplicationRuntime {
     #[cfg(feature = "input-mapping")]
     validate_input_masks(&mut component_stack)?;
 
-    let mut event_loop = LoopBuilder::new().build();
-    let window = self.window_builder.build(&mut event_loop);
+    let event_loop = LoopBuilder::new().build::<Events>()?;
+    let window_builder = self.window_builder;
 
     let listener_index = build_event_listener_index(&component_stack);
     let mut surface_components = vec![false; component_stack.len()];
@@ -981,23 +983,11 @@ impl ApplicationRuntime {
         .as_ref()
         .is_some_and(|handle| handle.request_draw_timestamps()),
     );
-    let render_context = match renderer.build(&window) {
-      Ok(ctx) => ctx,
-      Err(err) => {
-        let msg = format!("Failed to initialize render context: {}", err);
-        logging::error!("{}", msg);
-        return Err(msg);
-      }
-    };
-    let mut active_render_context = Some(render_context);
     // Only successfully attached components own a live runtime lifecycle.
     let mut attached = Vec::with_capacity(component_stack.len());
 
     let publisher = event_loop.create_event_publisher();
-    publisher.publish_event(Events::Runtime {
-      event: RuntimeEvent::Initialized,
-      issued_at: Instant::now(),
-    });
+    let mut initialized = false;
 
     #[cfg(feature = "input-mapping")]
     let mut input_focus = InputFocus::default();
@@ -1008,18 +998,27 @@ impl ApplicationRuntime {
     let mut first_failure = None;
     let failure = &mut first_failure;
 
-    #[cfg(feature = "profiling-runtime")]
-    drop(startup);
-    event_loop.run_forever_with_policy(
+    let result = event_loop.run_active(
       event_loop_policy,
-      move |event, target| {
+      move |target| {
+        let window = window_builder.build(&WindowContext { target })?;
+        let context = renderer.build(&window).map_err(|error| {
+          return format!("Failed to initialize render context: {error}");
+        })?;
+        #[cfg(feature = "profiling-runtime")]
+        drop(startup);
+
+        // Retain the window until after the renderer is destroyed.
+        return Ok((context, window));
+      },
+      move |(active_render_context, _window), event, target| {
         // The last update can request shutdown before the loop delivers
         // another user event. Save the cause before queuing its notification.
         let mut report_error = |message: String| {
           logging::error!("{}", message);
           failure.get_or_insert_with(|| message.clone());
           if !target.exiting() {
-            publisher.publish_event(Events::Runtime {
+            let _ = publisher.publish_event(Events::Runtime {
               event: RuntimeEvent::ComponentPanic { message },
               issued_at: Instant::now(),
             });
@@ -1049,10 +1048,7 @@ impl ApplicationRuntime {
 
             WinitWindowEvent::Resized(dims) => {
               presentation.zero_sized = dims.width == 0 || dims.height == 0;
-              active_render_context
-                .as_mut()
-                .unwrap()
-                .resize(dims.width, dims.height);
+              active_render_context.resize(dims.width, dims.height);
 
               Some(
                 Events::Window {
@@ -1178,10 +1174,6 @@ impl ApplicationRuntime {
             ))]
             let _frame = frame;
 
-            let active_render_context = active_render_context
-              .as_mut()
-              .expect("Couldn't get the active render context. ");
-
             frames.run_frame(
               &mut component_stack,
               duration,
@@ -1214,10 +1206,9 @@ impl ApplicationRuntime {
             // An update or attachment may itself have queued transfers.
             // Without a render callback these would otherwise accumulate.
             if presentation.unavailable(current_frame) {
-              active_render_context
-                .gpu()
-                .platform()
-                .flush_pending_uploads();
+              if let Err(error) = active_render_context.flush_uploads() {
+                active_render_context.report_error(error);
+              }
             }
 
             // The next interval belongs to the policy that put the
@@ -1251,38 +1242,11 @@ impl ApplicationRuntime {
               event,
               issued_at: _,
             } => match event {
-              RuntimeEvent::Initialized => {
-                logging::debug!(
-                  "Initializing all of the components for the runtime: {}",
-                  name
-                );
-                for (index, component) in component_stack.iter_mut().enumerate()
-                {
-                  #[cfg(feature = "profiling-render-detail")]
-                  let _render_component = crate::profiling::render::component(
-                    profiler.as_ref(),
-                    index,
-                  );
-                  #[cfg(feature = "profiling-runtime-detail")]
-                  let _attach = crate::profiling::RuntimeFrame::operation(
-                    profiler.as_ref(),
-                    "runtime.component.attach",
-                    Some(index),
-                  );
-                  let attach_result = component
-                    .on_attach(active_render_context.as_mut().unwrap());
-                  if let Err(error) = attach_result {
-                    report_error(error);
-                  } else {
-                    attached.push(index);
-                  }
-                }
-                None
-              }
+              RuntimeEvent::Initialized => None,
               RuntimeEvent::Shutdown => shutdown(),
               RuntimeEvent::ComponentPanic { message } => {
                 failure.get_or_insert(message);
-                return;
+                return Ok(());
               }
             },
             _ => None,
@@ -1295,35 +1259,60 @@ impl ApplicationRuntime {
           WinitEvent::Resumed => {
             #[cfg(feature = "profiling-runtime")]
             crate::profiling::RuntimeFrame::suspend(profiler.as_ref(), false);
-            None
-          }
-          WinitEvent::MemoryWarning => None,
-          // No RedrawEventsCleared in winit 0.29
-          WinitEvent::LoopExiting => {
-            // Frame limits and window close requests dispatch shutdown
-            // directly. All exit paths converge here after the listeners
-            // have run and before the context releases its resources.
-            if let Some(mut context) = active_render_context.take() {
-              for index in attached.drain(..) {
+            if !initialized {
+              initialized = true;
+              current_frame = Instant::now();
+              logging::debug!(
+                "Initializing all of the components for the runtime: {}",
+                name
+              );
+              for (index, component) in component_stack.iter_mut().enumerate() {
                 #[cfg(feature = "profiling-render-detail")]
                 let _render_component =
                   crate::profiling::render::component(profiler.as_ref(), index);
                 #[cfg(feature = "profiling-runtime-detail")]
-                let _detach = crate::profiling::RuntimeFrame::operation(
+                let _attach = crate::profiling::RuntimeFrame::operation(
                   profiler.as_ref(),
-                  "runtime.component.detach",
+                  "runtime.component.attach",
                   Some(index),
                 );
-                if let Err(error) =
-                  component_stack[index].on_detach(&mut context)
-                {
-                  report_error(format!(
-                    "Failed to detach component {index}: {error}"
-                  ));
+                let attach_result = component.on_attach(active_render_context);
+                if let Err(error) = attach_result {
+                  report_error(error);
+                } else {
+                  attached.push(index);
                 }
               }
-              context.destroy();
-              logging::info!("All resources were successfully deleted.");
+            }
+            if attached.len() == component_stack.len() {
+              None
+            } else {
+              // A failed attachment must never receive an update or a draw.
+              shutdown()
+            }
+          }
+          WinitEvent::MemoryWarning => None,
+          WinitEvent::LoopExiting => {
+            // Frame limits and window close requests dispatch shutdown
+            // directly. All exit paths converge here after the listeners
+            // have run and before the context releases its resources.
+            for index in attached.drain(..) {
+              #[cfg(feature = "profiling-render-detail")]
+              let _render_component =
+                crate::profiling::render::component(profiler.as_ref(), index);
+              #[cfg(feature = "profiling-runtime-detail")]
+              let _detach = crate::profiling::RuntimeFrame::operation(
+                profiler.as_ref(),
+                "runtime.component.detach",
+                Some(index),
+              );
+              if let Err(error) =
+                component_stack[index].on_detach(active_render_context)
+              {
+                report_error(format!(
+                  "Failed to detach component {index}: {error}"
+                ));
+              }
             }
             None
           }
@@ -1352,12 +1341,13 @@ impl ApplicationRuntime {
             report_error,
           );
         }
+        return Ok(());
       },
     );
 
     return match first_failure {
       Some(message) => Err(message),
-      None => Ok(()),
+      None => result,
     };
   }
 }

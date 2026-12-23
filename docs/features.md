@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-22T20:22:28Z"
-version: "0.1.62"
+last_updated: "2026-12-22T21:46:00Z"
+version: "0.1.63"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "29.0.0"
+wgpu_version: "31.0.1"
 shader_backend_default: "naga"
-winit_version: "0.29.15"
-repo_commit: "12e288ae1713b2f60da124659759634b5f366185"
+winit_version: "0.30.13"
+repo_commit: "c65ec6aac41ba32aae2e43a0377c62886a910a65"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
@@ -48,6 +48,13 @@ runtime costs.
 ## lambda-rs
 
 Rendering backends
+
+The [graphics upgrade](rendering.md#dependency-migration) preserves the
+existing features and defaults. Backend features are additive. The default
+desktop instance considers Vulkan, Metal and DirectX 12. Use the
+[explicit OpenGL check](WGPU.md#check-the-active-backend) to verify GL
+independently. Backend aliases add no per-frame validation or profiling.
+
 - `with-wgpu` (default): enables the `wgpu` platform backend via
   `lambda-rs-platform/wgpu`.
 - Platform specializations:
@@ -64,7 +71,8 @@ Rendering backends
   - `with-metal`: alias for `with-wgpu` and `with-wgpu-metal`.
   - `with-dx12`: alias for `with-wgpu` and `with-wgpu-dx12`.
   - `with-opengl`: alias for `with-wgpu` and `with-wgpu-gl`.
-  - `with-dx11`: alias for `with-wgpu`.
+  - `with-dx11` is a compatibility alias for `with-wgpu`. Lambda has no
+    DirectX 11 backend.
 
 Audio
 - `audio` (umbrella, disabled by default): enables audio support by composing
@@ -1015,6 +1023,9 @@ of segment files decoded for a narrow export. Readers scan older segments
 when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
+
+- 0.1.63 (2026-12-22) — Clarify backend selection, OpenGL verification
+  and the DirectX 11 compatibility alias.
 
 - 0.1.62 (2026-12-22) — Clarify the expected exit status when testing
   a failed component update.

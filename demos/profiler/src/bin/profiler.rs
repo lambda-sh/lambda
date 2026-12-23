@@ -56,6 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
   if !options.capture
     && !options.smoke
+    && !options.fail_attach
     && !options.fail_first
     && !options.two_components
   {
@@ -66,6 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
   builder = builder
     .with_event_loop_policy(EventLoopPolicy::WaitUntil { target_fps: 60 })
     .with_component(|builder, mut simulation: Simulation| {
+      simulation.fail_attach = options.fail_attach;
       simulation.fail_first = options.fail_first;
       simulation.listener = options.two_components;
       return (builder, simulation);

@@ -20,8 +20,7 @@ pub use lambda_platform::shader::{
 ///
 /// Example
 /// ```rust,no_run
-/// use lambda_platform::shader::{VirtualShader, ShaderKind};
-/// use lambda::render::shader::ShaderBuilder;
+/// use lambda::render::shader::{ShaderBuilder, ShaderKind, VirtualShader};
 /// let vs = VirtualShader::File {
 ///   path: "crates/lambda-rs/assets/shaders/triangle.vert".into(),
 ///   kind: ShaderKind::Vertex,
@@ -29,9 +28,11 @@ pub use lambda_platform::shader::{
 ///   entry_point: "main".into(),
 /// };
 /// let mut builder = ShaderBuilder::new();
-/// let vertex_shader = builder.build(vs);
+/// let vertex_shader = builder.try_build(vs)?;
+/// # Ok::<(), String>(())
 /// ```
 pub struct ShaderBuilder {
+  /// Compiler shared across successive builds.
   compiler: ShaderCompiler,
 }
 
@@ -48,16 +49,43 @@ impl ShaderBuilder {
     return Self { compiler };
   }
 
-  /// Compiles the virtual shader into a real shader with SPIR-V binary
-  /// representation.
+  /// Compile a trusted shader into a SPIR-V module.
+  ///
+  /// # Arguments
+  /// - `virtual_shader` - Owned source and metadata retained by the shader.
+  ///
+  /// # Returns
+  /// The compiled shader and its source description.
+  ///
+  /// # Panics
+  /// Panics if compilation fails. Use [`Self::try_build`] to handle errors.
   pub fn build(&mut self, virtual_shader: VirtualShader) -> Shader {
-    logging::trace!("Compiling shader: {:?}", virtual_shader);
-    let binary = self.compiler.compile_into_binary(&virtual_shader);
+    return self
+      .try_build(virtual_shader)
+      .unwrap_or_else(|message| panic!("{message}"));
+  }
 
-    return Shader {
+  /// Compile a shader and report diagnostics to the caller.
+  ///
+  /// # Arguments
+  /// - `virtual_shader` - Owned file or inline source and stage information.
+  ///
+  /// # Returns
+  /// The compiled shader and its original metadata.
+  ///
+  /// # Errors
+  /// Reports file access, parsing, validation and translation failures with
+  /// the shader name, stage and entry point.
+  pub fn try_build(
+    &mut self,
+    virtual_shader: VirtualShader,
+  ) -> Result<Shader, String> {
+    logging::trace!("Compiling shader: {:?}", virtual_shader);
+    let binary = self.compiler.try_compile_into_binary(&virtual_shader)?;
+    return Ok(Shader {
       binary,
       virtual_shader,
-    };
+    });
   }
 }
 
@@ -94,6 +122,90 @@ impl Shader {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// Integer fragment inputs must specify flat interpolation.
+  ///
+  /// # Panics
+  /// Fails if the invalid shader compiles or the diagnostic loses context.
+  #[test]
+  fn implicit_integer_interpolation_reports_the_interface_error() {
+    let result = ShaderBuilder::new().try_build(VirtualShader::Source {
+      source: r#"#version 450
+        layout(location = 0) in int index;
+        layout(location = 0) out vec4 color;
+        void main() { color = vec4(float(index)); }"#
+        .into(),
+      name: "implicit-index".into(),
+      kind: ShaderKind::Fragment,
+      entry_point: "main".into(),
+    });
+
+    let Err(message) = result else {
+      panic!("integer input without flat interpolation was accepted");
+    };
+    for expected in ["Fragment", "implicit-index", "main", "flat"] {
+      assert!(message.contains(expected), "{message}");
+    }
+  }
+
+  /// Recover from a missing entry point using the same compiler.
+  ///
+  /// # Panics
+  /// Fails on a missing diagnostic or if a later valid compilation fails.
+  #[test]
+  fn failed_entry_point_does_not_poison_the_builder() {
+    let mut builder = ShaderBuilder::new();
+    let shader = |entry_point: &str| VirtualShader::Source {
+      source: "#version 450\nvoid main() { gl_Position = vec4(0.0); }".into(),
+      name: "position".into(),
+      kind: ShaderKind::Vertex,
+      entry_point: entry_point.into(),
+    };
+
+    let Err(message) = builder.try_build(shader("missing")) else {
+      panic!("unknown entry point was accepted");
+    };
+    assert!(message.contains("missing"), "{message}");
+    assert!(builder.try_build(shader("main")).is_ok());
+  }
+
+  /// Verify a matching pair of explicitly flat integer shader varyings.
+  ///
+  /// # Panics
+  /// Fails if either stage cannot be compiled or loses its entry point.
+  #[test]
+  fn integer_interface_preserves_stage_and_entry_point() {
+    let mut builder = ShaderBuilder::new();
+    for (kind, source) in [
+      (
+        ShaderKind::Vertex,
+        r#"#version 450
+        layout(location = 0) flat out int index;
+        void main() {
+          index = 1;
+          gl_Position = vec4(0, 0, 0, 1);
+        }"#,
+      ),
+      (
+        ShaderKind::Fragment,
+        r#"#version 450
+        layout(location = 0) flat in int index;
+        layout(location = 0) out vec4 color;
+        void main() { color = vec4(float(index)); }"#,
+      ),
+    ] {
+      let shader = builder.build(VirtualShader::Source {
+        source: source.into(),
+        kind,
+        name: "flat-index".into(),
+        entry_point: "main".into(),
+      });
+
+      assert_eq!(shader.virtual_shader().kind(), kind);
+      assert_eq!(shader.virtual_shader().entry_point(), "main");
+      assert!(!shader.binary().is_empty());
+    }
+  }
 
   /// Compiles a minimal inline shader and verifies the compiled SPIR‑V is
   /// accessible via both borrowing and owned accessors.

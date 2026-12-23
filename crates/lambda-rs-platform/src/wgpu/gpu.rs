@@ -318,12 +318,14 @@ impl GpuBuilder {
       .request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: self.power_preference.to_wgpu(),
         force_fallback_adapter: self.force_fallback_adapter,
+        apply_limit_buckets: false,
         compatible_surface: surface.map(|surface| surface.surface()),
       })
       .map_err(|_| GpuBuildError::AdapterUnavailable)?;
 
     let descriptor = wgpu::DeviceDescriptor {
       label: self.label.as_deref(),
+      default_queue: wgpu::QueueDescriptor::default(),
       required_features: self.device_features(adapter.features())?,
       required_limits: adapter.limits(),
       experimental_features: wgpu::ExperimentalFeatures::default(),
@@ -491,25 +493,68 @@ impl Gpu {
   /// for completion or presenting a frame.
   ///
   /// # Returns
-  /// True if this call issued a transfer-only submission.
+  /// True after a successful transfer-only submission. False if no writes
+  /// were pending or the queue rejected the flush. Rejected work stays pending.
   pub fn flush_pending_uploads(&self) -> bool {
-    if !self.pending_uploads.swap(false, Ordering::AcqRel) {
-      return false;
-    }
-    self.queue.submit([]);
-    return true;
+    return self.try_flush_pending_uploads().unwrap_or(false);
   }
 
-  /// Submit one or more command buffers to the device queue.
-  pub fn submit<I>(&self, list: I)
+  /// Flush transfers and distinguish an idle queue from a rejected upload.
+  ///
+  /// # Returns
+  /// True for a submitted transfer, false when there were no pending writes.
+  ///
+  /// # Errors
+  /// Reports a rejected native submission and leaves the flush pending.
+  pub fn try_flush_pending_uploads(&self) -> Result<bool, &'static str> {
+    if !self.pending_uploads.swap(false, Ordering::AcqRel) {
+      return Ok(false);
+    }
+    if !self.submit_raw([]) {
+      return Err("The graphics queue rejected pending uploads");
+    }
+    return Ok(true);
+  }
+
+  /// Submit command buffers in order without waiting for completion.
+  ///
+  /// # Arguments
+  /// - `list` - Owned command buffers recorded for this device.
+  ///
+  /// # Returns
+  /// True when the queue accepted the work or browser WebGPU cannot report
+  /// an index. False when a native submission failed before reaching the driver.
+  pub fn submit<I>(&self, list: I) -> bool
   where
     I: IntoIterator<Item = CommandBuffer>,
   {
-    let iter = list.into_iter().map(|cb| cb.into_raw());
-    // Clear before submitting. A concurrent write can then cause a
-    // redundant flush, but its notification cannot be erased afterwards.
+    // Clear before submitting so a concurrent write cannot lose its signal.
     self.pending_uploads.store(false, Ordering::Relaxed);
-    self.queue.submit(iter);
+    return self.submit_raw(list.into_iter().map(CommandBuffer::into_raw));
+  }
+
+  /// Check the driver handoff for command buffers and transfer-only flushes.
+  ///
+  /// # Arguments
+  /// - `commands` - Command buffers belonging to this queue.
+  ///
+  /// # Returns
+  /// False if a native queue rejected the work. Browser WebGPU has no
+  /// submission indices and reports errors through the device instead.
+  pub(super) fn submit_raw(
+    &self,
+    commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
+  ) -> bool {
+    if self.queue.submit(commands).is_some() {
+      return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if self.adapter.get_info().backend == wgpu::Backend::BrowserWebGpu {
+      return true;
+    }
+
+    self.pending_uploads.store(true, Ordering::Release);
+    return false;
   }
 
   fn supports_sample_count(
@@ -547,8 +592,14 @@ impl Gpu {
   }
 }
 
-#[cfg(all(test, feature = "profile-gpu-draw-timestamps"))]
+#[cfg(all(
+  test,
+  any(feature = "profile-gpu-draw-timestamps", feature = "wgpu-with-gl")
+))]
 mod headless;
+
+#[cfg(test)]
+mod readback;
 
 #[cfg(all(test, feature = "profile-gpu-timestamps"))]
 mod timestamp_tests;

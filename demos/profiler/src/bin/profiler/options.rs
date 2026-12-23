@@ -16,6 +16,8 @@ pub(super) struct Options {
   pub(super) detail: bool,
   /// Whether to install the observer alongside the simulation.
   pub(super) two_components: bool,
+  /// Whether to fail attachment before the first update.
+  pub(super) fail_attach: bool,
   /// Whether to exercise shutdown after an update failure.
   pub(super) fail_first: bool,
   /// Optional positive update budget for repeatable runs.
@@ -48,6 +50,7 @@ impl Options {
         }
         Some("--two-components") => options.two_components = true,
         Some("--smoke") => options.smoke = true,
+        Some("--fail-attach") => options.fail_attach = true,
         Some("--fail-first-update") => options.fail_first = true,
         Some("--frames") => {
           if options.frames.is_some() {
@@ -62,7 +65,7 @@ impl Options {
         _ => {
           return Err(
             "expected --capture, --runtime-detail, --two-components, \
-             --smoke, --fail-first-update or --frames N",
+             --smoke, --fail-attach, --fail-first-update or --frames N",
           );
         }
       }

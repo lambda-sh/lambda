@@ -25,8 +25,31 @@ struct Vertex {
 }
 "#;
 
+/// Verify OpenGL on a host that provides the required rendering features.
+///
+/// # Panics
+/// Fails if the adapter is missing, a different backend is selected, or
+/// the rendered pixels differ from the reference.
+#[cfg(feature = "wgpu-with-gl")]
+#[test]
+#[ignore = "requires a native OpenGL adapter with immediate data support"]
+fn gl_render_readback() {
+  let instance = InstanceBuilder::new().with_backends(Backends::GL).build();
+  let graphics = GpuBuilder::new().build(&instance, None).unwrap();
+  let adapter = graphics.adapter().get_info();
+
+  eprintln!("OpenGL adapter: {adapter:?}");
+  assert_eq!(adapter.backend, wgpu::Backend::Gl);
+  verify_draws(graphics, false);
+}
+
 /// Require a real submission and bounded readback even on pass-only devices.
 /// Standard runners explicitly select this test and require its output.
+///
+/// # Panics
+/// Fails if the selected adapter or the required drawing support is absent,
+/// or the reference draw or timestamp checks fail.
+#[cfg(feature = "profile-gpu-draw-timestamps")]
 #[test]
 #[ignore = "requires the headless runner's graphics adapter"]
 fn headless_draw_clock() {
@@ -45,8 +68,6 @@ fn headless_draw_clock() {
     .unwrap();
   let adapter = graphics.adapter().get_info();
   let capable = graphics.draw_timestamps() == DrawTimestampSupport::Available;
-  let device = graphics.device();
-  let queue = graphics.queue();
   eprintln!(
     "adapter={:?} name={} type={:?} driver={} {} period={} draw={:?}",
     adapter.backend,
@@ -54,7 +75,7 @@ fn headless_draw_clock() {
     adapter.device_type,
     adapter.driver,
     adapter.driver_info,
-    queue.get_timestamp_period(),
+    graphics.queue().get_timestamp_period(),
     graphics.draw_timestamps()
   );
   if std::env::var("LAMBDA_REQUIRE_SOFTWARE_DRAWS").as_deref() == Ok("1") {
@@ -65,6 +86,20 @@ fn headless_draw_clock() {
     );
   }
 
+  verify_draws(graphics, capable);
+}
+
+/// Compare the three color channels of a submitted draw to a white row.
+///
+/// # Arguments
+/// - `graphics` - Device and queue for the selected backend.
+/// - `capable` - Whether to also capture and verify per-draw timestamps.
+///
+/// # Panics
+/// Fails on a submission, pixel, or timestamp mismatch.
+fn verify_draws(graphics: Gpu, capable: bool) {
+  let device = graphics.device();
+  let queue = graphics.queue();
   let texture = device.create_texture(&wgpu::TextureDescriptor {
     label: None,
     size: wgpu::Extent3d {
@@ -78,6 +113,7 @@ fn headless_draw_clock() {
     format: wgpu::TextureFormat::Rgba8Unorm,
     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
       | wgpu::TextureUsages::COPY_SRC,
+    texture_binding_view_dimension: None,
     view_formats: &[],
   });
   let view = texture.create_view(&Default::default());
@@ -168,9 +204,9 @@ fn headless_draw_clock() {
     encoder.resolve_query_set(set, 0..6, &resolve, 0);
     encoder.copy_buffer_to_buffer(&resolve, 0, &staging, 0, 48);
   }
-  queue.submit([encoder.finish()]);
-  verify_pixels(device, queue, &texture, &staging);
-  let data = staging.get_mapped_range(..);
+  assert!(queue.submit([encoder.finish()]).is_some());
+  let data = super::readback::map_color_row(&graphics, &texture, &staging, 256);
+  assert_eq!(&data[256..], &[255; 256]);
   let mut pairs = Vec::new();
   if capable {
     for pair in data[..48].as_chunks::<16>().0 {
@@ -183,96 +219,49 @@ fn headless_draw_clock() {
   drop(data);
   staging.unmap();
 
-  // Repeat the same workload through the instrumented pass. Clear first
-  // so an omitted draw cannot accidentally reuse the reference pixel.
-  let mut commands = crate::wgpu::command::CommandEncoder::new(&graphics, None);
-  commands.enable_pass_timestamps(&graphics);
-  commands.enable_draw_timestamps();
+  #[cfg(feature = "profile-gpu-draw-timestamps")]
   {
-    let mut pass = commands.begin_render_pass_raw(wgpu::RenderPassDescriptor {
-      color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-        view: &view,
-        resolve_target: None,
-        depth_slice: None,
-        ops: wgpu::Operations {
-          load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-          store: wgpu::StoreOp::Store,
-        },
-      })],
-      ..Default::default()
-    });
-    pass.raw.set_pipeline(&pipeline);
-    for draw in 0..3 {
-      pass.draw(0..3, draw..draw + 1);
+    // Repeat the same workload through the instrumented pass. Clear first
+    // so an omitted draw cannot accidentally reuse the reference pixel.
+    let mut commands =
+      crate::wgpu::command::CommandEncoder::new(&graphics, None);
+    commands.enable_pass_timestamps(&graphics);
+    commands.enable_draw_timestamps();
+    {
+      let mut pass =
+        commands.begin_render_pass_raw(wgpu::RenderPassDescriptor {
+          color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+              load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+              store: wgpu::StoreOp::Store,
+            },
+          })],
+          ..Default::default()
+        });
+      pass.raw.set_pipeline(&pipeline);
+      for draw in 0..3 {
+        pass.draw(0..3, draw..draw + 1);
+      }
     }
+    let readback = commands.resolve_pass_timestamps();
+    assert!(graphics.submit([commands.finish()]));
+    if let Some(mut batch) = readback {
+      let _passes = super::timestamp_tests::completed(&mut batch);
+      assert_eq!(batch.draw_count(0), if capable { 3 } else { 0 });
+      let mut results = [None; crate::wgpu::timestamps::DRAWS];
+      batch.read_draws(&mut results);
+      assert_eq!(results.iter().flatten().count(), pairs.len());
+    } else {
+      assert!(!capable);
+    }
+    let data =
+      super::readback::map_color_row(&graphics, &texture, &staging, 256);
+    assert_eq!(&data[256..], &[255; 256]);
+    drop(data);
+    staging.unmap();
   }
-  let readback = commands.resolve_pass_timestamps();
-  graphics.submit([commands.finish()]);
-  if let Some(mut batch) = readback {
-    let _passes = super::timestamp_tests::completed(&mut batch);
-    assert_eq!(batch.draw_count(0), if capable { 3 } else { 0 });
-    let mut results = [None; crate::wgpu::timestamps::DRAWS];
-    batch.read_draws(&mut results);
-    assert_eq!(results.iter().flatten().count(), pairs.len());
-  } else {
-    assert!(!capable);
-  }
-  verify_pixels(device, queue, &texture, &staging);
   eprintln!("headless pixels=white ticks={pairs:?}");
-}
-
-/// Read a fresh aligned row after the instrumented submission.
-///
-/// # Arguments
-/// - `device` - Device used to submit and poll the copy.
-/// - `queue` - Queue that received the instrumented draw.
-/// - `texture` - Rendered target with a 64-pixel test row.
-/// - `staging` - Readable buffer with a 256-byte prefix and space for the
-///   copied row.
-///
-/// # Panics
-/// If the copy or mapping fails, times out, or the test row contains unexpected
-/// pixels.
-fn verify_pixels(
-  device: &wgpu::Device,
-  queue: &wgpu::Queue,
-  texture: &wgpu::Texture,
-  staging: &wgpu::Buffer,
-) {
-  let mut encoder = device.create_command_encoder(&Default::default());
-  encoder.copy_texture_to_buffer(
-    texture.as_image_copy(),
-    wgpu::TexelCopyBufferInfo {
-      buffer: staging,
-      layout: wgpu::TexelCopyBufferLayout {
-        offset: 256,
-        bytes_per_row: Some(256),
-        rows_per_image: Some(1),
-      },
-    },
-    wgpu::Extent3d {
-      width: 64,
-      height: 1,
-      depth_or_array_layers: 1,
-    },
-  );
-  queue.submit([encoder.finish()]);
-
-  let (sender, receiver) = std::sync::mpsc::channel();
-  staging.map_async(wgpu::MapMode::Read, .., move |result| {
-    sender.send(result).unwrap()
-  });
-  device
-    .poll(wgpu::PollType::Wait {
-      submission_index: None,
-      timeout: Some(std::time::Duration::from_secs(15)),
-    })
-    .unwrap();
-  receiver
-    .recv_timeout(std::time::Duration::from_secs(2))
-    .unwrap()
-    .unwrap();
-
-  let data = staging.get_mapped_range(..);
-  assert_eq!(&data[256..], &[255; 256]);
 }

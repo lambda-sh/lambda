@@ -19,6 +19,8 @@ use lambda::{
 /// A small, deterministic update with no surface submission.
 #[derive(Default)]
 pub(super) struct Simulation {
+  /// Whether to reject attachment before any update can run.
+  pub(super) fail_attach: bool,
   /// Whether to inject a failure on the first update.
   pub(super) fail_first: bool,
   /// Wrapping simulation state advanced once per step.
@@ -37,11 +39,14 @@ impl Component<ComponentResult, String> for Simulation {
   /// Success once the runtime attaches this component.
   ///
   /// # Errors
-  /// This component never fails to attach.
+  /// Reports the requested attachment failure for lifecycle verification.
   fn on_attach(
     &mut self,
     _context: &mut RenderContext,
   ) -> Result<ComponentResult, String> {
+    if self.fail_attach {
+      return Err("intentional attachment failure".into());
+    }
     return Ok(ComponentResult::Success);
   }
 

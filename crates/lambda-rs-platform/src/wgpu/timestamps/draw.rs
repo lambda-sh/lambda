@@ -120,10 +120,8 @@ impl Readback {
   /// Decode draw pairs after the worker receives a ready pass readback.
   ///
   /// # Arguments
-  /// - `durations` - Output in submission order, in nanoseconds.
-  ///
-  /// # Returns
-  /// No value. Pending, invalid and unused positions remain absent.
+  /// - `durations` - Nanoseconds in submission order. Unavailable, invalid
+  ///   and unused samples are cleared to `None`.
   pub fn read_draws(&self, durations: &mut [Option<u64>; DRAWS]) {
     durations.fill(None);
     let Some(end) = self.draw_end() else {
@@ -136,7 +134,9 @@ impl Readback {
     {
       return;
     }
-    let view = self.slot.readback.get_mapped_range(OFFSET..end);
+    let Ok(view) = self.slot.readback.get_mapped_range(OFFSET..end) else {
+      return;
+    };
     for (duration, pair) in durations.iter_mut().zip(view.as_chunks::<16>().0) {
       let mut start = [0; 8];
       let mut finish = [0; 8];

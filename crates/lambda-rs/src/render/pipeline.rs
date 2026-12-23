@@ -4,8 +4,7 @@
 //! - Define how vertex data flows into the vertex shader (buffer layouts and
 //!   attributes) and how fragments are produced (optional fragment stage and
 //!   color target).
-//! - Compose a pipeline layout from bind group layouts and optional push
-//!   constant ranges.
+//! - Compose a pipeline layout from bind group layouts and immediate data.
 //!
 //! Usage
 //! - Accumulate vertex buffers and `VertexAttribute` lists matching shader
@@ -14,15 +13,33 @@
 //! - Supply a vertex shader and optional fragment shader compiled to SPIR‑V.
 //!
 //! Example
-//! ```rust,ignore
-//! // Single vertex buffer with position/color; one immediate data range for the vertex stage
-//! use lambda::render::pipeline::{RenderPipelineBuilder, CullingMode};
-//! let pipeline = RenderPipelineBuilder::new()
-//!   .with_buffer(vertex_buffer, attributes)
-//!   .with_immediate_data(64)
-//!   .with_layouts(&[&globals_bgl])
-//!   .with_culling(CullingMode::Back)
-//!   .build(&mut render_context, &render_pass, &vs, Some(&fs));
+//! ```rust
+//! use lambda::render::{
+//!   pipeline::{CullingMode, RenderPipelineBuilder},
+//!   render_pass::RenderPass,
+//!   shader::Shader,
+//!   RenderContext,
+//! };
+//!
+//! fn attach(
+//!   context: &mut RenderContext,
+//!   pass: &RenderPass,
+//!   vertex: &Shader,
+//!   fragment: &Shader,
+//! ) {
+//!   let pipeline = RenderPipelineBuilder::new()
+//!     .with_immediate_data(64)
+//!     .with_culling(CullingMode::Back)
+//!     .build(
+//!       context.gpu(),
+//!       context.surface_format(),
+//!       context.depth_format(),
+//!       pass,
+//!       vertex,
+//!       Some(fragment),
+//!     );
+//!   context.attach_pipeline(pipeline);
+//! }
 //! ```
 
 use std::rc::Rc;
@@ -116,7 +133,7 @@ impl RenderPipeline {
 /// Public alias for platform shader stage flags.
 ///
 /// Stage flags remain useful for APIs such as bind group visibility, even
-/// though wgpu v28 immediates no longer use stage-scoped updates.
+/// though immediate data is shared across shader stages.
 pub use platform_pipeline::PipelineStage;
 
 /// Blend mode for the pipeline's (single) color target.
@@ -385,10 +402,15 @@ impl RenderPipelineBuilder {
 
   /// Declare an immediate data byte range size.
   ///
-  /// wgpu v28 uses a single immediate data region sized by the pipeline
-  /// layout. This method records a range starting at 0 whose end defines the
-  /// required allocation size. Multiple calls are allowed; the final
-  /// allocation is derived from the union of ranges.
+  /// The largest requested range determines the allocation. A new layout
+  /// starts with zeroed bytes in each pass. Partial writes remain in effect
+  /// until overwritten or the layout changes.
+  ///
+  /// # Arguments
+  /// - `bytes` - Four-byte aligned size covering the shader's immediate data.
+  ///
+  /// # Returns
+  /// The builder with the additional range starting at byte zero.
   pub fn with_immediate_data(mut self, bytes: u32) -> Self {
     self.immediate_data.push(0..bytes);
     return self;
