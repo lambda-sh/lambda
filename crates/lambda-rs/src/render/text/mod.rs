@@ -3,6 +3,9 @@
 //! A draw captures its camera at construction. Rebuild the placement when
 //! the view changes and retain the layout while content and constraints match.
 
+#[cfg(test)]
+mod atlas;
+
 use std::{
   fmt,
   sync::Arc,

@@ -1,0 +1,419 @@
+//! Whole-list reservations for a shared bitmap and distance field atlas.
+
+mod page;
+
+use std::collections::{
+  hash_map::Entry,
+  HashMap,
+};
+
+use lambda_platform::text::distance::{
+  FIELD_SIZE,
+  FIELD_SPREAD,
+};
+
+use self::page::{
+  Page,
+  Rectangle,
+  EDGE,
+};
+use super::{
+  Placement,
+  TextDraw,
+  TextTechnique,
+};
+
+/// Settings that can change the generated texels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Generation {
+  /// Rounded physical pixels per em.
+  Bitmap(u32),
+  /// Fixed source resolution and half-width of the distance interval.
+  Distance {
+    /// Source texels per em, independent of the current camera zoom.
+    size: u32,
+    /// Additional texels on each side before the clear gutter.
+    spread: u32,
+  },
+}
+
+/// A cache key contains no references to layouts, font handles or user text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ImageKey {
+  /// Immutable font load identity and shaped glyph, absent for the built-in box.
+  source: Option<(u64, u16)>,
+  /// Image representation and generation parameters.
+  pub generation: Generation,
+}
+
+impl ImageKey {
+  /// Resolves the image required by one visible glyph.
+  ///
+  /// # Arguments
+  /// - `draw` - Placement and technique snapshot for this occurrence.
+  /// - `source` - Font identity and shaped index or `None` for a missing box.
+  /// - `size` - Positive span size in logical pixels per em.
+  ///
+  /// # Returns
+  /// A device-independent image identity suitable for device-local lookup.
+  ///
+  /// # Errors
+  /// Rejects invalid scale, size or a bitmap resolution beyond 32 bits.
+  pub fn new(
+    draw: &TextDraw,
+    source: Option<(u64, u16)>,
+    size: f32,
+  ) -> Result<Self, String> {
+    let scale = draw.checked_scale().map_err(|error| error.to_string())?;
+    if !size.is_finite() || size <= 0.0 {
+      return Err("expected a positive finite glyph size".into());
+    }
+    let generation = if draw.resolved_technique() == TextTechnique::Sdf {
+      Generation::Distance {
+        size: FIELD_SIZE,
+        spread: FIELD_SPREAD,
+      }
+    } else {
+      let zoom = match &draw.placement {
+        Placement::World(camera) => f64::from(camera.zoom()),
+        _ => 1.0,
+      };
+      let rounded = (f64::from(size) * scale * zoom).round().max(1.0);
+      if rounded > f64::from(u32::MAX) {
+        return Err(format!(
+          "bitmap size {rounded} exceeds 32-bit pixels per em"
+        ));
+      }
+      Generation::Bitmap(rounded as u32)
+    };
+    return Ok(Self { source, generation });
+  }
+}
+
+/// Stable page coordinates reserved for one generated image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Slot {
+  /// Zero-based page index shared by both techniques.
+  pub page: usize,
+  /// Rectangle including a clear gutter on every side.
+  area: Rectangle,
+}
+
+impl Slot {
+  /// Returns the top-left corner for the upload, including its gutter.
+  ///
+  /// # Returns
+  /// Horizontal and vertical texel offsets into this page.
+  pub fn origin(self) -> [u32; 2] {
+    return self.area.origin;
+  }
+
+  /// Reads the extent for uploading both the image and its clear gutter.
+  ///
+  /// # Returns
+  /// Padded width and height in texels.
+  pub fn size(self) -> [u32; 2] {
+    return self.area.size;
+  }
+
+  /// Computes the stable row-major slot order used to resolve eviction ties.
+  ///
+  /// # Returns
+  /// Linear offset of the padded top-left texel within a page.
+  fn index(self) -> u32 {
+    let [left, top] = self.origin();
+    return top * EDGE + left;
+  }
+}
+
+/// An accepted mapping and its last successful submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Resident {
+  /// Stable atlas coordinates, including the gutter.
+  slot: Slot,
+  /// Monotonically increasing list number shared by all hits in a list.
+  last_use: u64,
+}
+
+/// One image generation job deduplicated across all passes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Miss {
+  /// First visible instance requesting the image in submission order.
+  pub instance: usize,
+  /// Retains only numeric identifiers between planning and generation.
+  pub key: ImageKey,
+  /// Unpadded source dimensions in texels.
+  size: [u32; 2],
+}
+
+/// Outcome of a tentative plan. Only acceptance makes new mappings visible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+  /// The queue accepted every write and command buffer.
+  Accepted,
+  /// No page content could have changed.
+  Unwritten,
+  /// Some writes may complete despite the failure to submit the full list.
+  Uncertain,
+}
+
+/// Resident data and reusable scratch for one outstanding command list.
+pub(super) struct Atlas {
+  /// Maximum number of pages allowed by the configured byte limit.
+  limit: usize,
+  /// Accepted free space and live slot counts.
+  pages: Vec<Page>,
+  /// Accepted image locations and recency, keyed independently of placement.
+  resident: HashMap<ImageKey, Resident>,
+  /// Number of accepted lists, excluding failed plans and discarded work.
+  clock: u64,
+  /// All unique requests, including late hits pinned before any allocation.
+  requested: HashMap<ImageKey, ([u32; 2], Option<Slot>)>,
+  /// Raster jobs in first occurrence order, retained until submission.
+  misses: Vec<Miss>,
+  /// A tentative copy of the allocator, needed only on a miss.
+  proposed: Vec<Page>,
+  /// Unpinned candidates sorted once on pressure, most recent first.
+  candidates: Vec<(ImageKey, Resident)>,
+  /// Old mappings that may be overwritten by this plan.
+  evicted: Vec<ImageKey>,
+}
+
+impl Atlas {
+  /// Creates an empty allocator that grows on first use.
+  ///
+  /// # Arguments
+  /// - `limit` - Maximum number of 1 MiB pages.
+  ///
+  /// # Returns
+  /// A device-local cache model with no allocated texture pages.
+  pub fn new(limit: usize) -> Self {
+    return Self {
+      limit,
+      pages: Vec::new(),
+      resident: HashMap::new(),
+      clock: 0,
+      requested: HashMap::new(),
+      misses: Vec::new(),
+      proposed: Vec::new(),
+      candidates: Vec::new(),
+      evicted: Vec::new(),
+    };
+  }
+
+  /// Reserves space for a complete ordered list of visible glyphs.
+  ///
+  /// Call [`Self::finish`] once after a successful plan. On a warm list,
+  /// lookups touch only requested keys and reuse the existing scratch.
+  ///
+  /// # Arguments
+  /// - `images` - Keys and unpadded sizes in visible instance order across
+  ///   every command and pass, already bounded by the instance limit.
+  ///
+  /// # Returns
+  /// Success when all images have a unique stable location.
+  ///
+  /// # Errors
+  /// Rejects an outstanding plan, inconsistent dimensions, oversized images
+  /// or an exhausted page budget. Failures preserve committed residency.
+  pub fn plan(
+    &mut self,
+    images: impl IntoIterator<Item = (ImageKey, [u32; 2])>,
+  ) -> Result<(), String> {
+    if !self.requested.is_empty() {
+      return Err("previous text atlas plan is still active".into());
+    }
+    let result = self.reserve(images);
+    if result.is_err() {
+      self.finish(Outcome::Unwritten);
+    }
+    return result;
+  }
+
+  /// Pins hits in a first pass, then places only the unique misses.
+  ///
+  /// # Arguments
+  /// - `images` - Ordered requests, including duplicate keys.
+  ///
+  /// # Returns
+  /// Success once the tentative allocator can accommodate every request.
+  ///
+  /// # Errors
+  /// Reports invalid padded dimensions or insufficient unpinned space.
+  fn reserve(
+    &mut self,
+    images: impl IntoIterator<Item = (ImageKey, [u32; 2])>,
+  ) -> Result<(), String> {
+    for (instance, (key, size)) in images.into_iter().enumerate() {
+      if size.iter().any(|length| *length == 0 || *length > EDGE - 2) {
+        let padded = size.map(|length| u64::from(length) + 2);
+        return Err(format!(
+          "instance {instance} needs a positive image with padded extent \
+           {padded:?}, page edge {EDGE}"
+        ));
+      }
+      let entry = match self.requested.entry(key) {
+        Entry::Occupied(previous) => {
+          if previous.get().0 != size {
+            return Err(format!(
+              "instance {instance} changed a requested glyph size"
+            ));
+          }
+          continue;
+        }
+        Entry::Vacant(entry) => entry,
+      };
+      let existing = self.resident.get(&key).map(|item| item.slot);
+      if let Some(slot) = existing {
+        if slot.size() != size.map(|length| length + 2) {
+          return Err(format!(
+            "instance {instance} changed the size of a resident glyph"
+          ));
+        }
+      } else {
+        self.misses.push(Miss {
+          instance,
+          key,
+          size,
+        });
+      }
+      entry.insert((size, existing));
+    }
+    if self.misses.is_empty() {
+      return Ok(());
+    }
+
+    self.proposed.clone_from(&self.pages);
+    for index in 0..self.misses.len() {
+      let miss = self.misses[index];
+      let size = miss.size.map(|length| length + 2);
+      let Some(slot) = self.place(size) else {
+        return Err(format!(
+          "instance {} requires a padded {size:?} slot, no fit across {} available text pages",
+          miss.instance, self.limit
+        ));
+      };
+      self.requested.insert(miss.key, (miss.size, Some(slot)));
+    }
+    return Ok(());
+  }
+
+  /// Grows before reclaiming unpinned images in deterministic recency order.
+  ///
+  /// # Arguments
+  /// - `size` - Validated padded dimensions in texels.
+  ///
+  /// # Returns
+  /// A tentative slot or `None` when all remaining slots are pinned.
+  fn place(&mut self, size: [u32; 2]) -> Option<Slot> {
+    for (page, allocator) in self.proposed.iter_mut().enumerate() {
+      if let Some(area) = allocator.reserve(size) {
+        return Some(Slot { page, area });
+      }
+    }
+    if self.proposed.len() < self.limit {
+      let page = self.proposed.len();
+      let mut allocator = Page::new();
+      let area = allocator.reserve(size)?;
+      self.proposed.push(allocator);
+      return Some(Slot { page, area });
+    }
+
+    if self.evicted.is_empty() {
+      self
+        .candidates
+        .extend(self.resident.iter().filter_map(|(key, item)| {
+          return (!self.requested.contains_key(key)).then_some((*key, *item));
+        }));
+      self.candidates.sort_unstable_by_key(|(_, item)| {
+        return std::cmp::Reverse((
+          item.last_use,
+          item.slot.page,
+          item.slot.index(),
+        ));
+      });
+    }
+    while let Some((key, item)) = self.candidates.pop() {
+      self.evicted.push(key);
+      let page = item.slot.page;
+      let allocator = &mut self.proposed[page];
+      allocator.release(item.slot.area);
+      if let Some(area) = allocator.reserve(size) {
+        return Some(Slot { page, area });
+      }
+    }
+    return None;
+  }
+
+  /// Looks up the coordinates of one visible image in the current plan.
+  ///
+  /// # Arguments
+  /// - `key` - Image key supplied to the successful plan.
+  ///
+  /// # Returns
+  /// Its pinned or reserved location, or `None` outside this plan.
+  pub fn slot(&self, key: ImageKey) -> Option<Slot> {
+    return self.requested.get(&key).and_then(|(_, slot)| *slot);
+  }
+
+  /// Reads the ordered generation jobs for this plan.
+  ///
+  /// # Returns
+  /// One job per unique missing key or an empty slice for a warm list.
+  pub fn misses(&self) -> &[Miss] {
+    return &self.misses;
+  }
+
+  /// Counts pages required to encode the current plan.
+  ///
+  /// # Returns
+  /// The number of accepted and newly reserved pages together.
+  pub fn page_count(&self) -> usize {
+    return self.pages.len().max(self.proposed.len());
+  }
+
+  /// Commits an accepted list or discards the tentative state.
+  ///
+  /// # Arguments
+  /// - `outcome` - Whether writes were accepted, impossible or uncertain.
+  pub fn finish(&mut self, outcome: Outcome) {
+    if outcome == Outcome::Accepted {
+      self.clock += 1;
+      if !self.misses.is_empty() {
+        std::mem::swap(&mut self.pages, &mut self.proposed);
+        for key in &self.evicted {
+          self.resident.remove(key);
+        }
+      }
+      for (key, (_, slot)) in self.requested.drain() {
+        if let Some(resident) = self.resident.get_mut(&key) {
+          resident.last_use = self.clock;
+        } else if let Some(slot) = slot {
+          self.resident.insert(
+            key,
+            Resident {
+              slot,
+              last_use: self.clock,
+            },
+          );
+        }
+      }
+    } else if outcome == Outcome::Uncertain {
+      // An old slot may have been partially overwritten. Discard its
+      // mapping even if only the transfer-only flush reached the device.
+      for key in &self.evicted {
+        if let Some(item) = self.resident.remove(key) {
+          self.pages[item.slot.page].release(item.slot.area);
+        }
+      }
+    }
+    self.requested.clear();
+    self.misses.clear();
+    self.proposed.clear();
+    self.candidates.clear();
+    self.evicted.clear();
+  }
+}
+
+#[cfg(test)]
+mod tests;
