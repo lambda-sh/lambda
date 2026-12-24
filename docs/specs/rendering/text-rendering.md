@@ -3,13 +3,13 @@ title: "GPU Text Rendering and Layout"
 document_id: "rendering-text-2026-12-22"
 status: "draft"
 created: "2026-12-22T21:12:12Z"
-last_updated: "2026-12-23T23:25:23Z"
-version: "0.1.4"
+last_updated: "2026-12-24T18:07:19Z"
+version: "0.1.5"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "ba3a5df69e652028ef97e1ab9e3a681bf0d36319"
+repo_commit: "aec5ffdf3468f7820d49ffffe81d159c3cf18969"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "text", "ui"]
@@ -593,10 +593,18 @@ origin, rotation, clip and source bytes. Cache by shaped glyph ID because
 one character can take several forms.
 
 - **Bitmap.** Rasterize an eight-bit linear coverage mask. Multiply the
-  span size by `s` and, for world text only, camera zoom. Round the
-  positive physical size to nearest integer, ties up, with a minimum of
-  one pixel. Use fractional placement of the quad, without additional
-  phase keys. A new size can miss the cache under forced bitmap zoom.
+  span size by `s` and, for world text only, camera zoom to obtain the
+  requested physical pixels per em. Round to the nearest integer, ties
+  up, with a minimum of one pixel. Use this rounded size only for
+  rasterization and the image key. A new size can miss the cache under
+  forced bitmap zoom.
+
+  To keep ink aligned with the layout at fractional scales, convert the
+  mask's bearing and extent from texels to logical pixels by multiplying
+  both by `span_size / rounded_size`. Add the bearing to the fractional
+  glyph origin and apply the draw transform once. Culling and drawing
+  MUST use the same resulting quad. Keep advances and caret positions
+  unchanged. Fractional positions and scales add no phase keys.
 - **SDF.** Generate a single-channel field on demand from the glyph
   mask at a fixed 64 pixels per em with an eight-texel spread. Store
   `clamp(0.5 + signed_distance / 16, 0, 1)`, positive inside. Include
@@ -946,6 +954,13 @@ values and Unicode test cases.
   recording. The map legend stays fixed, the player name remains upright
   and the street name follows the recorded view. Compare projected and
   inverse picks against reference pixels within 0.01 pixel.
+- **Fractional bitmap scale.** Draw the Latin fixture's `A` at 20.5
+  physical pixels per em with the pen at X = 0.25. Its 21-pixel raster
+  has a 14-texel width and a zero left bearing. The quad ends at
+  `0.25 + 14 × 20.5 / 21`, approximately 13.917. A clip starting at
+  X = 14 MUST produce no instance or cache request. Move the clip to
+  X = 13 and verify the same right edge in the submitted geometry.
+  Repeat just below the rounding threshold with a 20-pixel raster.
 - **Shader and pass integration.** Compile both shader stages through
   Lambda's shader builder. Read back all three placements with `Auto`
   and both overrides. Verify the chosen keys, edge coverage and identical
@@ -1097,6 +1112,8 @@ can supply the placement view directly. Neither requires a widget tree.
 
 ## Changelog
 
+- 2026-12-24 (v0.1.5) — Define fractional bitmap scale for both culling
+  and drawing, including mask bearings and clipping at a rounding boundary.
 - 2026-12-23 (v0.1.4) — Clarify successful composition and whole-grapheme
   fallback while preserving source bytes.
 - 2026-12-23 (v0.1.3) — Define how vertical tab, form feed and next
