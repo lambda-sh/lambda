@@ -384,6 +384,14 @@ impl Preparation {
       self.work.atlas_bytes = self.resources.as_ref().map_or(0, |resources| {
         resources.pages.len() * super::prepare::PAGE_BYTES as usize
       });
+      self.work.scratch_bytes = self.atlas.scratch_bytes()
+        + self.visible.capacity() * size_of::<super::prepare::Visible>()
+        + self.instances.capacity() * size_of::<Instance>()
+        + self.runs.capacity() * size_of::<Run>()
+        + self
+          .resources
+          .as_ref()
+          .map_or(0, |resources| resources.staging.capacity());
     }
     self.finish(outcome);
   }

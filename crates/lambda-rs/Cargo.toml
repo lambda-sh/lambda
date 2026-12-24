@@ -16,6 +16,11 @@ path = "src/lib.rs"
 name = "profiler_overhead"
 harness = false
 
+[[bench]]
+name = "text_rendering"
+harness = false
+required-features = ["text"]
+
 # Isolate the test global allocator from the rest of the integration suite.
 [[test]]
 name = "profiling_allocator"

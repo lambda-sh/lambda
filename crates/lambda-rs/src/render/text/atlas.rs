@@ -199,6 +199,22 @@ pub(super) struct Atlas {
 }
 
 impl Atlas {
+  /// Measures temporary placement storage before the proposed pages change.
+  ///
+  /// # Returns
+  /// Reserved payload bytes for request slots, temporary pages, misses
+  /// and reclamation. Excludes hash controls and committed resident data.
+  #[cfg(feature = "profiling-render")]
+  pub(super) fn scratch_bytes(&self) -> usize {
+    return self.requested.capacity()
+      * size_of::<(ImageKey, ([u32; 2], Option<Slot>))>()
+      + self.misses.capacity() * size_of::<Miss>()
+      + self.proposed.capacity() * size_of::<Page>()
+      + self.proposed.iter().map(Page::scratch_bytes).sum::<usize>()
+      + self.candidates.capacity() * size_of::<(ImageKey, Resident)>()
+      + self.evicted.capacity() * size_of::<ImageKey>();
+  }
+
   /// Creates an empty allocator that grows on first use.
   ///
   /// # Arguments

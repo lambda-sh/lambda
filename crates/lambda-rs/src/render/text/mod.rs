@@ -5,6 +5,8 @@
 
 mod atlas;
 mod batch;
+#[cfg(all(test, feature = "text-markup"))]
+mod benchmark_tests;
 mod pipeline;
 mod prepare;
 #[cfg(test)]

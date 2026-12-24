@@ -21,3 +21,6 @@ mod profiling;
 
 #[cfg(feature = "text-layout")]
 mod text_public;
+
+#[cfg(all(feature = "text-rendering", feature = "text-markup"))]
+mod text_benchmark;

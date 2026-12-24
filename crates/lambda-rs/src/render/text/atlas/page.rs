@@ -54,6 +54,15 @@ pub(super) struct Page {
 }
 
 impl Page {
+  /// Counts the reusable space reserved for free rectangles.
+  ///
+  /// # Returns
+  /// Payload capacity in bytes, excluding allocator metadata.
+  #[cfg(feature = "profiling-render")]
+  pub(super) fn scratch_bytes(&self) -> usize {
+    return self.free.capacity() * size_of::<Rectangle>();
+  }
+
   /// Creates a page whose entire area is available for reservations.
   ///
   /// # Returns
