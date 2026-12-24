@@ -3,13 +3,13 @@ title: "GPU Text Rendering and Layout"
 document_id: "rendering-text-2026-12-22"
 status: "draft"
 created: "2026-12-22T21:12:12Z"
-last_updated: "2026-12-24T18:07:19Z"
-version: "0.1.5"
+last_updated: "2026-12-24T19:38:51Z"
+version: "0.1.6"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "aec5ffdf3468f7820d49ffffe81d159c3cf18969"
+repo_commit: "9752400bd3b6d4326566cc3b49567948ac1c2eb9"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "text", "ui"]
@@ -300,6 +300,25 @@ cleared batch cannot change an earlier command. Shared batch storage may
 detach on mutation. `clear` retains capacity when uniquely owned. Keep
 `RenderCommand` cloneable and debuggable, and omit font bytes and user
 text from diagnostics.
+
+**Window visibility.** The application runtime delivers native occlusion
+notifications to [components](../../../crates/lambda-rs/src/component.rs)
+subscribed to `EventMask::WINDOW` through a default method on
+`Component<R, E>`.
+
+```rust
+fn on_window_occlusion_changed(&mut self, occluded: bool) -> Result<(), E> {
+  return Ok(());
+}
+```
+
+The runtime updates its presentation state first, then calls subscribers
+in stack order. `true` means the window system reports the window hidden.
+`false` clears that report. A handler error follows the ordinary event
+error path and later listeners still receive the notification. Surface
+acquisition errors remain independent. A successful submission alone
+cannot establish visibility. The callback is available without text or
+profiling features and adds no `WindowEvent` variant.
 
 #### Example
 
@@ -985,6 +1004,11 @@ values and Unicode test cases.
   A zero-size surface or failed acquisition skips text preparation.
   A rejected queue submission must leave no presentation, GPU timing
   sample or stale glyph. An accepted offscreen-only list keeps its uploads.
+- **Window visibility.** Deliver hide and restore notifications with
+  and without profiling. Only window subscribers receive both values.
+  Verify that failing subscribers leave later callbacks intact and
+  that offscreen work can continue. A hide followed by a restore between
+  two successful presentations must still invalidate a benchmark run.
 - **Performance.** Run every [efficiency gate](#efficiency-gates) and
   verify the allocation control. During a fixed drag, require zero
   reflows after the final resize. Test the [baselines](#benchmark-baselines)
@@ -1035,6 +1059,11 @@ cargo bench -p lambda-rs --bench text_rendering \
   --features text,profiling-render,profiling-allocation-scopes
 ```
 
+- **Visibility.** Subscribe to `EventMask::WINDOW` in every build. From
+  warmup through the closing frame, reject a run on any reported
+  occlusion, resize that changes the measured surface, missed presentation
+  or acquisition failure. For cold runs start this check before first
+  use. Restoration permits a fresh run. It cannot repair lost samples.
 - **Timing.** Measure first use in fresh processes. For steady workloads,
   follow the [render benchmark](../../../crates/lambda-rs/benches/profiler_overhead/render.rs)
   with 256 warmup frames, 10,000 complete intervals and a closing frame.
@@ -1112,6 +1141,8 @@ can supply the placement view directly. Neither requires a widget tree.
 
 ## Changelog
 
+- 2026-12-24 (v0.1.6) — Specify window occlusion delivery and reject hidden
+  benchmark runs across build configurations.
 - 2026-12-24 (v0.1.5) — Define fractional bitmap scale for both culling
   and drawing, including mask bearings and clipping at a rounding boundary.
 - 2026-12-23 (v0.1.4) — Clarify successful composition and whole-grapheme
