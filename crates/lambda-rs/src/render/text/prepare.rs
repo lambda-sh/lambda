@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use lambda_platform::text::bitmap::{
+  GlyphImage,
   RasterGlyph,
   MAX_IMAGE_EDGE,
 };
@@ -14,6 +15,7 @@ use super::{
     ImageKey,
     Outcome,
   },
+  batch::Resources,
   Placement,
   TextBatch,
   TextDraw,
@@ -133,6 +135,8 @@ impl State {
       visible: Vec::new(),
       instances: Vec::new(),
       runs: Vec::new(),
+      resources: None,
+      writing: false,
       active: false,
     })));
   }
@@ -217,9 +221,9 @@ impl Clip {
 }
 
 /// Source and grouping state for one visible glyph until submission.
-struct Visible {
+pub(super) struct Visible {
   /// Command boundary prevents merging across intervening graphics work.
-  command: usize,
+  pub(super) command: usize,
   /// Shaped source retained only for this list's possible raster jobs.
   source: GlyphSource,
   /// Stable identity without color, transform or clip.
@@ -228,6 +232,38 @@ struct Visible {
   size: [u32; 2],
   /// Target-relative intersection used by both culling and encoding.
   clip: Clip,
+}
+
+impl Visible {
+  /// Generates the reserved image from its retained shaped source.
+  ///
+  /// # Returns
+  /// Linear coverage or distance samples, excluding the atlas gutter.
+  ///
+  /// # Errors
+  /// Reports a spacing glyph, a raster failure or inconsistent dimensions.
+  pub(super) fn generate(&self) -> Result<GlyphImage, String> {
+    let source = match &self.source {
+      GlyphSource::Face(font, index) => RasterGlyph::Face {
+        face: &font.face,
+        index: *index,
+      },
+      GlyphSource::MissingBox => RasterGlyph::MissingBox,
+      GlyphSource::Tab => return Err("cannot rasterize a tab".into()),
+    };
+    let image = match self.key.generation {
+      Generation::Bitmap(size) => source.rasterize(size),
+      Generation::Distance { .. } => source.distance_field(),
+    }?
+    .ok_or("no pixels for a visible glyph")?;
+    if image.bounds.size != self.size {
+      return Err(format!(
+        "generated glyph {:?} differs from reservation {:?}",
+        image.bounds.size, self.size
+      ));
+    }
+    return Ok(image);
+  }
 }
 
 /// A maximal compatible interval within one text command.
@@ -243,6 +279,8 @@ pub(super) struct Run {
   pub clip: Clip,
   /// Disjoint instance interval in the list's shared buffer.
   pub instances: Range<u32>,
+  /// Attachment-specific pipeline selected before issuing any writes.
+  pub pipeline: Option<usize>,
 }
 
 /// Reusable list scratch and the context's persistent residency model.
@@ -252,11 +290,15 @@ pub(in crate::render) struct Preparation {
   /// Persistent mappings plus the proposed reservations for this list.
   pub(super) atlas: Atlas,
   /// Sources in painter's order, discarded at the end of the list.
-  visible: Vec<Visible>,
+  pub(super) visible: Vec<Visible>,
   /// Vertex data in the same order as the visible source records.
   pub(super) instances: Vec<Instance>,
   /// Adjacent compatible ranges, preserving command boundaries.
   pub(super) runs: Vec<Run>,
+  /// Device objects created only for lists that contain visible ink.
+  pub(super) resources: Option<Box<Resources>>,
+  /// Whether an atlas write could complete even on a discarded list.
+  pub(super) writing: bool,
   /// A completed plan must be committed or discarded before reuse.
   active: bool,
 }
@@ -380,6 +422,7 @@ impl Preparation {
         technique,
         clip: image.clip,
         instances: index as u32..end,
+        pipeline: None,
       });
     }
     return Ok(());
@@ -505,6 +548,7 @@ impl Preparation {
     self.visible.clear();
     self.instances.clear();
     self.runs.clear();
+    self.writing = false;
     self.active = false;
   }
 }

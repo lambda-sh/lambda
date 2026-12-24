@@ -1,0 +1,398 @@
+//! Exercise live queue transfers and pass state before public dispatch.
+
+use lambda_platform::wgpu::command::CommandEncoder;
+
+use super::*;
+use crate::{
+  render::{
+    color_attachments::RenderColorAttachments,
+    encoder::{
+      new_render_pass_encoder_for_tests,
+      RenderPassDestinationInfo,
+    },
+    gpu::create_test_gpu,
+    pipeline::{
+      CullingMode,
+      RenderPipeline,
+      RenderPipelineBuilder,
+    },
+    render_pass::RenderPassBuilder,
+    shader::{
+      ShaderBuilder,
+      ShaderKind,
+      VirtualShader,
+    },
+    text::{
+      prepare::BatchInput,
+      State,
+      TextBatch,
+      TextDraw,
+      TextTechnique,
+    },
+    texture::{
+      DepthFormat,
+      TextureBuilder,
+      TextureFormat,
+    },
+    viewport::ViewportBuilder,
+  },
+  text::{
+    Font,
+    FontFamily,
+    TextLayout,
+    TextLayoutBuilder,
+  },
+};
+
+/// Reference comparisons use linear channels without transfer conversion.
+const COLOR: TextureFormat = TextureFormat::Rgba8Unorm;
+
+/// Builds a label whose ink can be positioned by its baseline.
+///
+/// # Arguments
+/// - `source` - Visible characters in the pinned Latin face.
+/// - `size` - Logical pixels per em.
+///
+/// # Returns
+/// An immutable shaped fixture.
+///
+/// # Panics
+/// Fails if the pinned font or shaping is unavailable.
+fn label(source: &str, size: f32) -> TextLayout {
+  let font = Font::from_bytes(include_bytes!(
+    "../../../../assets/fonts/latin-variable.ttf"
+  ))
+  .unwrap();
+  return TextLayoutBuilder::new(&FontFamily::new(&font), size)
+    .build(source)
+    .unwrap();
+}
+
+/// Plans one batch with a target-relative viewport and matching scissor.
+///
+/// # Arguments
+/// - `command` - Command index within the list.
+/// - `viewport` - Rectangle used both for the view and its initial scissor.
+/// - `batch` - Snapshot to prepare.
+///
+/// # Returns
+/// An input for the shared square target.
+fn input<'list>(
+  command: usize,
+  viewport: &'list Viewport,
+  batch: &'list TextBatch,
+) -> BatchInput<'list> {
+  return BatchInput {
+    command,
+    target: [256, 256],
+    viewport,
+    scissor: viewport,
+    batch,
+  };
+}
+
+/// Uploads a list and reads back the result of the supplied encoding steps.
+///
+/// # Arguments
+/// - `graphics` - Owning device and queue.
+/// - `storage` - Validated list with pinned glyphs.
+/// - `encode` - Test commands to issue inside the color pass.
+///
+/// # Returns
+/// Tightly packed linear color values in top-down order.
+///
+/// # Panics
+/// Fails on rejected commands, transfers, submission or mapping.
+fn render(
+  graphics: &Gpu,
+  storage: &mut Preparation,
+  encode: impl FnOnce(&Preparation, &RenderPass, &mut RenderPassEncoder<'_>),
+) -> Vec<u8> {
+  let pass = RenderPassBuilder::new().with_clear_color([0.0; 4]).build(
+    graphics,
+    COLOR,
+    DepthFormat::Depth32Float,
+  );
+  let target = Target::new(&pass, COLOR, None).unwrap();
+  storage.upload(graphics, |_| Ok((&pass, target))).unwrap();
+  let resolve = TextureBuilder::new_2d(COLOR)
+    .with_size(256, 256)
+    .for_render_target()
+    .build(graphics)
+    .unwrap();
+  let mut encoder =
+    CommandEncoder::new(graphics.platform(), Some("text-batch"));
+  let mut attachments = RenderColorAttachments::for_offscreen_pass(
+    true,
+    1,
+    None,
+    resolve.view_ref(),
+  );
+  {
+    let mut active = new_render_pass_encoder_for_tests(
+      &mut encoder,
+      &pass,
+      RenderPassDestinationInfo {
+        color_format: Some(COLOR),
+        depth_format: None,
+      },
+      &mut attachments,
+      None,
+    );
+    encode(storage, &pass, &mut active);
+  }
+  let accepted = graphics.platform().submit([encoder.finish()]);
+  storage.complete(accepted);
+  assert!(accepted);
+  return resolve
+    .platform_texture()
+    .read_rgba8(graphics.platform())
+    .unwrap();
+}
+
+/// Checks adjacent batching, source-over order and distinct view ranges.
+///
+/// # Panics
+/// Fails on incorrect draw counts, dirty warm pages, mismatched tints,
+/// a missing view or stale data after replacing the instance stream.
+#[test]
+fn combines_only_adjacent_compatible_draws_and_reuses_warm_storage() {
+  let Some(graphics) = create_test_gpu("text-runs") else {
+    return;
+  };
+  let mut state = State::default();
+  let storage = state.prepare(graphics.platform().text_limits()).unwrap();
+  let left = ViewportBuilder::new().build(128, 128);
+  let right = ViewportBuilder::new()
+    .with_coordinates(128, 0)
+    .build(128, 128);
+  let layout = label("A", 80.0);
+  let mut first = TextBatch::new();
+  let red =
+    TextDraw::screen(&layout, [8.0, 0.0]).with_tint([1.0, 0.0, 0.0, 0.5]);
+  first.push(red.clone());
+  storage.plan([input(1, &left, &first)]).unwrap();
+  let reference = render(&graphics, storage, |storage, _, encoder| {
+    encoder.set_viewport(&left);
+    assert_eq!(storage.encode(encoder, 1, &left).unwrap(), 1);
+  });
+  assert!(reference
+    .as_chunks::<4>()
+    .0
+    .iter()
+    .any(|pixel| pixel[0] >= 127));
+
+  first.push(red.clone().with_tint([0.0, 0.0, 1.0, 0.5]));
+  let mut second = TextBatch::new();
+  second.push(
+    TextDraw::screen(&layout, [136.0, 0.0]).with_tint([0.0, 1.0, 0.0, 1.0]),
+  );
+  for _ in 0..2 {
+    storage
+      .plan([input(1, &left, &first), input(3, &right, &second)])
+      .unwrap();
+    assert!(storage.atlas.misses().is_empty());
+    let pixels = render(&graphics, storage, |storage, _, encoder| {
+      assert!(!storage.writing);
+      assert_eq!(storage.runs[0].instances, 0..2);
+      assert_eq!(storage.runs[1].instances, 2..3);
+      encoder.set_viewport(&left);
+      assert_eq!(storage.encode(encoder, 1, &left).unwrap(), 1);
+      encoder.set_viewport(&right);
+      assert_eq!(storage.encode(encoder, 3, &right).unwrap(), 1);
+    });
+    // Interior half-opacity red then blue yields (1/4, 0, 1/2, 3/4).
+    // Allow one byte for each of the two blend quantizations.
+    for (index, sample) in reference.as_chunks::<4>().0.iter().enumerate() {
+      if sample[0] < 127 {
+        continue;
+      }
+      let colors = pixels.as_chunks::<4>().0;
+      for (actual, expected) in colors[index].into_iter().zip([64, 0, 128, 191])
+      {
+        assert!(actual.abs_diff(expected) <= 2);
+      }
+      assert!(colors[index + 128][1] >= 252);
+      assert_eq!(colors[index + 128][0], 0);
+    }
+  }
+
+  let cropped = ViewportBuilder::new().build(34, 128);
+  first.push(red.clone().with_technique(TextTechnique::Sdf));
+  first.push(red.clone().with_clip(&cropped));
+  first.push(red);
+  storage.plan([input(1, &left, &first)]).unwrap();
+  assert_eq!(storage.atlas.misses().len(), 1);
+  let pixels = render(&graphics, storage, |storage, _, encoder| {
+    encoder.set_viewport(&left);
+    assert_eq!(storage.encode(encoder, 1, &left).unwrap(), 4);
+    let resources = storage.resources.as_ref().unwrap();
+    assert_eq!(resources.pages.len(), 1);
+    let slot = storage.atlas.slot(storage.atlas.misses()[0].key).unwrap();
+    let [width, height] = slot.size();
+    let rows = resources.staging.chunks_exact(width as usize);
+    assert_eq!(rows.len(), height as usize);
+    for (index, row) in rows.enumerate() {
+      assert_eq!(row[0], 0);
+      assert_eq!(row[row.len() - 1], 0);
+      if index == 0 || index + 1 == height as usize {
+        assert!(row.iter().all(|value| *value == 0));
+      }
+    }
+  });
+  assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 240));
+}
+
+/// Verifies that two large glyphs force a page switch and a return.
+///
+/// # Panics
+/// Fails if the original order changes, a miss repeats or a page is stale.
+#[test]
+fn keeps_page_switches_in_order() {
+  let Some(graphics) = create_test_gpu("text-pages") else {
+    return;
+  };
+  let mut state = State::new(2 * 1024 * 1024, 3);
+  let storage = state.prepare(graphics.platform().text_limits()).unwrap();
+  let viewport = ViewportBuilder::new().build(256, 256);
+  let mut batch = TextBatch::new();
+  let first = label("A", 1100.0);
+  let second = label("B", 1100.0);
+  let origin = [-200.0, 480.0 - first.lines()[0].baseline];
+  for layout in [&first, &second, &first] {
+    batch.push(TextDraw::screen(layout, origin));
+  }
+  let mut reference = None;
+  for misses in [2, 0] {
+    storage.plan([input(1, &viewport, &batch)]).unwrap();
+    assert_eq!(storage.atlas.misses().len(), misses);
+    let pages: Vec<_> = storage.runs.iter().map(|run| run.page).collect();
+    assert_eq!(pages, [0, 1, 0]);
+    let pixels = render(&graphics, storage, |storage, _, encoder| {
+      encoder.set_viewport(&viewport);
+      assert_eq!(storage.encode(encoder, 1, &viewport).unwrap(), 3);
+    });
+    assert!(pixels.contains(&255));
+    if let Some(previous) = &reference {
+      assert_eq!(&pixels, previous);
+    }
+    reference = Some(pixels);
+  }
+}
+
+/// Builds a conventional pipeline controlled by four immediate words.
+///
+/// # Arguments
+/// - `graphics` - Owning device.
+/// - `pass` - Active single-sample color pass.
+///
+/// # Returns
+/// A fullscreen triangle writing immediate values as linear color bytes.
+///
+/// # Panics
+/// Fails if the fixture shaders do not compile.
+fn conventional(graphics: &Gpu, pass: &RenderPass) -> RenderPipeline {
+  let mut compiler = ShaderBuilder::new();
+  let vertex = compiler
+    .try_build(VirtualShader::Source {
+      source: "#version 450
+      void main() {
+        vec2 corner = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+        gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+      }"
+      .into(),
+      kind: ShaderKind::Vertex,
+      name: "ordinary.vert".into(),
+      entry_point: "main".into(),
+    })
+    .unwrap();
+  let fragment = compiler
+    .try_build(VirtualShader::Source {
+      source: "#version 450
+      layout(push_constant) uniform Immediates { uvec4 color; } data;
+      layout(location = 0) out vec4 output_color;
+      void main() { output_color = vec4(data.color) / 255.0; }"
+        .into(),
+      kind: ShaderKind::Fragment,
+      name: "ordinary.frag".into(),
+      entry_point: "main".into(),
+    })
+    .unwrap();
+  return RenderPipelineBuilder::new()
+    .with_culling(CullingMode::None)
+    .with_immediate_data(16)
+    .build(
+      graphics,
+      COLOR,
+      DepthFormat::Depth32Float,
+      pass,
+      &vertex,
+      Some(&fragment),
+    );
+}
+
+/// Verifies empty batches preserve bindings and ink forces a fresh layout.
+///
+/// # Panics
+/// Fails on a lost immediate, stale channel, leaked clip or missing draw.
+#[test]
+fn restores_scissor_and_resets_immediates_only_after_ink() {
+  let Some(graphics) = create_test_gpu("text-rebind") else {
+    return;
+  };
+  let mut state = State::default();
+  let storage = state.prepare(graphics.platform().text_limits()).unwrap();
+  let viewport = ViewportBuilder::new()
+    .with_coordinates(8, 4)
+    .build(128, 128);
+  let early = ViewportBuilder::new().with_coordinates(10, 8).build(8, 80);
+  let later = ViewportBuilder::new().with_coordinates(24, 8).build(96, 80);
+  let clip = ViewportBuilder::new().with_coordinates(40, 8).build(16, 80);
+  let mut batch = TextBatch::new();
+  batch.push(TextDraw::screen(&label("A", 64.0), [30.0, 0.0]).with_clip(&clip));
+  let empty = TextBatch::new();
+  storage
+    .plan([
+      input(2, &viewport, &empty),
+      BatchInput {
+        scissor: &later,
+        ..input(5, &viewport, &batch)
+      },
+    ])
+    .unwrap();
+  let pixels = render(&graphics, storage, |storage, pass, encoder| {
+    let pipeline = conventional(&graphics, pass);
+    encoder.set_viewport(&viewport);
+    encoder.set_scissor(&early);
+    encoder.set_pipeline(&pipeline).unwrap();
+    encoder.set_immediates(0, &255_u32.to_ne_bytes());
+    encoder.set_immediates(12, &255_u32.to_ne_bytes());
+    assert_eq!(storage.encode(encoder, 2, &early).unwrap(), 0);
+    encoder.draw(0..3, 0..1).unwrap();
+
+    encoder.set_scissor(&later);
+    assert_eq!(storage.encode(encoder, 5, &later).unwrap(), 1);
+    #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
+    assert!(matches!(
+      encoder.draw(0..3, 0..1),
+      Err(RenderPassError::NoPipeline(_))
+    ));
+    encoder.set_pipeline(&pipeline).unwrap();
+    encoder.set_immediates(4, &255_u32.to_ne_bytes());
+    encoder.set_immediates(12, &255_u32.to_ne_bytes());
+    encoder.draw(0..3, 0..1).unwrap();
+  });
+
+  let colors = pixels.as_chunks::<4>().0;
+  for (column, expected) in [
+    (9, [0; 4]),
+    (10, [255, 0, 0, 255]),
+    (18, [0; 4]),
+    (24, [0, 255, 0, 255]),
+    (48, [0, 255, 0, 255]),
+    (119, [0, 255, 0, 255]),
+    (120, [0; 4]),
+  ] {
+    assert_eq!(colors[32 * 256 + column], expected);
+  }
+}
