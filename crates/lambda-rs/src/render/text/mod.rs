@@ -3,13 +3,23 @@
 //! A draw captures its camera at construction. Rebuild the placement when
 //! the view changes and retain the layout while content and constraints match.
 
-#[cfg(test)]
+#[cfg_attr(
+  not(test),
+  expect(dead_code, reason = "exercised before public command dispatch")
+)]
 mod atlas;
+#[cfg_attr(
+  not(test),
+  expect(dead_code, reason = "exercised before public command dispatch")
+)]
+mod prepare;
 
 use std::{
   fmt,
   sync::Arc,
 };
+
+pub(super) use prepare::State;
 
 use super::{
   camera::Camera2D,

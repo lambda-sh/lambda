@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-23T23:49:37Z"
-version: "0.1.78"
+last_updated: "2026-12-24T18:11:47Z"
+version: "0.1.79"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "a24391b0d065e2634dbbaee833abe56a49a95c0e"
+repo_commit: "054cbdf70f4b40b7a33672493606d0f93a86cc81"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -198,15 +198,21 @@ All `lambda-rs` text features default to **off in debug and release**.
   `lambda::render::text` places layouts on screen, at a world anchor or
   in a 2D scene. Draws retain layouts and snapshot camera values. Batches
   share storage until modified. Coordinate queries use CPU transforms.
+  Layouts retain glyph bounds to avoid decoding outlines during redraws.
+  `RenderContextBuilder::with_text_limits` sets the per-context atlas
+  budget and the visible glyph limit across all passes. The defaults
+  are 16 MiB and 65,536 instances. Preparation culls against the target,
+  viewport, scissor and draw clip before reserving atlas space. Each
+  visible glyph uses 60 bytes of instance data plus planning scratch.
 - `text-markup` enables `text-layout` and adds `build_markup`. Parsing
   styled strings takes CPU time and temporary span storage on request.
   Ordinary strings and typed spans bypass the parser.
 
 Automatic selection uses bitmaps for screen and anchored text and signed
-distance fields (SDFs) for 2D world text. The [GPU text specification](specs/rendering/text-rendering.md)
-also proposes batch preparation, device caches, uploads and draws.
-The proposed combination of
-`text-rendering` and `profiling-render` adds text preparation timing and
+distance fields (SDFs) for 2D world text. Bitmap rounding affects
+rasterization and caching only. The [GPU text specification](specs/rendering/text-rendering.md)
+also proposes device caches, uploads and draws. The proposed combination
+of `text-rendering` and `profiling-render` adds text preparation timing and
 work counters. The benchmark separately uses `profiling-allocation-scopes`
 with an installed `ProfilingAllocator` to count requests and bytes in
 preparation. Text features do not enable profiling.
@@ -1092,6 +1098,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.79 (2026-12-24) — Document text limits, visible instances and retained bounds.
 - 0.1.78 (2026-12-23) — Document text placement, picking and shared batches.
 - 0.1.77 (2026-12-23) — Record single-channel atlas storage and upload costs.
 - 0.1.76 (2026-12-23) — Describe distance field generation and temporary storage.

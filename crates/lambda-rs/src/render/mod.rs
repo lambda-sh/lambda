@@ -110,6 +110,9 @@ impl Default for PresentMode {
 /// to that window.
 pub struct RenderContextBuilder {
   name: String,
+  /// Per-context text budgets validated lazily against the chosen device.
+  #[cfg(feature = "text-rendering")]
+  text: text::State,
   /// Reserved for future timeout handling during rendering (nanoseconds).
   /// Not currently enforced; kept for forward compatibility with runtime controls.
   _render_timeout: u64,
@@ -127,6 +130,8 @@ impl RenderContextBuilder {
   pub fn new(name: &str) -> Self {
     Self {
       name: name.to_string(),
+      #[cfg(feature = "text-rendering")]
+      text: text::State::default(),
       _render_timeout: 1_000_000_000,
       present_mode: None,
       #[cfg(feature = "profiling-gpu")]
@@ -134,6 +139,29 @@ impl RenderContextBuilder {
       #[cfg(feature = "profiling-gpu-detail")]
       draw_timestamps: false,
     }
+  }
+
+  /// Sets the atlas budget and visible glyph limit for a whole submission.
+  ///
+  /// These replace the defaults of 16 MiB and 65,536 visible instances.
+  /// The first text submission checks the limits against the device.
+  ///
+  /// # Arguments
+  /// - `atlas_bytes` - Storage in bytes, rounded down to whole 1 MiB pages.
+  ///   At least one page is required.
+  /// - `max_instances` - Positive number of visible glyphs across all passes.
+  ///
+  /// # Returns
+  /// The updated builder with no text resources allocated.
+  #[cfg(feature = "text-rendering")]
+  #[must_use]
+  pub fn with_text_limits(
+    mut self,
+    atlas_bytes: u64,
+    max_instances: u32,
+  ) -> Self {
+    self.text = text::State::new(atlas_bytes, max_instances);
+    return self;
   }
 
   /// Prepare optional pass queries before creating the runtime device.
@@ -274,6 +302,8 @@ impl RenderContextBuilder {
 
     let mut render_context = RenderContext {
       label: name,
+      #[cfg(feature = "text-rendering")]
+      text: self.text,
       instance,
       surface: Some(surface),
       gpu,
@@ -342,6 +372,13 @@ fn resolve_surface_present_mode(
 ///   reconfiguration with preserved present mode and usage.
 pub struct RenderContext {
   label: String,
+  /// Limits and lazily initialized text storage for this device only.
+  #[cfg(feature = "text-rendering")]
+  #[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "read by pending text command dispatch")
+  )]
+  text: text::State,
   #[allow(dead_code)]
   instance: instance::Instance,
   surface: Option<targets::surface::WindowSurface>,
@@ -2004,6 +2041,8 @@ mod tests {
 
     let mut render_context = RenderContext {
       label: "lambda-render-context-e2e".to_string(),
+      #[cfg(feature = "text-rendering")]
+      text: Default::default(),
       instance,
       surface: None,
       gpu,
@@ -2025,6 +2064,11 @@ mod tests {
     };
 
     assert_eq!(render_context.label(), "lambda-render-context-e2e");
+    #[cfg(feature = "text-rendering")]
+    assert!(render_context
+      .text
+      .prepare(render_context.gpu.platform().text_limits())
+      .is_ok());
     assert_eq!(render_context.surface_size(), (64, 64));
     assert_eq!(render_context.surface_format(), TextureFormat::Rgba8Unorm);
 

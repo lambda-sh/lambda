@@ -9,7 +9,7 @@ mod geometry;
 mod layout;
 #[cfg(feature = "text-markup")]
 mod markup;
-mod shaping;
+pub(crate) mod shaping;
 mod span;
 mod wrapping;
 

@@ -196,6 +196,21 @@ impl fmt::Debug for TextLayout {
 }
 
 impl TextLayout {
+  /// Borrows positioned glyphs and straight linear paint in visual order.
+  ///
+  /// # Returns
+  /// An iterator over the immutable snapshot, including spacing operations.
+  #[cfg(feature = "text-rendering")]
+  #[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by pending text command dispatch")
+  )]
+  pub(crate) fn painted_glyphs(
+    &self,
+  ) -> impl Iterator<Item = (&Glyph, [f32; 4])> {
+    return self.data.glyphs.iter().zip(self.paint.iter().copied());
+  }
+
   /// Borrows the immutable interaction indices shared by layout clones.
   ///
   /// # Returns
@@ -684,14 +699,14 @@ impl LayoutData {
 }
 
 impl Glyph {
-  /// Converts design-unit bounds into downward-positive layout coordinates.
+  /// Computes positioned ink and retains design bounds for rendering.
   ///
   /// # Returns
   /// The positioned outline rectangle, or `None` for nonprinting glyphs.
   ///
   /// # Errors
   /// Reports a scale outside the range of representable measurements.
-  fn ink_bounds(&self) -> Result<Option<TextRect>, TextError> {
+  fn ink_bounds(&mut self) -> Result<Option<TextRect>, TextError> {
     let [horizontal, baseline] = self.origin;
     match &self.source {
       GlyphSource::Tab => return Ok(None),
@@ -705,6 +720,10 @@ impl Glyph {
         let Some(bounds) = font.face.bounds(*index) else {
           return Ok(None);
         };
+        #[cfg(feature = "text-rendering")]
+        {
+          self.outline = Some(bounds);
+        }
         let scale = font
           .face
           .metrics(self.size)

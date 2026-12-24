@@ -24,7 +24,7 @@ use super::{
 
 /// Source of an image or spacing operation in a retained layout.
 #[derive(Clone)]
-pub(super) enum GlyphSource {
+pub(crate) enum GlyphSource {
   /// Retained face and shaped glyph index, independent of atlas residency.
   Face(Font, u16),
   /// Built-in outline used when no face supplies the replacement character.
@@ -35,7 +35,11 @@ pub(super) enum GlyphSource {
 
 /// One visual glyph with source mapping and logical-pixel measurements.
 #[derive(Clone)]
-pub(super) struct Glyph {
+pub(crate) struct Glyph {
+  /// Unscaled outline envelope retained at final placement for culling.
+  /// Blank glyphs and the synthetic box have no font outline.
+  #[cfg(feature = "text-rendering")]
+  pub outline: Option<lambda_platform::text::font::OutlineBounds>,
   /// Image source or spacing operation.
   pub source: GlyphSource,
   /// Absolute input byte range, including the original bytes of replacements.
@@ -123,6 +127,8 @@ impl LineShaper<'_> {
       for (range, script, tab, style) in groups {
         if tab {
           output.push(Glyph {
+            #[cfg(feature = "text-rendering")]
+            outline: None,
             source: GlyphSource::Tab,
             bytes: clusters[range.start].bytes.clone(),
             size: style.size,
@@ -242,6 +248,8 @@ impl LineShaper<'_> {
         let start = bytes.start + glyph.bytes.start;
         let end = bytes.start + glyph.bytes.end;
         output.push(Glyph {
+          #[cfg(feature = "text-rendering")]
+          outline: None,
           source: GlyphSource::Face((*font).clone(), glyph.index),
           bytes: start..end,
           size: style.size,
@@ -275,6 +283,8 @@ impl LineShaper<'_> {
     size: f32,
   ) -> Result<Glyph, TextError> {
     let mut glyph = Glyph {
+      #[cfg(feature = "text-rendering")]
+      outline: None,
       source: GlyphSource::MissingBox,
       bytes,
       size,

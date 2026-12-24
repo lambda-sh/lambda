@@ -7,6 +7,7 @@ use ab_glyph_rasterizer::{
 
 use super::font::{
   FontFace,
+  OutlineBounds,
   OutlineCommand,
 };
 
@@ -46,6 +47,48 @@ pub struct GlyphImage {
 }
 
 impl RasterGlyph<'_> {
+  /// Computes outward-rounded edges from retained design bounds.
+  ///
+  /// # Arguments
+  /// - `outline` - Bounds for the shaped face, absent for a blank glyph.
+  ///   The built-in box supplies its own bounds.
+  /// - `pixels_per_em` - Positive integer generation resolution.
+  ///
+  /// # Returns
+  /// Left, top, right and bottom texel edges relative to the pen, or
+  /// `None` for empty ink. Wide coordinates allow clipping before a
+  /// visible image must fit a page.
+  pub fn texel_edges(
+    self,
+    outline: Option<OutlineBounds>,
+    pixels_per_em: u32,
+  ) -> Option<[i64; 4]> {
+    let (minimum, maximum, units) = match self {
+      Self::MissingBox => ([0, 0], [1, 1], 1),
+      Self::Face { face, .. } => {
+        let bounds = outline?;
+        (bounds.minimum, bounds.maximum, face.units_per_em())
+      }
+    };
+    if minimum[0] >= maximum[0]
+      || minimum[1] >= maximum[1]
+      || pixels_per_em == 0
+    {
+      return None;
+    }
+    // Signed 16-bit coordinates times a 32-bit resolution fit in i64.
+    // Integer division avoids growing an exact edge by one texel.
+    let floor = |value: i64| {
+      return (value * i64::from(pixels_per_em)).div_euclid(i64::from(units));
+    };
+    return Some([
+      floor(i64::from(minimum[0])),
+      floor(-i64::from(maximum[1])),
+      -floor(-i64::from(maximum[0])),
+      -floor(i64::from(minimum[1])),
+    ]);
+  }
+
   /// Computes the pixel envelope without allocating an image.
   ///
   /// # Arguments
@@ -63,31 +106,22 @@ impl RasterGlyph<'_> {
     if pixels_per_em == 0 {
       return Err("expected at least one physical pixel per em".into());
     }
-    let (minimum, maximum, units) = match self {
-      Self::MissingBox => ([0, 0], [1, 1], 1),
+    let outline = match self {
+      Self::MissingBox => None,
       Self::Face { face, index } => {
         if face.advance(index).is_none() {
           return Err(format!("missing horizontal metrics for glyph {index}"));
         }
-        let Some(bounds) = face.bounds(index) else {
-          return Ok(None);
-        };
-        (bounds.minimum, bounds.maximum, face.units_per_em())
+        face.bounds(index)
       }
     };
-    if minimum[0] >= maximum[0] || minimum[1] >= maximum[1] {
+    let Some([left, top, right, bottom]) =
+      self.texel_edges(outline, pixels_per_em)
+    else {
       return Ok(None);
-    }
-
-    // Products of signed 16-bit coordinates and a 32-bit size fit in i64.
-    // Integer division keeps an exact edge from growing by a pixel.
-    let floor = |value: i64| {
-      return (value * i64::from(pixels_per_em)).div_euclid(i64::from(units));
     };
-    let left = floor(i64::from(minimum[0]));
-    let top = floor(-i64::from(maximum[1]));
-    let width = -floor(-i64::from(maximum[0])) - left;
-    let height = -floor(i64::from(minimum[1])) - top;
+    let width = right - left;
+    let height = bottom - top;
     if width.max(height) > i64::from(MAX_IMAGE_EDGE) {
       return Err(format!(
         "padded glyph requires {} by {} texels on a 1024 by 1024 page",

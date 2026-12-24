@@ -29,9 +29,9 @@ static NEXT_FONT_IDENTITY: AtomicU64 = AtomicU64::new(1);
 /// Clone the handle to share the parsed tables and cached glyphs.
 pub struct Font {
   /// Stable cache identity independent of the path or allocation address.
-  pub(super) identity: u64,
+  pub(crate) identity: u64,
   /// Immutable bytes and parsed tables retained by every clone.
-  pub(super) face: Arc<FontFace>,
+  pub(crate) face: Arc<FontFace>,
 }
 
 impl Font {
