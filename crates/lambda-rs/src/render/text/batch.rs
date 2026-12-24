@@ -227,6 +227,12 @@ impl Preparation {
       return Ok(());
     };
     let command = first.command;
+    #[cfg(test)]
+    if super::recovery::take(super::recovery::Fault::Pipeline) {
+      return Err(format!(
+        "text command {command} pipeline: injected shader failure"
+      ));
+    }
     let resources = match &mut self.resources {
       Some(resources) => resources,
       None => {
@@ -261,15 +267,33 @@ impl Preparation {
         .get(miss.instance)
         .ok_or("missing text source")?;
       let slot = self.atlas.slot(miss.key).ok_or("missing text slot")?;
+      #[cfg(test)]
+      if super::recovery::take(super::recovery::Fault::Raster) {
+        return Err(format!(
+          "text command {} raster: injected outline failure",
+          glyph.command
+        ));
+      }
       let image = glyph.generate().map_err(|cause| {
         format!("text command {} raster: {cause}", glyph.command)
       })?;
-      self.writing = true;
+      // Include the current rectangle even if the transfer reports an
+      // error after queuing it. The queue processes misses in this order.
+      self.attempted_writes += 1;
       resources
         .write(graphics, slot, &image.pixels)
         .map_err(|cause| {
           format!("text command {} upload: {cause}", glyph.command)
         })?;
+      #[cfg(test)]
+      if super::recovery::take(super::recovery::Fault::Upload(
+        self.attempted_writes,
+      )) {
+        return Err(format!(
+          "text command {} upload: injected write failure",
+          glyph.command
+        ));
+      }
     }
     return resources
       .stream(graphics, &self.instances)
@@ -316,8 +340,10 @@ impl Preparation {
   pub(in crate::render) fn complete(&mut self, accepted: bool) {
     let outcome = if accepted {
       Outcome::Accepted
-    } else if self.writing {
-      Outcome::Uncertain
+    } else if self.attempted_writes != 0 {
+      Outcome::Uncertain {
+        attempted: self.attempted_writes,
+      }
     } else {
       Outcome::Unwritten
     };

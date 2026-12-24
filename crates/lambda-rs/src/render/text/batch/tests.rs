@@ -193,7 +193,7 @@ fn combines_only_adjacent_compatible_draws_and_reuses_warm_storage() {
       .unwrap();
     assert!(storage.atlas.misses().is_empty());
     let pixels = render(&graphics, storage, |storage, _, encoder| {
-      assert!(!storage.writing);
+      assert_eq!(storage.attempted_writes, 0);
       assert_eq!(storage.runs[0].instances, 0..2);
       assert_eq!(storage.runs[1].instances, 2..3);
       encoder.set_viewport(&left);

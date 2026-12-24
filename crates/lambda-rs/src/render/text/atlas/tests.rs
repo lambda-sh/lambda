@@ -172,7 +172,7 @@ fn abandons_uncertain_slots_after_writes() {
   atlas.finish(Outcome::Accepted);
   atlas.plan([(key(3), full)]).unwrap();
   let replacement = atlas.slot(key(3));
-  atlas.finish(Outcome::Uncertain);
+  atlas.finish(Outcome::Uncertain { attempted: 1 });
   assert!(!atlas.resident.contains_key(&key(1)));
   assert!(!atlas.resident.contains_key(&key(3)));
   atlas.plan([(key(2), full), (key(1), full)]).unwrap();
@@ -259,4 +259,35 @@ fn reclaims_old_font_identities_with_bounded_metadata() {
     }));
     assert!(atlas.candidates.capacity() <= 16);
   }
+}
+
+/// Ensures a failed wide upload invalidates every overlapped slot but
+/// preserves two adjacent slots tentatively reserved for the next upload.
+///
+/// # Panics
+/// Fails on stale pixels or unnecessary eviction across an exact edge.
+#[test]
+fn keeps_unwritten_neighbors_on_a_partially_updated_page() {
+  let mut atlas = Atlas::new(1);
+  let square = [510; 2];
+  let wide = [1022, 510];
+  atlas
+    .plan((1..=4).map(|identity| (key(identity), square)))
+    .unwrap();
+  atlas.finish(Outcome::Accepted);
+  let original = atlas.resident.clone();
+  atlas.plan([(key(5), wide), (key(6), wide)]).unwrap();
+  assert_eq!(atlas.evicted.len(), 4);
+  atlas.finish(Outcome::Uncertain { attempted: 1 });
+  assert_eq!(atlas.resident.len(), 2);
+  for identity in [3, 4] {
+    assert_eq!(atlas.resident[&key(identity)], original[&key(identity)]);
+  }
+  atlas
+    .plan((1..=4).map(|identity| (key(identity), square)))
+    .unwrap();
+  assert_eq!(atlas.misses().len(), 2);
+  assert_eq!(atlas.misses()[0].instance, 0);
+  assert_eq!(atlas.misses()[1].instance, 1);
+  atlas.finish(Outcome::Accepted);
 }

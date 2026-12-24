@@ -757,6 +757,12 @@ impl RenderContext {
       #[cfg(feature = "profiling-render")]
       let _acquire = crate::profiling::render::phase("render.acquire");
       Some(acquire_frame(|retry| {
+        #[cfg(all(test, feature = "text-rendering"))]
+        if text::recovery::take(text::recovery::Fault::Acquisition) {
+          return Err(RenderError::Surface(
+            targets::surface::SurfaceError::Timeout,
+          ));
+        }
         if retry {
           self.reconfigure_surface(self.size)?;
         }

@@ -46,7 +46,14 @@ const COLOR: TextureFormat = TextureFormat::Rgba8Unorm;
 /// Fails if a required adapter, sample count or target is unavailable.
 pub(in crate::render::text) fn context(samples: u32) -> Option<RenderContext> {
   let instance = InstanceBuilder::new().build();
+  #[cfg(not(feature = "profiling-gpu"))]
   let graphics = create_test_gpu_with_instance(&instance, "text-list")?;
+  #[cfg(feature = "profiling-gpu")]
+  let graphics = crate::render::gpu::GpuBuilder::new()
+    .with_pass_timestamps(true)
+    .build(&instance, None)
+    .ok()
+    .or_else(|| create_test_gpu_with_instance(&instance, "text-list"))?;
   let pass = RenderPassBuilder::new()
     .with_clear_color([0.0; 4])
     .with_multi_sample(samples)
@@ -170,12 +177,15 @@ pub(in crate::render::text) fn pixels(
 ///
 /// # Panics
 /// Fails if replay misses a glyph or the list has no visible ink.
-fn assert_warm(renderer: &mut RenderContext, commands: &[RenderCommand]) {
+pub(in crate::render::text) fn assert_warm(
+  renderer: &mut RenderContext,
+  commands: &[RenderCommand],
+) {
   renderer.prepare_text(commands).unwrap();
   let storage = renderer.text.storage.as_ref().unwrap();
   assert!(!storage.runs.is_empty());
   assert!(storage.atlas.misses().is_empty());
-  assert!(!storage.writing);
+  assert_eq!(storage.attempted_writes, 0);
   renderer.text.submitted(false);
   renderer.flush_uploads().unwrap();
 }

@@ -7,6 +7,8 @@ mod atlas;
 mod batch;
 mod pipeline;
 mod prepare;
+#[cfg(test)]
+pub(super) mod recovery;
 mod submission;
 
 use std::{

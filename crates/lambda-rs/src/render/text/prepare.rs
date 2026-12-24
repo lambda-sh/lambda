@@ -136,7 +136,7 @@ impl State {
       instances: Vec::new(),
       runs: Vec::new(),
       resources: None,
-      writing: false,
+      attempted_writes: 0,
       list_length: 0,
       active: false,
     })));
@@ -298,8 +298,8 @@ pub(in crate::render) struct Preparation {
   pub(super) runs: Vec<Run>,
   /// Device objects created only for lists that contain visible ink.
   pub(super) resources: Option<Box<Resources>>,
-  /// Whether an atlas write could complete even on a discarded list.
-  pub(super) writing: bool,
+  /// Length of the ordered miss prefix whose padded writes could complete.
+  pub(super) attempted_writes: usize,
   /// Original command count for matching consumed commands to ordered runs.
   pub(super) list_length: usize,
   /// A completed plan must be committed or discarded before reuse.
@@ -570,7 +570,7 @@ impl Preparation {
     self.visible.clear();
     self.instances.clear();
     self.runs.clear();
-    self.writing = false;
+    self.attempted_writes = 0;
     self.active = false;
     self.list_length = 0;
   }

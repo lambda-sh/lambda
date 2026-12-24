@@ -116,6 +116,22 @@ impl Slot {
     return self.area.size;
   }
 
+  /// Checks whether a padded write may have modified this slot.
+  ///
+  /// # Arguments
+  /// - `other` - Padded upload bounded by the same device page dimensions.
+  ///
+  /// # Returns
+  /// True for a positive-area intersection on one page. Shared edges
+  /// and identical coordinates on separate pages do not overlap.
+  fn overlaps(self, other: Self) -> bool {
+    return self.page == other.page
+      && (0..2).all(|axis| {
+        self.origin()[axis] < other.origin()[axis] + other.size()[axis]
+          && other.origin()[axis] < self.origin()[axis] + self.size()[axis]
+      });
+  }
+
   /// Computes the stable row-major slot order used to resolve eviction ties.
   ///
   /// # Returns
@@ -154,7 +170,10 @@ pub(super) enum Outcome {
   /// No page content could have changed.
   Unwritten,
   /// Some writes may complete despite the failure to submit the full list.
-  Uncertain,
+  Uncertain {
+    /// Number of ordered miss regions that could have reached the queue.
+    attempted: usize,
+  },
 }
 
 /// Resident data and reusable scratch for one outstanding command list.
@@ -372,6 +391,27 @@ impl Atlas {
     return self.pages.len().max(self.proposed.len());
   }
 
+  /// Compares permanent residency and all temporary reservations in tests.
+  ///
+  /// # Arguments
+  /// - `other` - Independent control with the same committed inputs.
+  ///
+  /// # Returns
+  /// True if both atlases have identical content and no leaked plans.
+  #[cfg(test)]
+  pub(super) fn matches_idle(&self, other: &Self) -> bool {
+    return self.pages == other.pages
+      && self.resident == other.resident
+      && self.clock == other.clock
+      && [self, other].iter().all(|atlas| {
+        atlas.requested.is_empty()
+          && atlas.proposed.is_empty()
+          && atlas.misses.is_empty()
+          && atlas.evicted.is_empty()
+          && atlas.candidates.is_empty()
+      });
+  }
+
   /// Commits an accepted list or discards the tentative state.
   ///
   /// # Arguments
@@ -398,10 +438,21 @@ impl Atlas {
           );
         }
       }
-    } else if outcome == Outcome::Uncertain {
-      // An old slot may have been partially overwritten. Discard its
-      // mapping even if only the transfer-only flush reached the device.
+    } else if let Outcome::Uncertain { attempted } = outcome {
+      // A transfer-only flush can complete an earlier write. Later
+      // reservations and released space that no write touched stay valid.
       for key in &self.evicted {
+        let Some(previous) = self.resident.get(key) else {
+          continue;
+        };
+        let touched = self.misses.iter().take(attempted).any(|miss| {
+          self
+            .slot(miss.key)
+            .is_some_and(|slot| previous.slot.overlaps(slot))
+        });
+        if !touched {
+          continue;
+        }
         if let Some(item) = self.resident.remove(key) {
           self.pages[item.slot.page].release(item.slot.area);
         }
