@@ -201,10 +201,6 @@ impl TextLayout {
   /// # Returns
   /// An iterator over the immutable snapshot, including spacing operations.
   #[cfg(feature = "text-rendering")]
-  #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by pending text command dispatch")
-  )]
   pub(crate) fn painted_glyphs(
     &self,
   ) -> impl Iterator<Item = (&Glyph, [f32; 4])> {

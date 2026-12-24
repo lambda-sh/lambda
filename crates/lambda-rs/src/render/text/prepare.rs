@@ -52,7 +52,7 @@ pub(in crate::render) struct State {
   /// Maximum number of visible instances across an entire command list.
   max_instances: u32,
   /// Reused CPU data after device limits pass validation.
-  storage: Option<Box<Preparation>>,
+  pub(super) storage: Option<Box<Preparation>>,
 }
 
 impl Default for State {
@@ -137,6 +137,7 @@ impl State {
       runs: Vec::new(),
       resources: None,
       writing: false,
+      list_length: 0,
       active: false,
     })));
   }
@@ -299,6 +300,8 @@ pub(in crate::render) struct Preparation {
   pub(super) resources: Option<Box<Resources>>,
   /// Whether an atlas write could complete even on a discarded list.
   pub(super) writing: bool,
+  /// Original command count for matching consumed commands to ordered runs.
+  pub(super) list_length: usize,
   /// A completed plan must be committed or discarded before reuse.
   active: bool,
 }
@@ -315,9 +318,27 @@ impl Preparation {
   /// # Errors
   /// Rejects overlapping plans, invalid draws, arithmetic or budget failures.
   /// Unsuccessful plans release all new reservations and retained sources.
+  #[cfg(test)]
   pub(in crate::render) fn plan<'list>(
     &mut self,
     inputs: impl IntoIterator<Item = BatchInput<'list>>,
+  ) -> Result<(), String> {
+    return self.try_plan(inputs.into_iter().map(Ok));
+  }
+
+  /// Plans validated commands and rolls back any interrupted traversal.
+  ///
+  /// # Arguments
+  /// - `inputs` - Ordered text commands or the first invalid pass.
+  ///
+  /// # Returns
+  /// Success when all visible instances have pinned or reserved slots.
+  ///
+  /// # Errors
+  /// Propagates a pass, placement or reservation error before any upload.
+  pub(super) fn try_plan<'list>(
+    &mut self,
+    inputs: impl IntoIterator<Item = Result<BatchInput<'list>, String>>,
   ) -> Result<(), String> {
     if self.active {
       return Err("previous text submission has not finished".into());
@@ -343,9 +364,10 @@ impl Preparation {
   /// Propagates the first invalid view, draw or atlas reservation.
   fn collect<'list>(
     &mut self,
-    inputs: impl IntoIterator<Item = BatchInput<'list>>,
+    inputs: impl IntoIterator<Item = Result<BatchInput<'list>, String>>,
   ) -> Result<(), String> {
     for input in inputs {
+      let input = input?;
       let viewport = input.viewport;
       if viewport.width == 0
         || viewport.height == 0
@@ -550,6 +572,7 @@ impl Preparation {
     self.runs.clear();
     self.writing = false;
     self.active = false;
+    self.list_length = 0;
   }
 }
 

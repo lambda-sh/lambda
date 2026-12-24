@@ -43,6 +43,10 @@ harness = false
 name = "profile_level"
 required-features = ["profiling-allocations"]
 
+[[example]]
+name = "text_overlay"
+required-features = ["text-rendering"]
+
 [[test]]
 name = "profiling_totals"
 path = "tests/profiling/totals.rs"

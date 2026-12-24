@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-24T18:11:47Z"
-version: "0.1.79"
+last_updated: "2026-12-24T18:39:11Z"
+version: "0.1.80"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "054cbdf70f4b40b7a33672493606d0f93a86cc81"
+repo_commit: "6de507fb4172e9723adabc18364bfef364a1d886"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -204,14 +204,21 @@ All `lambda-rs` text features default to **off in debug and release**.
   are 16 MiB and 65,536 instances. Preparation culls against the target,
   viewport, scissor and draw clip before reserving atlas space. Each
   visible glyph uses 60 bytes of instance data plus planning scratch.
+  `RenderCommand::DrawText` draws a batch inside a surface or offscreen
+  color pass. The device creates pipelines and atlas pages on demand.
+  A miss costs image generation and a padded region upload. Each
+  visible run with the same page, technique and clip costs one draw.
+  Rebind ordinary graphics state after visible text. Exhaustive command
+  matches must cover the new variant when this feature is enabled.
 - `text-markup` enables `text-layout` and adds `build_markup`. Parsing
   styled strings takes CPU time and temporary span storage on request.
   Ordinary strings and typed spans bypass the parser.
 
 Automatic selection uses bitmaps for screen and anchored text and signed
 distance fields (SDFs) for 2D world text. Bitmap rounding affects
-rasterization and caching only. The [GPU text specification](specs/rendering/text-rendering.md)
-also proposes device caches, uploads and draws. The proposed combination
+rasterization and caching only. The [text overlay example](../crates/lambda-rs/examples/text_overlay.rs)
+submits a scene and label together. The [GPU text specification](specs/rendering/text-rendering.md)
+defines the layout and rendering contract. The proposed combination
 of `text-rendering` and `profiling-render` adds text preparation timing and
 work counters. The benchmark separately uses `profiling-allocation-scopes`
 with an installed `ProfilingAllocator` to count requests and bytes in
@@ -1098,6 +1105,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.80 (2026-12-24) — Document text command submission and device costs.
 - 0.1.79 (2026-12-24) — Document text limits, visible instances and retained bounds.
 - 0.1.78 (2026-12-23) — Document text placement, picking and shared batches.
 - 0.1.77 (2026-12-23) — Record single-channel atlas storage and upload costs.

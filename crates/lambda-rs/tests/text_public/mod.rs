@@ -1,5 +1,7 @@
 //! Public text API tests without a window or graphics context.
 
+#[cfg(feature = "text-rendering")]
+mod command;
 mod font;
 mod geometry;
 #[cfg(feature = "text-markup")]
