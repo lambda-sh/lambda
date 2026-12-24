@@ -1,0 +1,210 @@
+//! Exercise the native demo's callbacks without constructing a GPU.
+
+use super::*;
+
+/// Initializes a 2x layout through the public resize callback.
+///
+/// # Returns
+/// The demo with labels, no active selection and frame zero.
+///
+/// # Panics
+/// Panics if the fixture fonts or layout fail.
+fn ready() -> Harbor {
+  let mut demo = Harbor::default();
+  demo
+    .on_window_event(&WindowEvent::Resize {
+      width: 2160,
+      height: 1380,
+    })
+    .unwrap();
+  return demo;
+}
+
+/// Sends an actual physical left-button down event.
+///
+/// # Arguments
+/// - `demo`: Scene receiving the press.
+/// - `point`: Physical cursor coordinates in the window.
+///
+/// # Panics
+/// Panics if the callback rejects the coordinates.
+fn press(demo: &mut Harbor, point: [f64; 2]) {
+  let [x, y] = point;
+  demo
+    .on_mouse_event(&Mouse::Pressed {
+      x,
+      y,
+      button: Button::Left,
+      device_id: 0,
+    })
+    .unwrap();
+}
+
+/// Verifies that the composite shader and input inversion agree across runs.
+///
+/// # Panics
+/// Panics on a missing layout, invalid pick or different logical selection.
+#[test]
+fn both_views_select_the_same_mixed_direction_intervals() {
+  let mut demo = ready();
+  let panel = demo.panel.as_ref().unwrap();
+  assert!(panel.message.missing_ranges().is_empty());
+  let [left, top, width, height] = panel.inset.map(f64::from);
+  let mut intervals = Vec::new();
+  let mut original = None;
+  for inset in [false, true] {
+    let cursor = |horizontal: f64| {
+      if inset {
+        return [
+          left * 2160.0 + horizontal * width,
+          top * 1380.0 + 364.0 * height,
+        ];
+      }
+      return [horizontal, 364.0];
+    };
+    press(&mut demo, cursor(400.0));
+    assert_eq!(demo.selection.as_ref().unwrap().drag, Some(inset));
+    let [x, y] = cursor(125.0);
+    demo
+      .on_mouse_event(&Mouse::Moved {
+        x,
+        y,
+        dx: 0.0,
+        dy: 0.0,
+        device_id: 0,
+      })
+      .unwrap();
+    let selection = demo.selection.as_ref().unwrap();
+    let range = selection.anchor..selection.caret.byte;
+    let message = &demo.panel.as_ref().unwrap().message;
+    message
+      .selection_rects(range.clone(), &mut intervals)
+      .unwrap();
+    assert_eq!(intervals.len(), 2);
+    assert!(message.text()[range.clone()].contains("lex 42"));
+    if let Some(expected) = &original {
+      assert_eq!(&range, expected);
+    }
+    original = Some(range);
+    demo
+      .on_mouse_event(&Mouse::Released {
+        x,
+        y,
+        button: Button::Left,
+        device_id: 0,
+      })
+      .unwrap();
+    assert!(demo.selection.as_ref().unwrap().drag.is_none());
+  }
+  press(&mut demo, [10.0, 364.0]);
+  assert!(demo.selection.is_none());
+}
+
+/// Reflow preserves source positions but invalidates old drag transforms.
+///
+/// # Panics
+/// Panics if resize fails, a drag leaks or text does not wrap.
+#[test]
+fn resizing_reflows_and_suspends_picking_until_restore() {
+  let mut demo = ready();
+  press(&mut demo, [400.0, 364.0]);
+  let caret = demo.selection.as_ref().unwrap().caret;
+  assert_eq!(demo.panel.as_ref().unwrap().message.lines().len(), 1);
+
+  demo
+    .on_window_event(&WindowEvent::Resize {
+      width: 1280,
+      height: 900,
+    })
+    .unwrap();
+  let panel = demo.panel.as_ref().unwrap();
+  assert!(panel.message.lines().len() > 1);
+  assert_eq!(panel.map.x + panel.map.width, 1280);
+  assert!(panel.message.caret(caret).is_ok());
+  assert!(demo.selection.as_ref().unwrap().drag.is_none());
+
+  demo
+    .on_window_event(&WindowEvent::Resize {
+      width: 0,
+      height: 0,
+    })
+    .unwrap();
+  assert!(demo.panel.is_none());
+  press(&mut demo, [100.0, 364.0]);
+  assert_eq!(demo.selection.as_ref().unwrap().caret, caret);
+  demo
+    .on_window_event(&WindowEvent::Resize {
+      width: 1080,
+      height: 690,
+    })
+    .unwrap();
+  assert_eq!(demo.panel.as_ref().unwrap().surface.width, 1080);
+}
+
+/// Only the counter changes storage when another whole second passes.
+///
+/// # Panics
+/// Panics if updates fail or any retained label is rebuilt.
+#[test]
+fn ticking_retains_the_message_and_map_layouts() {
+  let mut demo = ready();
+  let panel = demo.panel.as_ref().unwrap();
+  let original = panel.counter.clone();
+  let message = panel.message.clone();
+  let street = panel.street.clone();
+  let player = panel.player.clone();
+  demo.on_update(&Duration::from_millis(900)).unwrap();
+  assert_eq!(
+    demo.panel.as_ref().unwrap().counter.text().as_ptr(),
+    original.text().as_ptr()
+  );
+
+  demo.on_update(&Duration::from_millis(100)).unwrap();
+  let panel = demo.panel.as_ref().unwrap();
+  assert_eq!(panel.counter.text(), "Live   /   0001 s");
+  for (before, after) in [
+    (message, &panel.message),
+    (street, &panel.street),
+    (player, &panel.player),
+  ] {
+    assert_eq!(before.text().as_ptr(), after.text().as_ptr());
+  }
+}
+
+/// Verifies camera replay and a forced technique at fractional scale.
+///
+/// # Panics
+/// Panics if controls fail or route, scale or picking diverge.
+#[test]
+fn controls_freeze_and_reset_the_route_and_keep_picking_aligned() {
+  let mut demo = ready();
+  demo.on_update(&Duration::ZERO).unwrap();
+  for key in [
+    VirtualKey::Space,
+    VirtualKey::Digit2,
+    VirtualKey::Digit3,
+    VirtualKey::KeyS,
+    VirtualKey::KeyS,
+    VirtualKey::KeyR,
+  ] {
+    demo
+      .on_keyboard_event(&Key::Pressed {
+        scan_code: 0,
+        virtual_key: Some(key),
+      })
+      .unwrap();
+  }
+  demo.on_update(&Duration::ZERO).unwrap();
+  assert_eq!(demo.frame, 0);
+  let panel = demo.panel.as_ref().unwrap();
+  assert_eq!(panel.technique, TextTechnique::Sdf);
+  assert_eq!(panel.scale, 1.5);
+  let camera = panel.camera(demo.frame).unwrap();
+  assert_eq!(camera.zoom(), panel.scale);
+  assert_ne!(
+    camera.world_to_screen(PLAYER).unwrap(),
+    panel.camera(120).unwrap().world_to_screen(PLAYER).unwrap()
+  );
+  press(&mut demo, [300.0, 273.0]);
+  assert!(demo.selection.is_some());
+}
