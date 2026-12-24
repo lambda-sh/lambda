@@ -12,6 +12,11 @@ mod atlas;
   not(test),
   expect(dead_code, reason = "exercised before public command dispatch")
 )]
+mod pipeline;
+#[cfg_attr(
+  not(test),
+  expect(dead_code, reason = "exercised before public command dispatch")
+)]
 mod prepare;
 
 use std::{

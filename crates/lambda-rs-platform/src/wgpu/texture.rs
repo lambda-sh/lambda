@@ -784,6 +784,92 @@ impl Texture {
 
 #[cfg(feature = "text-rasterization")]
 impl Texture {
+  /// Copies a resolved linear text reference image to the host.
+  ///
+  /// This synchronous check belongs outside rendering and timed workloads.
+  ///
+  /// # Arguments
+  /// - `graphics` - Device and queue that own this render target.
+  ///
+  /// # Returns
+  /// Tightly packed red, green, blue and alpha bytes in top-down row order.
+  ///
+  /// # Errors
+  /// Rejects incompatible sources, excess buffer sizes, failed submissions,
+  /// polling timeouts and mapping errors.
+  pub fn read_rgba8(&self, graphics: &Gpu) -> Result<Vec<u8>, String> {
+    use std::time::Duration;
+
+    let source = &self.raw;
+    if source.format() != wgpu::TextureFormat::Rgba8Unorm
+      || source.dimension() != wgpu::TextureDimension::D2
+      || source.depth_or_array_layers() != 1
+      || source.sample_count() != 1
+      || !source.usage().contains(wgpu::TextureUsages::COPY_SRC)
+    {
+      return Err("readback needs a copyable linear RGBA8 target".into());
+    }
+
+    let device = graphics.device();
+    let row = source.width().checked_mul(4).ok_or("row too wide")?;
+    let pitch = row
+      .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+      .ok_or("aligned row too wide")?;
+    let size = u64::from(pitch) * u64::from(source.height());
+    if size > device.limits().max_buffer_size || size > isize::MAX as u64 {
+      return Err(format!("readback buffer too large ({size} bytes)"));
+    }
+
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+      label: Some("Lambda text reference readback"),
+      size,
+      usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+      mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+      source.as_image_copy(),
+      wgpu::TexelCopyBufferInfo {
+        buffer: &staging,
+        layout: wgpu::TexelCopyBufferLayout {
+          offset: 0,
+          bytes_per_row: Some(pitch),
+          rows_per_image: None,
+        },
+      },
+      source.size(),
+    );
+    if !graphics.submit_raw([encoder.finish()]) {
+      return Err("device rejected text readback submission".into());
+    }
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    staging.map_async(wgpu::MapMode::Read, .., move |result| {
+      let _ = sender.send(result);
+    });
+    device
+      .poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(Duration::from_secs(15)),
+      })
+      .map_err(|error| format!("readback poll failed: {error}"))?;
+    receiver
+      .recv_timeout(Duration::from_secs(2))
+      .map_err(|error| format!("readback callback failed: {error}"))?
+      .map_err(|error| format!("readback map failed: {error}"))?;
+    let view = staging
+      .get_mapped_range(..)
+      .map_err(|error| format!("readback view failed: {error}"))?;
+    let mut pixels =
+      Vec::with_capacity(row as usize * source.height() as usize);
+    for line in view.chunks_exact(pitch as usize) {
+      pixels.extend_from_slice(&line[..row as usize]);
+    }
+    drop(view);
+    staging.unmap();
+    return Ok(pixels);
+  }
+
   /// Allocates one linear, single-channel page without an initial upload.
   ///
   /// # Arguments
