@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-24T18:39:11Z"
-version: "0.1.80"
+last_updated: "2026-12-24T19:27:50Z"
+version: "0.1.81"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "6de507fb4172e9723adabc18364bfef364a1d886"
+repo_commit: "d8ea7a6e8a9295c337d62545dd9a23a3f003e69d"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -218,11 +218,25 @@ Automatic selection uses bitmaps for screen and anchored text and signed
 distance fields (SDFs) for 2D world text. Bitmap rounding affects
 rasterization and caching only. The [text overlay example](../crates/lambda-rs/examples/text_overlay.rs)
 submits a scene and label together. The [GPU text specification](specs/rendering/text-rendering.md)
-defines the layout and rendering contract. The proposed combination
-of `text-rendering` and `profiling-render` adds text preparation timing and
-work counters. The benchmark separately uses `profiling-allocation-scopes`
-with an installed `ProfilingAllocator` to count requests and bytes in
-preparation. Text features do not enable profiling.
+defines the layout and rendering contract.
+
+Text features leave profiling disabled. Combine `text-rendering` with
+`profiling-render` and select the render stream to time `text.layout`
+and `render.text.prepare`. Preparation includes `render.text.place`
+for atlas reservations. Device setup, mask generation, distance conversion
+and transfers have separate `render.text.resources`, `render.text.rasterize`,
+`render.text.distance` and `render.text.transfer` scopes. Recording adds
+per-phase clock reads and event writes.
+
+The `render.text.` counters report completed `layouts` at their call
+sites, unique `misses`, `rasterizations` including masks used by distance
+fields, completed `fields` and actual `evictions`. Sum `glyph_bytes`
+including gutters and `instance_bytes` independently. These counters
+include work performed before a failed submission. Only accepted lists
+contribute to `render.draws` and `render.instances`. Use the maximum
+`render.text.atlas_bytes` to track peak allocated page storage. Select
+`profiling-allocation-scopes` with an installed `ProfilingAllocator`
+to measure allocations inside preparation and its nested scopes.
 
 ### Profiling
 
@@ -1105,6 +1119,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.81 (2026-12-24) — Describe text profiling phases, work counts and peak storage.
 - 0.1.80 (2026-12-24) — Document text command submission and device costs.
 - 0.1.79 (2026-12-24) — Document text limits, visible instances and retained bounds.
 - 0.1.78 (2026-12-23) — Document text placement, picking and shared batches.

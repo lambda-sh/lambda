@@ -55,6 +55,7 @@ pub(in crate::render::text) fn context(samples: u32) -> Option<RenderContext> {
     .ok()
     .or_else(|| create_test_gpu_with_instance(&instance, "text-list"))?;
   let pass = RenderPassBuilder::new()
+    .with_label("text-test")
     .with_clear_color([0.0; 4])
     .with_multi_sample(samples)
     .build(&graphics, COLOR, DepthFormat::Depth32Float);

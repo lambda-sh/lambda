@@ -47,6 +47,30 @@ impl RasterGlyph<'_> {
   }
 }
 
+impl GlyphImage {
+  /// Converts an existing fixed-resolution coverage mask into a distance field.
+  ///
+  /// This separates rasterization from distance generation for profiling.
+  /// Callers supply a linear mask rasterized at [`FIELD_SIZE`] pixels per em.
+  ///
+  /// # Returns
+  /// The padded field with its origin relative to the original baseline.
+  ///
+  /// # Errors
+  /// Rejects inconsistent row data, empty masks or unrepresentable padding.
+  pub fn to_distance_field(&self) -> Result<Self, String> {
+    let [width, height] = self.bounds.size;
+    if width == 0
+      || height == 0
+      || width.max(height) > MAX_IMAGE_EDGE
+      || self.pixels.len() != (width * height) as usize
+    {
+      return Err("invalid distance source mask dimensions".into());
+    }
+    return Ok(generate(self, padded(self.bounds)?));
+  }
+}
+
 /// Adds the distance spread without consuming the outer atlas gutter.
 ///
 /// # Arguments

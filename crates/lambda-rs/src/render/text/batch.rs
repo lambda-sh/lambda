@@ -223,9 +223,15 @@ impl Preparation {
       usize,
     ) -> Result<(&'list RenderPass, Target), String>,
   ) -> Result<(), String> {
+    #[cfg(feature = "profiling-render")]
+    {
+      self.work.misses = self.atlas.misses().len();
+    }
     let Some(first) = self.runs.first() else {
       return Ok(());
     };
+    #[cfg(feature = "profiling-render")]
+    let setup = crate::profiling::render::phase("render.text.resources");
     let command = first.command;
     #[cfg(test)]
     if super::recovery::take(super::recovery::Fault::Pipeline) {
@@ -261,6 +267,8 @@ impl Preparation {
       })?;
       resources.pages.push(page);
     }
+    #[cfg(feature = "profiling-render")]
+    drop(setup);
     for miss in self.atlas.misses() {
       let glyph = self
         .visible
@@ -277,6 +285,18 @@ impl Preparation {
       let image = glyph.generate().map_err(|cause| {
         format!("text command {} raster: {cause}", glyph.command)
       })?;
+      #[cfg(feature = "profiling-render")]
+      {
+        self.work.rasterizations += 1;
+        if matches!(
+          miss.key.generation,
+          super::atlas::Generation::Distance { .. }
+        ) {
+          self.work.fields += 1;
+        }
+      }
+      #[cfg(feature = "profiling-render")]
+      let _transfer = crate::profiling::render::phase("render.text.transfer");
       // Include the current rectangle even if the transfer reports an
       // error after queuing it. The queue processes misses in this order.
       self.attempted_writes += 1;
@@ -285,6 +305,10 @@ impl Preparation {
         .map_err(|cause| {
           format!("text command {} upload: {cause}", glyph.command)
         })?;
+      #[cfg(feature = "profiling-render")]
+      {
+        self.work.glyph_bytes += resources.staging.len();
+      }
       #[cfg(test)]
       if super::recovery::take(super::recovery::Fault::Upload(
         self.attempted_writes,
@@ -295,9 +319,17 @@ impl Preparation {
         ));
       }
     }
-    return resources
+    #[cfg(feature = "profiling-render")]
+    let _transfer = crate::profiling::render::phase("render.text.transfer");
+    resources
       .stream(graphics, &self.instances)
-      .map_err(|cause| format!("text command {command} instances: {cause}"));
+      .map_err(|cause| format!("text command {command} instances: {cause}"))?;
+    #[cfg(feature = "profiling-render")]
+    {
+      self.work.instance_bytes =
+        std::mem::size_of_val(self.instances.as_slice());
+    }
+    return Ok(());
   }
 
   /// Encodes the visible portion of one text command at its original position.
@@ -347,6 +379,12 @@ impl Preparation {
     } else {
       Outcome::Unwritten
     };
+    #[cfg(feature = "profiling-render")]
+    {
+      self.work.atlas_bytes = self.resources.as_ref().map_or(0, |resources| {
+        resources.pages.len() * super::prepare::PAGE_BYTES as usize
+      });
+    }
     self.finish(outcome);
   }
 }

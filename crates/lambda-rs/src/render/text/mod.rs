@@ -10,6 +10,13 @@ mod prepare;
 #[cfg(test)]
 pub(super) mod recovery;
 mod submission;
+#[cfg(all(
+  test,
+  feature = "profiling-render",
+  feature = "profiling-runtime",
+  feature = "profiling-gpu"
+))]
+mod text_profile;
 
 use std::{
   fmt,

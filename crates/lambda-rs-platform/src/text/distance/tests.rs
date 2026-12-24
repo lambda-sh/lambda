@@ -143,3 +143,22 @@ fn rejects_padding_that_exceeds_page_or_coordinate_limits() {
   bounds.origin[0] = i32::MIN;
   assert!(padded(bounds).is_err());
 }
+
+/// Confirms separate mask and distance stages preserve output and bounds.
+///
+/// # Panics
+/// Fails on changed field bytes, a lost origin or accepted malformed input.
+#[test]
+fn split_conversion_checks_source_storage_and_matches_the_combined_path() {
+  let source = RasterGlyph::MissingBox;
+  let mut mask = source.rasterize(FIELD_SIZE).unwrap().unwrap();
+  let expected = source.distance_field().unwrap().unwrap();
+  assert_eq!(mask.to_distance_field().unwrap(), expected);
+  mask.pixels.pop();
+  assert!(mask.to_distance_field().is_err());
+  mask.bounds.size = [u32::MAX; 2];
+  assert!(mask.to_distance_field().is_err());
+  mask.bounds.size = [0; 2];
+  mask.pixels.clear();
+  assert!(mask.to_distance_field().is_err());
+}

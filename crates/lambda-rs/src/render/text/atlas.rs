@@ -383,6 +383,15 @@ impl Atlas {
     return &self.misses;
   }
 
+  /// Counts committed entries for removal accounting across a submission.
+  ///
+  /// # Returns
+  /// Number of resident glyphs excluding all tentative mappings.
+  #[cfg(feature = "profiling-render")]
+  pub(super) fn resident_count(&self) -> usize {
+    return self.resident.len();
+  }
+
   /// Counts pages required to encode the current plan.
   ///
   /// # Returns

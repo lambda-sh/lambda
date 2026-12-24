@@ -246,6 +246,8 @@ impl RenderContext {
     {
       return Ok(());
     }
+    #[cfg(feature = "profiling-render")]
+    let preparation = crate::profiling::render::phase("render.text.prepare");
     let list = List {
       commands,
       passes: &self.render_passes,
@@ -258,6 +260,8 @@ impl RenderContext {
     storage
       .try_plan(list.records().map(|record| record.map(|value| value.input)))?;
     storage.list_length = commands.len();
+    #[cfg(feature = "profiling-render")]
+    drop(preparation);
 
     let mut destinations = list.records();
     return storage.upload(&self.gpu, |command| {

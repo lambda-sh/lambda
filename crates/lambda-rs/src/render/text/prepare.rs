@@ -35,7 +35,7 @@ use crate::{
 /// A linear page stores one byte per texel, including the outer gutters.
 const PAGE_EDGE: u32 = MAX_IMAGE_EDGE + 2;
 /// Total device storage charged for each allocated page.
-const PAGE_BYTES: u64 = PAGE_EDGE as u64 * PAGE_EDGE as u64;
+pub(super) const PAGE_BYTES: u64 = PAGE_EDGE as u64 * PAGE_EDGE as u64;
 
 /// Five three-float vertex attributes, using the existing instance format.
 ///
@@ -136,6 +136,8 @@ impl State {
       instances: Vec::new(),
       runs: Vec::new(),
       resources: None,
+      #[cfg(feature = "profiling-render")]
+      work: Default::default(),
       attempted_writes: 0,
       list_length: 0,
       active: false,
@@ -252,11 +254,24 @@ impl Visible {
       GlyphSource::MissingBox => RasterGlyph::MissingBox,
       GlyphSource::Tab => return Err("cannot rasterize a tab".into()),
     };
+    let size = match self.key.generation {
+      Generation::Bitmap(size) | Generation::Distance { size, .. } => size,
+    };
+    let mask = {
+      #[cfg(feature = "profiling-render")]
+      let _raster = crate::profiling::render::phase("render.text.rasterize");
+      source
+        .rasterize(size)?
+        .ok_or("no pixels for a visible glyph")?
+    };
     let image = match self.key.generation {
-      Generation::Bitmap(size) => source.rasterize(size),
-      Generation::Distance { .. } => source.distance_field(),
-    }?
-    .ok_or("no pixels for a visible glyph")?;
+      Generation::Bitmap(_) => mask,
+      Generation::Distance { .. } => {
+        #[cfg(feature = "profiling-render")]
+        let _field = crate::profiling::render::phase("render.text.distance");
+        mask.to_distance_field()?
+      }
+    };
     if image.bounds.size != self.size {
       return Err(format!(
         "generated glyph {:?} differs from reservation {:?}",
@@ -298,6 +313,9 @@ pub(in crate::render) struct Preparation {
   pub(super) runs: Vec<Run>,
   /// Device objects created only for lists that contain visible ink.
   pub(super) resources: Option<Box<Resources>>,
+  /// Work accumulated until this list is submitted or dropped.
+  #[cfg(feature = "profiling-render")]
+  pub(super) work: crate::profiling::render::TextWork,
   /// Length of the ordered miss prefix whose padded writes could complete.
   pub(super) attempted_writes: usize,
   /// Original command count for matching consumed commands to ordered runs.
@@ -405,9 +423,13 @@ impl Preparation {
       }
     }
 
-    self
-      .atlas
-      .plan(self.visible.iter().map(|image| (image.key, image.size)))?;
+    {
+      #[cfg(feature = "profiling-render")]
+      let _placement = crate::profiling::render::phase("render.text.place");
+      self
+        .atlas
+        .plan(self.visible.iter().map(|image| (image.key, image.size)))?;
+    }
     for (index, (image, instance)) in
       self.visible.iter().zip(&mut self.instances).enumerate()
     {
@@ -566,7 +588,20 @@ impl Preparation {
   /// # Arguments
   /// - `outcome` - Whether the queue accepted, skipped or may have applied writes.
   pub(super) fn finish(&mut self, outcome: Outcome) {
+    #[cfg(feature = "profiling-render")]
+    let previous = self.atlas.resident_count();
+    #[cfg(feature = "profiling-render")]
+    let added = if outcome == Outcome::Accepted {
+      self.atlas.misses().len()
+    } else {
+      0
+    };
     self.atlas.finish(outcome);
+    #[cfg(feature = "profiling-render")]
+    if self.list_length != 0 {
+      self.work.evictions = previous + added - self.atlas.resident_count();
+      std::mem::take(&mut self.work).record();
+    }
     self.visible.clear();
     self.instances.clear();
     self.runs.clear();

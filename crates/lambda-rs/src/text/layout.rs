@@ -468,6 +468,8 @@ impl TextLayoutBuilder {
     text: String,
     spans: &[TextSpan],
   ) -> Result<TextLayout, TextError> {
+    #[cfg(all(feature = "text-rendering", feature = "profiling-render"))]
+    let _layout = crate::profiling::render::phase("text.layout");
     for (field, value) in [
       ("size", Some(self.size)),
       ("width", self.width),
@@ -563,6 +565,8 @@ impl TextLayoutBuilder {
         return runs.paints[index].color;
       })
       .collect();
+    #[cfg(all(feature = "text-rendering", feature = "profiling-render"))]
+    crate::profiling::render::text_layout();
     return Ok(TextLayout {
       data: Arc::new(data),
       paint,

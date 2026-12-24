@@ -780,9 +780,12 @@ impl RenderContext {
     };
 
     #[cfg(feature = "text-rendering")]
-    self
-      .prepare_text(&commands)
-      .map_err(RenderError::Configuration)?;
+    if let Err(cause) = self.prepare_text(&commands) {
+      // Preflight ended before the encoder could account for this list.
+      #[cfg(feature = "profiling-render")]
+      drop(crate::profiling::render::Batch::begin());
+      return Err(RenderError::Configuration(cause));
+    }
 
     #[cfg(feature = "profiling-render")]
     let encoding = crate::profiling::render::CheckedPhase::begin(
