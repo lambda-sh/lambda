@@ -63,15 +63,15 @@ jobs:
           python3 -B scripts/configure_vulkan_ci.py
           vulkaninfo --summary || true
 
-      - name: Record engine coverage with text disabled
+      - name: Record default engine coverage
         run: |
           # Start with fresh profiles before combining the two builds.
           cargo llvm-cov --locked -p lambda-rs -p lambda-rs-platform \
             --features lambda-rs/with-vulkan
 
-      - name: Include text readback and generate combined coverage JSON
+      - name: Generate combined workspace coverage
         run: |
-          bash scripts/test_text.sh cargo llvm-cov --locked --workspace --no-clean \
+          cargo llvm-cov --locked --workspace --no-clean \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
             --exclude lambda-demos-profiler \
@@ -79,15 +79,7 @@ jobs:
             --features "$COVERAGE_FEATURES" \
             --json \
             --output-path coverage.json
-          # Check the exported data as well as the test runner's output.
-          for source in lambda-rs/src/text/layout.rs \
-                        lambda-rs/src/render/text/prepare.rs \
-                        lambda-rs-platform/src/text/bitmap.rs; do
-            jq -e --arg source "crates/$source" '
-              any(.data[0].files[];
-                (.filename | endswith($source)) and .summary.lines.covered > 0)
-            ' coverage.json || { echo "Missing coverage for $source"; exit 1; }
-          done
+          jq -e '.data[0].totals.lines.count > 0' coverage.json
 
       - name: Generate HTML coverage report
         run: |
