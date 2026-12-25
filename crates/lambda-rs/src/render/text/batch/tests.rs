@@ -398,6 +398,119 @@ fn restores_scissor_and_resets_immediates_only_after_ink() {
   }
 }
 
+/// Reads back the panel, text intersection and restored caller clip.
+///
+/// # Panics
+/// Fails on a stale mapping, leaked clip, missing ink or rejected list.
+#[test]
+fn viewport_panel_pixels_and_text() {
+  use super::super::submission::tests::{
+    context,
+    pixels,
+  };
+  use crate::render::{
+    command::{
+      RenderCommand::*,
+      RenderDestination,
+    },
+    targets::offscreen::OffscreenTargetBuilder,
+  };
+
+  let Some(mut renderer) = context(1) else {
+    return;
+  };
+  let target = OffscreenTargetBuilder::new()
+    .with_color(COLOR, 800, 600)
+    .build(renderer.gpu())
+    .unwrap();
+  renderer.replace_offscreen_target(0, target).unwrap();
+  let pipeline = renderer
+    .attach_pipeline(conventional(renderer.gpu(), renderer.get_render_pass(0)));
+  let bounds = |x, y, width, height| {
+    return ViewportBuilder::new()
+      .with_coordinates(x, y)
+      .build(width, height);
+  };
+  let right = bounds(400, 0, 400, 600);
+  let rect = (&bounds(500, 100, 200, 400)).into();
+  let mut commands = vec![
+    BeginRenderPassTo {
+      render_pass: 0,
+      viewport: ViewportBuilder::new().build(800, 600),
+      destination: RenderDestination::Offscreen(0),
+    },
+    SetScissor { rect },
+    SetViewport {
+      viewport: right.clone(),
+    },
+  ];
+  let draw =
+    |renderer: &mut crate::render::RenderContext,
+     mut list: Vec<crate::render::command::RenderCommand>| {
+      list.extend([
+        SetPipeline { pipeline },
+        Immediates {
+          pipeline,
+          offset: 0,
+          bytes: vec![255; 4],
+        },
+        Draw {
+          vertices: 0..3,
+          instances: 0..1,
+        },
+        EndRenderPass,
+      ]);
+      assert!(!renderer.try_render(list).unwrap());
+      return pixels(renderer, 0);
+    };
+  let sample = |image: &[u8], x: usize| image[4 * (300 * 800 + x)];
+  let image = draw(&mut renderer, commands.clone());
+  assert_eq!((sample(&image, 450), sample(&image, 600)), (0, 255));
+
+  let mut reset = commands.clone();
+  reset[2] = SetViewportAndScissor { viewport: right };
+  let image = draw(&mut renderer, reset);
+  assert_eq!((sample(&image, 450), sample(&image, 600)), (255, 255));
+  let mut disjoint = commands.clone();
+  disjoint[1] = SetScissor {
+    rect: (&ViewportBuilder::new().build(400, 600)).into(),
+  };
+  assert!(draw(&mut renderer, disjoint).iter().all(|byte| *byte == 0));
+
+  let local = bounds(490, 100, 24, 200);
+  let mut batch = TextBatch::new();
+  batch.push(
+    TextDraw::screen(&label("A", 96.0), [478.0, 120.0]).with_clip(&local),
+  );
+  commands.push(DrawText { batch });
+  commands.push(EndRenderPass);
+  renderer.prepare_text(&commands).unwrap();
+  let clip = renderer.text.storage.as_ref().unwrap().runs[0].clip;
+  assert_eq!((clip.start, clip.end), ([500, 100], [514, 300]));
+  renderer.text.submitted(false);
+  renderer.flush_uploads().unwrap();
+  renderer.try_render(commands.clone()).unwrap();
+  let image = pixels(&renderer, 0);
+  let mut ink = 0;
+  for (index, pixel) in image.as_chunks::<4>().0.iter().enumerate() {
+    if pixel[3] > 0 {
+      assert!(
+        (500..514).contains(&(index % 800))
+          && (100..300).contains(&(index / 800))
+      );
+      ink += 1;
+    }
+  }
+  assert!(ink > 0);
+
+  commands.pop();
+  let image = draw(&mut renderer, commands);
+  assert_eq!(
+    [499, 500, 699, 700].map(|x| sample(&image, x)),
+    [0, 255, 255, 0]
+  );
+}
+
 /// A growing label reuses storage and stops at a non-power-of-two budget.
 ///
 /// # Panics

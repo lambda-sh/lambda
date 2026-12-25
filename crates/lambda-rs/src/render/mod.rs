@@ -796,7 +796,11 @@ impl RenderContext {
     #[cfg(feature = "profiling-render")]
     encoding.finish()?;
     prepared?.submit(self)?;
+    #[cfg(test)]
+    tests::SUBMISSIONS.set(tests::SUBMISSIONS.get() + 1);
     if let Some(frame) = frame {
+      #[cfg(test)]
+      tests::PRESENTATIONS.set(tests::PRESENTATIONS.get() + 1);
       #[cfg(feature = "profiling-render")]
       let _present = crate::profiling::render::phase("render.present");
       frame.present();
@@ -1415,6 +1419,13 @@ impl std::error::Error for RenderContextError {}
 mod tests {
   use super::*;
   use crate::render::render_pass;
+
+  thread_local! {
+    /// Accepted render command buffers, excluding independent uploads.
+    pub(super) static SUBMISSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Surface presentations on this test thread.
+    pub(super) static PRESENTATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+  }
 
   /// Retry only a recoverable acquisition and never loop on a broken surface.
   #[test]
@@ -2585,6 +2596,50 @@ mod tests {
       pipeline_id,
       viewport_small.clone(),
     );
+    // Replacing only the second attachment invalidates the recorded list.
+    let target = |edge| {
+      return OffscreenTargetBuilder::new()
+        .with_color(TextureFormat::Rgba8Unorm, edge, edge)
+        .with_depth(DepthFormat::Depth24PlusStencil8)
+        .build(render_context.gpu())
+        .unwrap();
+    };
+    let original = target(16);
+    let smaller = target(8);
+    let second = render_context.attach_offscreen_target(original);
+    let pair = |edge| {
+      let mut list = commands.clone();
+      list.push(RenderCommand::BeginRenderPassTo {
+        render_pass: pass_id,
+        viewport: ViewportBuilder::new().build(edge, edge),
+        destination: command::RenderDestination::Offscreen(second),
+      });
+      #[cfg(feature = "text-rendering")]
+      list.push(RenderCommand::DrawText {
+        batch: text::TextBatch::new(),
+      });
+      list.push(RenderCommand::EndRenderPass);
+      return list;
+    };
+    let stale = pair(16);
+    render_context
+      .replace_offscreen_target(second, smaller)
+      .unwrap();
+    SUBMISSIONS.set(0);
+    PRESENTATIONS.set(0);
+    let Err(RenderError::Configuration(message)) =
+      render_context.try_render(stale)
+    else {
+      panic!("expected a stale viewport error");
+    };
+    for part in ["BeginRenderPassTo", "16", "8x8", "fit"] {
+      assert!(message.contains(part), "{message}");
+    }
+    assert_eq!((SUBMISSIONS.get(), PRESENTATIONS.get()), (0, 0));
+
+    assert!(!render_context.try_render(pair(8)).unwrap());
+    assert_eq!((SUBMISSIONS.get(), PRESENTATIONS.get()), (1, 0));
+
     // An upload needs exactly one handoff, even if rendering exits
     // before encoding a pass. Check both native upload entry points.
     let upload = |context: &RenderContext| {
