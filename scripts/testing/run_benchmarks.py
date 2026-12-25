@@ -21,7 +21,7 @@ else:
 @contextmanager
 def exclusive_run():
     """Hold a workspace lock until every child in this batch has exited."""
-    root = Path(__file__).resolve().parents[1] / ".cache" / "lambda"
+    root = Path(__file__).resolve().parents[2] / ".cache" / "lambda"
     root.mkdir(parents=True, exist_ok=True)
     with (root / "benchmark.lock").open("a") as handle:
         try:

@@ -73,7 +73,7 @@ jobs:
       - name: Configure Vulkan (Ubuntu)
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: |
-          python3 -B scripts/configure_vulkan_ci.py
+          python3 -B scripts/testing/configure_vulkan_ci.py
           vulkaninfo --summary || true
           echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
 
@@ -89,9 +89,9 @@ jobs:
         env:
           CONFIGURATION: ${{ matrix.configuration }}
         run: |
-          python -B scripts/test_ci_features.py
-          workspace=$(python -B scripts/ci_features.py --scope workspace --configuration "$CONFIGURATION" --verify)
-          python -B scripts/ci_features.py --scope engine --configuration "$CONFIGURATION" --verify > /dev/null
+          python -B scripts/testing/test_ci_features.py
+          workspace=$(python -B scripts/testing/ci_features.py --scope workspace --configuration "$CONFIGURATION" --verify)
+          python -B scripts/testing/ci_features.py --scope engine --configuration "$CONFIGURATION" --verify > /dev/null
           printf 'workspace=%s\n' "$workspace" >> "$GITHUB_OUTPUT"
 
       - name: Build and test workspace

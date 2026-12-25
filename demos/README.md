@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-22T21:46:00Z"
-version: "0.4.4"
+last_updated: "2026-12-25T22:57:11Z"
+version: "0.4.5"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "c65ec6aac41ba32aae2e43a0377c62886a910a65"
+repo_commit: "0e57ee12aeaff05d983eed66b825296cc60a642c"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -112,7 +112,7 @@ examples. Use the [hitch example](../crates/lambda-rs/examples/profile_hitch.rs)
 for a deliberate delay and the [benchmarks](#bounded-runs) for independent
 frame timing.
 
-To reproduce the [native checks](../scripts/verify_native_profiling.py),
+To reproduce the [native checks](../scripts/testing/verify_native_profiling.py),
 use a device with pass timestamps and audio output. Keep each of the
 eight windows visible for a few seconds, then close it to start the next
 check. Allow at least 90 updates in the final physics window. The audio
@@ -132,7 +132,7 @@ cargo build -p lambda-demos-physics --bin physics_collision_events_2d \
   --features lambda-rs/profiling,lambda-rs/profiling-physics-detail
 cargo build -p lambda-demos-audio --bin sine_wave \
   --features lambda-rs/profiling-audio
-python3 -B scripts/verify_native_profiling.py target/debug
+python3 -B scripts/testing/verify_native_profiling.py target/debug
 ```
 
 ### Profiler demo
@@ -312,7 +312,7 @@ prebuilt executables that support `--frames`.
 
 ```bash
 cargo build -p lambda-demos-profiler --bin profiler
-python3 scripts/run_benchmarks.py --frames 90 --timeout 30 --memory-mib 1024 \
+python3 scripts/testing/run_benchmarks.py --frames 90 --timeout 30 --memory-mib 1024 \
   target/debug/profiler
 ```
 
@@ -335,6 +335,7 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.5 (2026-12-25) — Update native demo checks and benchmark script paths.
 - 0.4.4 (2026-12-22) — Document the partial attachment check and link
   the window lifecycle guide.
 

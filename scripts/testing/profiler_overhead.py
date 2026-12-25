@@ -1,7 +1,7 @@
 """Run matched release benchmarks against the compiled-out engine.
 
 From the workspace root on physical hardware, run
-python3 scripts/profiler_overhead.py --scene simulation --output .cache/simulation
+python3 scripts/testing/profiler_overhead.py --scene simulation --output .cache/simulation
 Use --scene instanced or --scene offscreen with a visible desktop and a GPU
 supporting pass timestamps. Keep the window visible throughout each batch.
 Use --occlusion-retries 2 to restart a hidden surface set at most twice.

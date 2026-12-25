@@ -59,14 +59,14 @@ jobs:
 
       - name: Configure Vulkan (Ubuntu)
         run: |
-          python3 -B scripts/configure_vulkan_ci.py
+          python3 -B scripts/testing/configure_vulkan_ci.py
           vulkaninfo --summary || true
           echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
 
       - name: Select full engine features
         id: features
         run: |
-          arguments=$(python3 -B scripts/ci_features.py --scope engine --configuration full --verify)
+          arguments=$(python3 -B scripts/testing/ci_features.py --scope engine --configuration full --verify)
           printf 'arguments=%s\n' "$arguments" >> "$GITHUB_OUTPUT"
 
       - name: Generate full coverage JSON

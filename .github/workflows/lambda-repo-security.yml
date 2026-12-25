@@ -72,7 +72,7 @@ jobs:
       - name: Run rust-clippy
         shell: bash
         run: |
-          arguments=$(python3 -B scripts/ci_features.py --scope workspace --configuration full --verify)
+          arguments=$(python3 -B scripts/testing/ci_features.py --scope workspace --configuration full --verify)
           read -r -a workspace_arguments <<< "$arguments"
           cargo clippy --locked --workspace --all-targets "${workspace_arguments[@]}" --message-format=json -- --cap-lints warn \
             | clippy-sarif | tee rust-clippy-results.sarif | sarif-fmt

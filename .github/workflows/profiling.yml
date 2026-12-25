@@ -50,23 +50,23 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libasound2-dev libudev-dev \
             libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers
-          python3 -B scripts/configure_vulkan_ci.py
+          python3 -B scripts/testing/configure_vulkan_ci.py
           echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
       - name: Test the feature checks
         run: |
-          python -B scripts/test_configure_vulkan_ci.py
-          python -B scripts/test_ci_features.py
-          python -B scripts/test_profiler_matrix.py
+          python -B scripts/testing/test_configure_vulkan_ci.py
+          python -B scripts/testing/test_ci_features.py
+          python -B scripts/testing/test_profiler_matrix.py
       - name: Verify isolated Cargo feature graphs
-        run: python -B scripts/profiler_matrix.py --graph-only
+        run: python -B scripts/testing/profiler_matrix.py --graph-only
       - name: Test process limits and report validation
         run: |
-          python -B scripts/test_run_benchmarks.py
-          python -B scripts/test_profiler_overhead.py
+          python -B scripts/testing/test_run_benchmarks.py
+          python -B scripts/testing/test_profiler_overhead.py
       - name: Check headless draws and windowless profiler overhead
         env:
           LAMBDA_REQUIRE_SOFTWARE_DRAWS: ${{ runner.os == 'macOS' && '0' || '1' }}
-        run: python -B scripts/profiler_cpu.py --output profiler-results
+        run: python -B scripts/testing/profiler_cpu.py --output profiler-results
       - name: Preserve CPU runner comparisons
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

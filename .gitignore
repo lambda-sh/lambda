@@ -80,6 +80,8 @@ CMakeCache.txt
 CMakeFiles
 CMakeScripts
 Testing
+# Keep repository testing scripts on case-insensitive hosts.
+!/scripts/testing/
 Makefile
 cmake_install.cmake
 install_manifest.txt
