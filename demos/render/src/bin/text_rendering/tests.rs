@@ -208,3 +208,70 @@ fn controls_freeze_and_reset_the_route_and_keep_picking_aligned() {
   press(&mut demo, [300.0, 273.0]);
   assert!(demo.selection.is_some());
 }
+
+/// Checks both directions of the font cycle and the retained scene state.
+///
+/// # Panics
+/// Panics if the selected family fails to reach a label, a glyph is
+/// missing, or the old drag transform survives a change of typeface.
+#[test]
+fn switching_fonts_reflows_all_labels_and_preserves_selection() {
+  let mut demo = ready();
+  demo
+    .on_keyboard_event(&Key::Pressed {
+      scan_code: 0,
+      virtual_key: Some(VirtualKey::Digit3),
+    })
+    .unwrap();
+  demo.on_update(&Duration::from_secs(7)).unwrap();
+  press(&mut demo, [400.0, 364.0]);
+  let caret = demo.selection.as_ref().unwrap().caret;
+  let frame = demo.frame;
+  let original = demo.panel.as_ref().unwrap().street.clone();
+
+  for (key, expected) in [
+    (VirtualKey::KeyF, "OpenMono"),
+    (VirtualKey::ArrowRight, "Gohufont"),
+    (VirtualKey::KeyF, "Geist Pixel"),
+    (VirtualKey::KeyF, "Datatype"),
+    (VirtualKey::KeyF, "Noto Sans"),
+    (VirtualKey::ArrowLeft, "Datatype"),
+  ] {
+    demo
+      .on_keyboard_event(&Key::Pressed {
+        scan_code: 0,
+        virtual_key: Some(key),
+      })
+      .unwrap();
+    let (name, family) = &demo.families.as_ref().unwrap().latin[0];
+    assert_eq!(*name, expected);
+    let panel = demo.panel.as_ref().unwrap();
+    assert_eq!(panel.counter.text(), "Live   /   0007 s");
+    assert_eq!(panel.scale, 2.0);
+    assert_eq!(panel.technique, TextTechnique::Sdf);
+    assert_eq!(demo.frame, frame);
+    let selection = demo.selection.as_ref().unwrap();
+    assert_eq!(selection.caret, caret);
+    assert_eq!(selection.drag, None);
+    assert!(panel.message.caret(caret).is_ok());
+    assert!(panel.message.missing_ranges().is_empty());
+
+    for (layout, style) in [
+      (&panel.player, FaceStyle::Bold),
+      (&panel.street, FaceStyle::Bold),
+      (&panel.counter, FaceStyle::Regular),
+    ] {
+      let reference = TextLayoutBuilder::new(family, 16.0)
+        .build_spans(&[TextSpan::new(layout.text()).with_style(style)])
+        .unwrap();
+      assert!(layout.missing_ranges().is_empty());
+      assert_eq!(layout.size(), reference.size());
+      assert_eq!(layout.ink_bounds(), reference.ink_bounds());
+    }
+    if expected == "Noto Sans" {
+      assert_eq!(panel.street.size(), original.size());
+    } else {
+      assert_ne!(panel.street.size(), original.size());
+    }
+  }
+}

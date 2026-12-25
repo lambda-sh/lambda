@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-25T00:27:49Z"
-version: "0.4.6"
+last_updated: "2026-12-25T20:06:42Z"
+version: "0.4.7"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "6c6d5cda1358287711f8b828de6b19a34c10ac08"
+repo_commit: "affec8219cd59de507e3cda402d16f8da4e0ed6e"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -227,7 +227,7 @@ cargo run -p lambda-demos-render --features text --bin text_rendering
 
 The `lambda-demos-render` alias `text` forwards `lambda-rs/text` and
 enables this binary. It defaults to off in debug and release. The demo
-embeds font subsets, retains layouts, and allocates glyph pages on demand.
+loads its fonts once, retains layouts, and allocates glyph pages on demand.
 It renders one full-size offscreen image and samples it for both views.
 The demo chooses its own display scale. Each screen label uses physical
 pixels for its origin and the selected scale for its size. A click in the
@@ -235,10 +235,16 @@ inset maps back into the offscreen image before hit testing. See the
 [rendering guide](../docs/rendering.md#placement-and-picking) to apply
 the same convention to your own layouts.
 
+- Press `F` or Right Arrow to cycle from the Noto Sans demo subset through
+  OpenMono, Gohufont, Geist Pixel and Datatype. Left Arrow goes back.
+  The active face appears below Hello World. The four
+  [bundled fonts](../docs/rendering.md#text-in-a-color-pass) use their
+  regular faces for bold requests. Arabic keeps its Noto Sans Arabic
+  subset. Fetch the font files with `git lfs pull` in a source checkout.
 - Drag across the Arabic and Latin radio message in either view. Both
   copies show the same caret and selection. Narrow the window to wrap
   the message. The panel clips any lines that no longer fit.
-- Compare the literal brackets with the identical bold text from spans
+- Compare the literal brackets with the identical styled text from spans
   and markup. Press `S` to cycle through 1×, 1.5× and 2× scale. Enlarge
   the window if the panel clips the controls at higher scales.
 - Press `1` for automatic selection, `2` for bitmap coverage or `3` for
@@ -366,6 +372,7 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.7 (2026-12-25) — Document the North Harbor font controls and fallback.
 - 0.4.6 (2026-12-25) — Explain how North Harbor maps display and inset
   coordinates for picking.
 - 0.4.5 (2026-12-24) — Document the text demo, controls and inset picking.

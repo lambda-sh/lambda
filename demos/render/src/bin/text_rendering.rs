@@ -1,5 +1,5 @@
 //! Explore multilingual text and drag over the radio message in either view.
-//! See the demo guide for camera, display scale and technique controls.
+//! Press F or the arrow keys to compare the bundled fonts.
 
 #![allow(clippy::needless_return)]
 
@@ -39,6 +39,7 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
   text::{
+    bundled,
     FaceStyle,
     Font,
     FontFamily,
@@ -71,17 +72,17 @@ const MARGIN: f32 = 28.0;
 
 /// Keep font identities stable for cached glyphs across window resizes.
 struct Families {
-  /// Latin regular and bold faces shared with the map.
-  latin: FontFamily,
+  /// Named Latin families in cycling order. The first is active.
+  latin: [(&'static str, FontFamily); 5],
   /// Primary family of the mixed-direction radio message.
   arabic: FontFamily,
 }
 
 impl Families {
-  /// Reads the embedded subsets once per scene.
+  /// Loads the demo subsets and packaged faces once per scene.
   ///
   /// # Returns
-  /// The two families needed for all labels.
+  /// The original Noto Sans selection, four alternatives and Arabic.
   ///
   /// # Errors
   /// Propagates invalid font bytes.
@@ -92,7 +93,27 @@ impl Families {
     let bold = Font::from_bytes(include_bytes!(
       "../../../../crates/lambda-rs/assets/fonts/latin-bold.ttf"
     ))?;
-    let latin = FontFamily::new(&regular).with_face(FaceStyle::Bold, &bold);
+    let original = FontFamily::new(&regular).with_face(FaceStyle::Bold, &bold);
+    let latin = [
+      ("Noto Sans", original),
+      (
+        "OpenMono",
+        FontFamily::new(&Font::from_bytes(bundled::OPEN_MONO)?),
+      ),
+      (
+        "Gohufont",
+        FontFamily::new(&Font::from_bytes(bundled::GOHUFONT)?),
+      ),
+      (
+        "Geist Pixel",
+        FontFamily::new(&Font::from_bytes(bundled::GEIST_PIXEL)?),
+      ),
+      (
+        "Datatype",
+        FontFamily::new(&Font::from_bytes(bundled::DATATYPE)?),
+      ),
+    ];
+
     let arabic = FontFamily::new(&Font::from_bytes(include_bytes!(
       "../../../../crates/lambda-rs/assets/fonts/arabic.ttf"
     ))?);
@@ -153,7 +174,7 @@ impl Panel {
     technique: TextTechnique,
     seconds: u64,
   ) -> Result<Self, TextError> {
-    let latin = families.latin.clone();
+    let (font_name, latin) = &families.latin[0];
     let split = (width as f32 * 0.42).min(480.0 * scale).round() as u32;
     let surface = ViewportBuilder::new().build(width, height);
     let sidebar = ViewportBuilder::new().build(split, height);
@@ -166,7 +187,7 @@ impl Panel {
       .build(split.saturating_sub(2 * margin), (106.0 * scale) as u32);
     let message = TextLayoutBuilder::new(&families.arabic, 24.0)
       .with_language("ar")
-      .with_fallback(&latin)
+      .with_fallback(latin)
       .with_align(TextAlign::Left)
       .with_width((clip.width as f32 / scale).max(1.0))
       .build_spans(&[
@@ -181,9 +202,9 @@ impl Panel {
       .with_clip(&clip)
       .with_technique(technique);
 
-    let small = TextLayoutBuilder::new(&latin, 12.0);
-    let body = TextLayoutBuilder::new(&latin, 16.0);
-    let large = TextLayoutBuilder::new(&latin, 24.0);
+    let small = TextLayoutBuilder::new(latin, 12.0);
+    let body = TextLayoutBuilder::new(latin, 16.0);
+    let large = TextLayoutBuilder::new(latin, 24.0);
     let mut labels = TextBatch::new();
     let mut label = |layout: TextLayout, left: f32, top: f32, color| {
       labels.push(
@@ -197,15 +218,17 @@ impl Panel {
     label(
       small.build("LAMBDA    /    TEXT RENDERING")?,
       MARGIN,
-      26.0,
+      20.0,
       MINT,
     );
     label(
       large.build_markup("[b]Hello World[/b]")?,
       MARGIN,
-      53.0,
+      43.0,
       [1.0; 4],
     );
+    label(small.build("F  Next font")?, MARGIN, 82.0, MUTED);
+    label(body.build(font_name)?, 132.0, 78.0, GOLD);
     label(
       small.build("RADIO   /   DRAG TO SELECT")?,
       MARGIN,
@@ -266,13 +289,13 @@ impl Panel {
     );
 
     return Ok(Self {
-      counter: Self::clock(&latin, seconds)?,
+      counter: Self::clock(latin, seconds)?,
       message,
       placement,
       player: body.build_markup("[b]Mira[/b]")?,
       street: body.build_markup("[b]HARBOR AVENUE[/b]")?,
       labels,
-      latin,
+      latin: latin.clone(),
       surface,
       map,
       clip,
@@ -551,7 +574,7 @@ impl Component<ComponentResult, String> for Harbor {
     return Ok(());
   }
 
-  /// Changes the route, display scale or technique.
+  /// Changes the Latin typeface, camera route, display scale or technique.
   ///
   /// # Arguments
   /// - `event`: Physical key notification.
@@ -564,17 +587,23 @@ impl Component<ComponentResult, String> for Harbor {
   fn on_keyboard_event(&mut self, event: &Key) -> Result<(), String> {
     let (
       Some(panel),
+      Some(families),
       Key::Pressed {
         virtual_key: Some(key),
         ..
       },
-    ) = (&self.panel, event)
+    ) = (&self.panel, &mut self.families, event)
     else {
       return Ok(());
     };
     let mut scale = panel.scale;
     let mut technique = panel.technique;
+    let previous_font = families.latin[0].0;
     match key {
+      VirtualKey::KeyF | VirtualKey::ArrowRight => {
+        families.latin.rotate_left(1)
+      }
+      VirtualKey::ArrowLeft => families.latin.rotate_right(1),
       VirtualKey::Digit1 => technique = TextTechnique::Auto,
       VirtualKey::Digit2 => technique = TextTechnique::Bitmap,
       VirtualKey::Digit3 => technique = TextTechnique::Sdf,
@@ -583,7 +612,10 @@ impl Component<ComponentResult, String> for Harbor {
       VirtualKey::KeyR => self.frame = 0,
       _ => {}
     }
-    if scale != panel.scale || technique != panel.technique {
+    if previous_font != families.latin[0].0
+      || scale != panel.scale
+      || technique != panel.technique
+    {
       return self.rebuild(
         panel.surface.width,
         panel.surface.height,
