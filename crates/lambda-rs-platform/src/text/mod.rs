@@ -1,7 +1,7 @@
 //! Font and text processing for Lambda's headless layout engine.
 
 /// Embeds a demo font only in platform tests.
-#[cfg(test)]
+#[cfg(all(test, lambda_text_fixtures))]
 macro_rules! font_fixture {
   ($name:literal) => {
     include_bytes!(concat!(

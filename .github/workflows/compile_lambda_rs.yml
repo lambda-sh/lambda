@@ -130,6 +130,10 @@ jobs:
           cargo generate-lockfile
           cargo run --locked --bin consumer --features complete
 
+      - name: Check packaged text targets without demo assets
+        if: ${{ matrix.features == 'lambda-rs/with-vulkan' }}
+        run: bash scripts/test_text_packages.sh
+
   notify-build:
     name: Notify build status
     needs: build_and_test

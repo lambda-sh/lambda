@@ -244,10 +244,10 @@ impl Prepared {
     let device = context.gpu().platform();
     #[cfg(feature = "profiling-render")]
     let phase = CheckedPhase::begin("render.submit", device);
-    #[cfg(all(test, feature = "text-rendering"))]
+    #[cfg(all(test, lambda_text_fixtures, feature = "text-rendering"))]
     let rejected =
       super::text::recovery::take(super::text::recovery::Fault::Submission);
-    #[cfg(not(all(test, feature = "text-rendering")))]
+    #[cfg(not(all(test, lambda_text_fixtures, feature = "text-rendering")))]
     let rejected = false;
     let accepted = !rejected && device.submit(std::iter::once(self.buffer));
     #[cfg(feature = "profiling-render")]

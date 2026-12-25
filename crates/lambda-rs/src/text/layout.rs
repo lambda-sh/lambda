@@ -743,7 +743,7 @@ impl Glyph {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, lambda_text_fixtures))]
 mod tests {
   use super::*;
 

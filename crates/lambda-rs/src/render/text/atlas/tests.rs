@@ -1,6 +1,7 @@
 //! Compare atlas reservations against fixed grids and independent key sequences.
 
 use super::*;
+#[cfg(lambda_text_fixtures)]
 use crate::{
   render::{
     camera::Camera2DBuilder,
@@ -187,6 +188,7 @@ fn abandons_uncertain_slots_after_writes() {
 ///
 /// # Panics
 /// Panics on incorrect rounding, a misplaced new key or unnecessary generation.
+#[cfg(lambda_text_fixtures)]
 #[test]
 fn reuses_fields_and_only_generates_a_missing_bitmap_size_once() {
   let font = Font::from_bytes(font_fixture!("latin-variable.ttf")).unwrap();

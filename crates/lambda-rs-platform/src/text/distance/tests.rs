@@ -1,6 +1,7 @@
 //! Compare every output texel against independent geometric distances.
 
 use super::*;
+#[cfg(lambda_text_fixtures)]
 use crate::text::font::FontFace;
 
 /// Finds the signed distance from a texel center to an axis-aligned box.
@@ -91,6 +92,7 @@ fn retains_subpixel_coverage_and_clamps_empty_space() {
 ///
 /// # Panics
 /// Panics on changed keys, unequal images, missing padding or visible spaces.
+#[cfg(lambda_text_fixtures)]
 #[test]
 fn uses_only_font_glyph_and_fixed_generation_parameters() {
   let face =

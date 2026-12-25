@@ -240,5 +240,5 @@ fn draw_outline(
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, lambda_text_fixtures))]
 mod tests;

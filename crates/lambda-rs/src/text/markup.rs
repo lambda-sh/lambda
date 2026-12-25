@@ -62,6 +62,7 @@ impl TextLayoutBuilder {
   ///   FaceStyle, Font, FontFamily, TextError, TextLayoutBuilder,
   /// };
   ///
+  /// # if !cfg!(lambda_text_fixtures) { return Ok(()); }
   /// # let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
   /// #   .join("../../demos/render/assets/fonts/fixtures");
   /// let regular = Font::from_file(&fonts.join("latin-variable.ttf"))?;

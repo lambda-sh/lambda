@@ -12,7 +12,7 @@
 //! under `crates/lambda-rs/examples/` for typical usage patterns. Integration
 //! tests live under `crates/lambda-rs/tests/`.
 
-#[cfg(all(test, feature = "text-layout"))]
+#[cfg(all(test, lambda_text_fixtures, feature = "text-layout"))]
 #[macro_use]
 #[path = "../tests/support/fonts.rs"]
 mod font_fixtures;

@@ -14,6 +14,7 @@
 //!   FaceStyle, Font, FontFamily, TextError, TextLayoutBuilder, TextSpan,
 //! };
 //!
+//! # if !cfg!(lambda_text_fixtures) { return Ok(()); }
 //! # let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
 //! #   .join("../../demos/render/assets/fonts/fixtures");
 //! let arabic = FontFamily::new(&Font::from_file(&fonts.join("arabic.ttf"))?);

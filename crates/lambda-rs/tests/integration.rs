@@ -7,7 +7,7 @@
 // Tests in this repository use explicit `return` statements for consistency
 // with the engine's style guidelines.
 
-#[cfg(feature = "text-layout")]
+#[cfg(all(lambda_text_fixtures, feature = "text-layout"))]
 #[macro_use]
 #[path = "support/fonts.rs"]
 mod font_fixtures;
@@ -24,11 +24,19 @@ mod physics_2d;
 mod profiler_overhead;
 mod profiling;
 
-#[cfg(feature = "text-layout")]
+#[cfg(all(lambda_text_fixtures, feature = "text-layout"))]
 mod text_public;
 
-#[cfg(all(feature = "text-rendering", feature = "text-markup"))]
+#[cfg(all(
+  lambda_text_fixtures,
+  feature = "text-rendering",
+  feature = "text-markup"
+))]
 mod text_benchmark;
 
-#[cfg(all(feature = "text-rendering", feature = "text-markup"))]
+#[cfg(all(
+  lambda_text_fixtures,
+  feature = "text-rendering",
+  feature = "text-markup"
+))]
 mod text_features;

@@ -230,7 +230,7 @@ impl Preparation {
     #[cfg(feature = "profiling-render")]
     let setup = crate::profiling::render::phase("render.text.resources");
     let command = first.command;
-    #[cfg(test)]
+    #[cfg(all(test, lambda_text_fixtures))]
     if super::recovery::take(super::recovery::Fault::Pipeline) {
       return Err(format!(
         "text command {command} pipeline: injected shader failure"
@@ -272,7 +272,7 @@ impl Preparation {
         .get(miss.instance)
         .ok_or("missing text source")?;
       let slot = self.atlas.slot(miss.key).ok_or("missing text slot")?;
-      #[cfg(test)]
+      #[cfg(all(test, lambda_text_fixtures))]
       if super::recovery::take(super::recovery::Fault::Raster) {
         return Err(format!(
           "text command {} raster: injected outline failure",
@@ -306,7 +306,7 @@ impl Preparation {
       {
         self.work.glyph_bytes += resources.staging.len();
       }
-      #[cfg(test)]
+      #[cfg(all(test, lambda_text_fixtures))]
       if super::recovery::take(super::recovery::Fault::Upload(
         self.attempted_writes,
       )) {
@@ -394,5 +394,5 @@ impl Preparation {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, lambda_text_fixtures))]
 mod tests;

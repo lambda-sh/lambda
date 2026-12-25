@@ -337,7 +337,7 @@ impl Preparation {
   /// # Errors
   /// Rejects overlapping plans, invalid draws, arithmetic or budget failures.
   /// Unsuccessful plans release all new reservations and retained sources.
-  #[cfg(test)]
+  #[cfg(all(test, lambda_text_fixtures))]
   pub(in crate::render) fn plan<'list>(
     &mut self,
     inputs: impl IntoIterator<Item = BatchInput<'list>>,
@@ -686,5 +686,5 @@ fn axis(
   return Ok(values);
 }
 
-#[cfg(test)]
+#[cfg(all(test, lambda_text_fixtures))]
 mod tests;

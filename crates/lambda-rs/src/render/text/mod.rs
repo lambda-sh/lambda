@@ -19,6 +19,7 @@
 //!   text::{Font, FontFamily, TextLayoutBuilder},
 //! };
 //!
+//! # if !cfg!(lambda_text_fixtures) { return Ok(()); }
 //! # let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
 //! #   .join("../../demos/render/assets/fonts/fixtures");
 //! let font = Font::from_file(&fonts.join("latin-variable.ttf"))?;
@@ -45,15 +46,16 @@
 
 mod atlas;
 mod batch;
-#[cfg(all(test, feature = "text-markup"))]
+#[cfg(all(test, lambda_text_fixtures, feature = "text-markup"))]
 mod benchmark_tests;
 mod pipeline;
 mod prepare;
-#[cfg(test)]
+#[cfg(all(test, lambda_text_fixtures))]
 pub(super) mod recovery;
 mod submission;
 #[cfg(all(
   test,
+  lambda_text_fixtures,
   feature = "profiling-render",
   feature = "profiling-runtime",
   feature = "profiling-gpu"
@@ -490,5 +492,5 @@ impl TextBatch {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, lambda_text_fixtures))]
 mod tests;

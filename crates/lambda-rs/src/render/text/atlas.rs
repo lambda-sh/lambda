@@ -429,7 +429,7 @@ impl Atlas {
   ///
   /// # Returns
   /// True if both atlases have identical content and no leaked plans.
-  #[cfg(test)]
+  #[cfg(all(test, lambda_text_fixtures))]
   pub(super) fn matches_idle(&self, other: &Self) -> bool {
     return self.pages == other.pages
       && self.resident == other.resident
