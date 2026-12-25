@@ -45,11 +45,17 @@ thread_local! {
 /// Pixel and depth mapping for subsequent draws.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Viewport {
+  /// Left edge in destination pixels.
   pub x: u32,
+  /// Top edge in destination pixels.
   pub y: u32,
+  /// Positive width in pixels.
   pub width: u32,
+  /// Positive height in pixels.
   pub height: u32,
+  /// Finite depth at zero, between zero and `max_depth` inclusive.
   pub min_depth: f32,
+  /// Finite depth at one, between `min_depth` and one inclusive.
   pub max_depth: f32,
 }
 
@@ -196,13 +202,10 @@ mod tests {
       let mut view = ViewportBuilder::new().build(width, height);
       view.x = x;
       view.y = y;
-      let clip = ScissorRect::from(&view);
-
-      assert_eq!(Update::Viewport(&view).checked([64, 32]).is_ok(), valid);
-      assert_eq!(
-        Update::Scissor("clip", clip).checked([64, 32]).is_ok(),
-        valid
-      );
+      let clip = Update::Scissor("clip", (&view).into());
+      for update in [Update::Viewport(&view), Update::Both(&view), clip] {
+        assert_eq!(update.checked([64, 32]).is_ok(), valid);
+      }
     }
   }
 
@@ -227,9 +230,8 @@ mod tests {
       view.min_depth = min;
       view.max_depth = max;
       assert_eq!(Update::Viewport(&view).checked([1, 1]).is_ok(), valid);
-      assert!(Update::Scissor("clip", (&view).into())
-        .checked([1, 1])
-        .is_ok());
+      let clip = Update::Scissor("clip", (&view).into());
+      assert!(clip.checked([1, 1]).is_ok());
     }
   }
 

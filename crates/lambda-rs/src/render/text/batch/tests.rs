@@ -34,10 +34,7 @@ use crate::{
       TextureBuilder,
       TextureFormat,
     },
-    viewport::{
-      Viewport,
-      ViewportBuilder,
-    },
+    viewport::ViewportBuilder,
   },
   text::{
     Font,
@@ -79,7 +76,7 @@ fn label(source: &str, size: f32) -> TextLayout {
 /// An input for the shared square target.
 fn input<'list>(
   command: usize,
-  viewport: &'list Viewport,
+  viewport: &'list crate::render::viewport::Viewport,
   batch: &'list TextBatch,
 ) -> BatchInput<'list> {
   return BatchInput {
@@ -175,7 +172,7 @@ fn combines_only_adjacent_compatible_draws_and_reuses_warm_storage() {
   storage.plan([input(1, &left, &first)]).unwrap();
   let reference = render(&graphics, storage, |storage, _, encoder| {
     encoder.set_viewport_and_scissor(&left).unwrap();
-    assert_eq!(storage.encode(encoder, 1, &(&left).into()).unwrap(), 1);
+    assert_eq!(storage.encode(encoder, 1, &left).unwrap(), 1);
   });
   assert!(reference
     .as_chunks::<4>()
@@ -198,9 +195,9 @@ fn combines_only_adjacent_compatible_draws_and_reuses_warm_storage() {
       assert_eq!(storage.runs[0].instances, 0..2);
       assert_eq!(storage.runs[1].instances, 2..3);
       encoder.set_viewport_and_scissor(&left).unwrap();
-      assert_eq!(storage.encode(encoder, 1, &(&left).into()).unwrap(), 1);
+      assert_eq!(storage.encode(encoder, 1, &left).unwrap(), 1);
       encoder.set_viewport_and_scissor(&right).unwrap();
-      assert_eq!(storage.encode(encoder, 3, &(&right).into()).unwrap(), 1);
+      assert_eq!(storage.encode(encoder, 3, &right).unwrap(), 1);
     });
     // Interior half-opacity red then blue yields (1/4, 0, 1/2, 3/4).
     // Allow one byte for each of the two blend quantizations.
@@ -226,7 +223,7 @@ fn combines_only_adjacent_compatible_draws_and_reuses_warm_storage() {
   assert_eq!(storage.atlas.misses().len(), 1);
   let pixels = render(&graphics, storage, |storage, _, encoder| {
     encoder.set_viewport_and_scissor(&left).unwrap();
-    assert_eq!(storage.encode(encoder, 1, &(&left).into()).unwrap(), 4);
+    assert_eq!(storage.encode(encoder, 1, &left).unwrap(), 4);
     let resources = storage.resources.as_ref().unwrap();
     assert_eq!(resources.pages.len(), 1);
     let slot = storage.atlas.slot(storage.atlas.misses()[0].key).unwrap();
@@ -271,7 +268,7 @@ fn keeps_page_switches_in_order() {
     assert_eq!(pages, [0, 1, 0]);
     let pixels = render(&graphics, storage, |storage, _, encoder| {
       encoder.set_viewport_and_scissor(&viewport).unwrap();
-      assert_eq!(storage.encode(encoder, 1, &(&viewport).into()).unwrap(), 3);
+      assert_eq!(storage.encode(encoder, 1, &viewport).unwrap(), 3);
     });
     assert!(pixels.contains(&255));
     if let Some(previous) = &reference {
@@ -292,7 +289,10 @@ fn keeps_page_switches_in_order() {
 ///
 /// # Panics
 /// Fails if the fixture shaders do not compile.
-fn conventional(graphics: &Gpu, pass: &RenderPass) -> RenderPipeline {
+pub(in crate::render::text) fn conventional(
+  graphics: &Gpu,
+  pass: &RenderPass,
+) -> RenderPipeline {
   let mut compiler = ShaderBuilder::new();
   let vertex = compiler
     .try_build(VirtualShader::Source {
@@ -368,11 +368,11 @@ fn restores_scissor_and_resets_immediates_only_after_ink() {
     encoder.set_pipeline(&pipeline).unwrap();
     encoder.set_immediates(0, &255_u32.to_ne_bytes());
     encoder.set_immediates(12, &255_u32.to_ne_bytes());
-    assert_eq!(storage.encode(encoder, 2, &(&early).into()).unwrap(), 0);
+    assert_eq!(storage.encode(encoder, 2, &early).unwrap(), 0);
     encoder.draw(0..3, 0..1).unwrap();
 
     encoder.set_scissor(&(&later).into()).unwrap();
-    assert_eq!(storage.encode(encoder, 5, &(&later).into()).unwrap(), 1);
+    assert_eq!(storage.encode(encoder, 5, &later).unwrap(), 1);
     #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
     assert!(matches!(
       encoder.draw(0..3, 0..1),
@@ -396,119 +396,6 @@ fn restores_scissor_and_resets_immediates_only_after_ink() {
   ] {
     assert_eq!(colors[32 * 256 + column], expected);
   }
-}
-
-/// Reads back the panel, text intersection and restored caller clip.
-///
-/// # Panics
-/// Fails on a stale mapping, leaked clip, missing ink or rejected list.
-#[test]
-fn viewport_panel_pixels_and_text() {
-  use super::super::submission::tests::{
-    context,
-    pixels,
-  };
-  use crate::render::{
-    command::{
-      RenderCommand::*,
-      RenderDestination,
-    },
-    targets::offscreen::OffscreenTargetBuilder,
-  };
-
-  let Some(mut renderer) = context(1) else {
-    return;
-  };
-  let target = OffscreenTargetBuilder::new()
-    .with_color(COLOR, 800, 600)
-    .build(renderer.gpu())
-    .unwrap();
-  renderer.replace_offscreen_target(0, target).unwrap();
-  let pipeline = renderer
-    .attach_pipeline(conventional(renderer.gpu(), renderer.get_render_pass(0)));
-  let bounds = |x, y, width, height| {
-    return ViewportBuilder::new()
-      .with_coordinates(x, y)
-      .build(width, height);
-  };
-  let right = bounds(400, 0, 400, 600);
-  let rect = (&bounds(500, 100, 200, 400)).into();
-  let mut commands = vec![
-    BeginRenderPassTo {
-      render_pass: 0,
-      viewport: ViewportBuilder::new().build(800, 600),
-      destination: RenderDestination::Offscreen(0),
-    },
-    SetScissor { rect },
-    SetViewport {
-      viewport: right.clone(),
-    },
-  ];
-  let draw =
-    |renderer: &mut crate::render::RenderContext,
-     mut list: Vec<crate::render::command::RenderCommand>| {
-      list.extend([
-        SetPipeline { pipeline },
-        Immediates {
-          pipeline,
-          offset: 0,
-          bytes: vec![255; 4],
-        },
-        Draw {
-          vertices: 0..3,
-          instances: 0..1,
-        },
-        EndRenderPass,
-      ]);
-      assert!(!renderer.try_render(list).unwrap());
-      return pixels(renderer, 0);
-    };
-  let sample = |image: &[u8], x: usize| image[4 * (300 * 800 + x)];
-  let image = draw(&mut renderer, commands.clone());
-  assert_eq!((sample(&image, 450), sample(&image, 600)), (0, 255));
-
-  let mut reset = commands.clone();
-  reset[2] = SetViewportAndScissor { viewport: right };
-  let image = draw(&mut renderer, reset);
-  assert_eq!((sample(&image, 450), sample(&image, 600)), (255, 255));
-  let mut disjoint = commands.clone();
-  disjoint[1] = SetScissor {
-    rect: (&ViewportBuilder::new().build(400, 600)).into(),
-  };
-  assert!(draw(&mut renderer, disjoint).iter().all(|byte| *byte == 0));
-
-  let local = bounds(490, 100, 24, 200);
-  let mut batch = TextBatch::new();
-  batch.push(
-    TextDraw::screen(&label("A", 96.0), [478.0, 120.0]).with_clip(&local),
-  );
-  commands.push(DrawText { batch });
-  commands.push(EndRenderPass);
-  renderer.prepare_text(&commands).unwrap();
-  let clip = renderer.text.storage.as_ref().unwrap().runs[0].clip;
-  assert_eq!((clip.start, clip.end), ([500, 100], [514, 300]));
-  renderer.text.submitted(false);
-  renderer.flush_uploads().unwrap();
-  renderer.try_render(commands.clone()).unwrap();
-  let image = pixels(&renderer, 0);
-  let mut ink = 0;
-  for (index, pixel) in image.as_chunks::<4>().0.iter().enumerate() {
-    if pixel[3] > 0 {
-      assert!(
-        (500..514).contains(&(index % 800))
-          && (100..300).contains(&(index / 800))
-      );
-      ink += 1;
-    }
-  }
-  assert!(ink > 0);
-
-  commands.pop();
-  let image = draw(&mut renderer, commands);
-  assert_eq!(
-    [499, 500, 699, 700].map(|x| sample(&image, x)),
-    [0, 255, 255, 0]
-  );
 }
 
 /// A growing label reuses storage and stops at a non-power-of-two budget.

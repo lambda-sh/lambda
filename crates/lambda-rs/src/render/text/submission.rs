@@ -313,7 +313,7 @@ impl State {
     &self,
     encoder: &mut RenderPassEncoder<'_>,
     command: usize,
-    scissor: &ScissorRect,
+    scissor: ScissorRect,
   ) -> Result<(), RenderPassError> {
     let storage = self.storage.as_ref().ok_or_else(|| {
       RenderPassError::Validation("text draw without preparation".into())

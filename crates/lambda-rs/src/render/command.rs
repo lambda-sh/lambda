@@ -4,6 +4,24 @@
 //! MUST start a render pass before any draw‑related commands and MUST end the
 //! pass explicitly. Resource and pipeline handles referenced by the commands
 //! MUST have been attached to the active `RenderContext`.
+//!
+//! Replace `SetViewports` with a paired reset. Use `SetViewport` to move
+//! the mapping while retaining the current clip.
+//!
+//! ```
+//! use lambda::render::{command::RenderCommand::*, viewport::ViewportBuilder};
+//! let viewport = ViewportBuilder::new().build(320, 240);
+//! let reset = SetViewportAndScissor { viewport: viewport.clone() };
+//! let preserve = SetViewport { viewport };
+//! ```
+//!
+//! Replace `SetScissors` with an absolute clip, ignoring depth.
+//!
+//! ```
+//! use lambda::render::{command::RenderCommand, viewport::*};
+//! let bounds = ViewportBuilder::new().with_coordinates(8, 4).build(32, 64);
+//! let clip = RenderCommand::SetScissor { rect: ScissorRect::from(&bounds) };
+//! ```
 
 use std::ops::Range;
 
@@ -66,9 +84,7 @@ pub enum RenderCommand {
     viewport: Viewport,
   },
   /// Set both rectangles from one legacy viewport.
-  #[deprecated(
-    note = "Use SetViewportAndScissor, or SetViewport to preserve the clip"
-  )]
+  #[deprecated(note = "Use SetViewportAndScissor to reset clipping")]
   SetViewports {
     /// Only slot zero is supported.
     start_at: u32,
@@ -254,9 +270,8 @@ mod tests {
             assert_eq!(clip, Some((&view).into()));
           } else {
             let message = result.err().unwrap().to_string();
-            assert!(
-              message.contains(&format!("slot {start_at}, count {count}"))
-            );
+            let shape = format!("slot {start_at}, count {count}");
+            assert!(message.contains(&shape), "{message}");
           }
         }
       }

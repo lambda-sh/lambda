@@ -916,6 +916,21 @@ impl RenderContext {
     };
   }
 
+  /// Encodes one pass using the configured surface extent.
+  ///
+  /// # Arguments
+  /// - `encoder` - Pending list's command encoder.
+  /// - `command_iter` - Remaining commands through the pass end.
+  /// - `render_pass` - Registered pass handle.
+  /// - `viewport` - Initial mapping and clip in physical pixels.
+  /// - `surface_view` - Acquired frame's texture view.
+  /// - `begin` - Source command name for validation errors.
+  ///
+  /// # Returns
+  /// Success after recording the complete pass.
+  ///
+  /// # Errors
+  /// Reports invalid handles, rectangles, attachments or commands.
   fn encode_surface_render_pass<'view>(
     &mut self,
     encoder: &mut CommandEncoder,
@@ -1041,6 +1056,20 @@ impl RenderContext {
     return Ok(());
   }
 
+  /// Encodes one pass using the current offscreen target extent.
+  ///
+  /// # Arguments
+  /// - `encoder` - Pending list's command encoder.
+  /// - `command_iter` - Remaining commands through the pass end.
+  /// - `render_pass` - Registered pass handle.
+  /// - `viewport` - Initial mapping and clip in physical pixels.
+  /// - `target_id` - Attached destination handle.
+  ///
+  /// # Returns
+  /// Success after recording the complete pass.
+  ///
+  /// # Errors
+  /// Reports invalid handles, rectangles, incompatible attachments or commands.
   fn encode_offscreen_render_pass(
     &mut self,
     encoder: &mut CommandEncoder,
@@ -1279,7 +1308,7 @@ impl RenderContext {
         }
         #[cfg(feature = "text-rendering")]
         RenderCommand::DrawText { .. } => {
-          text.draw(rp_encoder, first + offset, &scissor)?;
+          text.draw(rp_encoder, first + offset, scissor)?;
         }
         RenderCommand::Draw {
           vertices,
@@ -2446,18 +2475,15 @@ mod tests {
         DepthFormat::Depth24PlusStencil8,
       );
     let depth_id = render_context.attach_render_pass(depth);
+    let clip = RenderCommand::SetScissor {
+      rect: (&wide).into(),
+    };
     for pass in [pass_id, depth_id] {
-      for first in [true, false] {
-        let mut changes = vec![RenderCommand::EndRenderPass];
-        if !first {
-          changes.insert(
-            0,
-            RenderCommand::SetScissor {
-              rect: (&wide).into(),
-            },
-          );
-        }
-        let view = if first { &wide } else { &viewport_small };
+      let end = RenderCommand::EndRenderPass;
+      for (view, changes) in [
+        (&wide, vec![end.clone()]),
+        (&viewport_small, vec![clip.clone(), end]),
+      ] {
         let error = render_context
           .encode_offscreen_render_pass(
             &mut encoder,

@@ -3,13 +3,13 @@ title: "Lambda RS: Gaps, Roadmap, and Prototype Plan"
 document_id: "game-roadmap-2025-09-24"
 status: "living"
 created: "2025-09-24T05:09:25Z"
-last_updated: "2025-12-15T00:00:00Z"
-version: "0.3.0"
+last_updated: "2026-12-25T23:29:19Z"
+version: "0.3.2"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "31.0.1"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "71256389b9efe247a59aabffe9de58147b30669d"
+winit_version: "0.30.13"
+repo_commit: "e0b4e223598a8efd2ca9056cf6344a9c168220ae"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["roadmap","games","2d","3d","desktop"]
@@ -34,7 +34,11 @@ App Components --> ApplicationRuntime --> RenderContext --> wgpu (Device/Queue/S
    RenderCommand stream per frame
 ```
 
-Currently supported commands: Begin/EndRenderPass, SetPipeline, SetViewports, SetScissors, BindVertexBuffer, PushConstants, Draw.
+The [render command API](../crates/lambda-rs/src/render/command.rs) includes
+pass setup, pipeline and buffer binding, immediate data, and draws.
+Each pass supports one [viewport and scissor](specs/rendering/viewport-and-scissor.md).
+Commands update either rectangle independently or reset both. The encoder
+checks each update against the current destination.
 
 ## Gaps to Ship Games
 
@@ -261,5 +265,8 @@ glTF loading (value: standard asset path): map glTF meshes/materials/textures to
 
 ## Changelog
 
+- 2026-12-25 (v0.3.2) — Describe independent viewport and scissor updates.
+- 2026-12-25 (v0.3.1) — Clarify current rectangle commands and link the
+  proposal for independent viewport and scissor updates.
 - 2025-09-26 (v0.2.0) — Expanded examples, added value rationale per feature, offscreen/post, WGSL, and iteration tips.
 - 2025-09-24 (v0.1.0) — Initial draft with gaps, roadmap, and prototype plan.

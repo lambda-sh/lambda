@@ -79,7 +79,9 @@ use crate::util;
 pub(crate) struct RenderPassDestinationInfo {
   /// Physical attachment width and height, independent of sample count.
   pub(crate) size: [u32; 2],
+  /// Color output format, absent in depth-only passes.
   pub(crate) color_format: Option<TextureFormat>,
+  /// Depth format, absent without a depth attachment.
   pub(crate) depth_format: Option<DepthFormat>,
 }
 
@@ -648,13 +650,21 @@ impl<'pass> RenderPassEncoder<'pass> {
       SETTERS.with_borrow_mut(|log| log.push((Some(viewport.clone()), None)));
     }
     if let Some(rect) = clip {
-      self
-        .pass
-        .set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
-      #[cfg(test)]
-      SETTERS.with_borrow_mut(|log| log.push((None, Some(rect))));
+      self.apply_clip(rect);
     }
     return Ok(clip);
+  }
+
+  /// Applies a checked scissor or a nonempty intersection prepared for text.
+  ///
+  /// # Arguments
+  /// - `rect` - Absolute pixel bounds already checked against this pass.
+  pub(super) fn apply_clip(&mut self, rect: ScissorRect) {
+    self
+      .pass
+      .set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
+    #[cfg(test)]
+    SETTERS.with_borrow_mut(|log| log.push((None, Some(rect))));
   }
 
   /// Maps subsequent draws without changing the clip.
@@ -671,8 +681,7 @@ impl<'pass> RenderPassEncoder<'pass> {
     &mut self,
     viewport: &Viewport,
   ) -> Result<(), RenderPassError> {
-    self.apply(Update::Viewport(viewport))?;
-    return Ok(());
+    return self.apply(Update::Viewport(viewport)).map(drop);
   }
 
   /// Replaces the clip without changing the pixel or depth mapping.
@@ -689,8 +698,7 @@ impl<'pass> RenderPassEncoder<'pass> {
     &mut self,
     rect: &ScissorRect,
   ) -> Result<(), RenderPassError> {
-    self.apply(Update::Scissor("SetScissor", *rect))?;
-    return Ok(());
+    return self.apply(Update::Scissor("SetScissor", *rect)).map(drop);
   }
 
   /// Sets the mapping and resets the clip to its pixel bounds.
@@ -707,8 +715,7 @@ impl<'pass> RenderPassEncoder<'pass> {
     &mut self,
     viewport: &Viewport,
   ) -> Result<(), RenderPassError> {
-    self.apply(Update::Both(viewport))?;
-    return Ok(());
+    return self.apply(Update::Both(viewport)).map(drop);
   }
 
   /// Restores the caller's scissor and forgets bindings replaced by text.
@@ -718,18 +725,9 @@ impl<'pass> RenderPassEncoder<'pass> {
   ///
   /// # Arguments
   /// - `scissor` - Active target rectangle before the first text run.
-  ///
-  /// # Returns
-  /// Success after restoring the caller's clip and invalidating bindings.
-  ///
-  /// # Errors
-  /// Reports invalid restoration bounds.
   #[cfg(feature = "text-rendering")]
-  pub(super) fn finish_text(
-    &mut self,
-    scissor: &ScissorRect,
-  ) -> Result<(), RenderPassError> {
-    self.set_scissor(scissor)?;
+  pub(super) fn finish_text(&mut self, scissor: ScissorRect) {
+    self.apply_clip(scissor);
     #[cfg(any(
       debug_assertions,
       feature = "render-validation-encoder",
@@ -744,7 +742,6 @@ impl<'pass> RenderPassEncoder<'pass> {
     {
       self.bound_index_buffer = None;
     }
-    return Ok(());
   }
 
   /// Set the stencil reference value.
@@ -1103,7 +1100,11 @@ mod tests {
       VertexAttribute,
       VertexElement,
     },
-    viewport::Viewport,
+    viewport::{
+      Viewport,
+      ViewportBuilder,
+      CHECKS,
+    },
   };
 
   /// Compile the triangle shader pair used by encoder tests.
@@ -1343,13 +1344,7 @@ mod tests {
   fn viewport_validation_cost() {
     use std::hint::black_box;
 
-    use crate::{
-      allocation_audit::OPERATIONS,
-      render::viewport::{
-        ViewportBuilder,
-        CHECKS,
-      },
-    };
+    use crate::allocation_audit::OPERATIONS;
 
     OPERATIONS.set(Some(0));
     let control = black_box(Box::new(black_box(1)));
@@ -1383,9 +1378,7 @@ mod tests {
           assert_eq!(CHECKS.get(), updates.len());
         }
       }
-      println!(
-        "verified 0 allocations and 1000 checks per kind at 1 and 100 draws"
-      );
+      println!("verified zero allocations and 1000 checks at both draw counts");
     });
   }
 

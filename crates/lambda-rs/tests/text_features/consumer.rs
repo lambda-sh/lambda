@@ -3,6 +3,10 @@
 #[cfg(any(feature = "complete", feature = "unified"))]
 include!("example.rs");
 
+mod panel {
+  include!("panel.rs");
+}
+
 /// Recognizes a text command with an exhaustive downstream match.
 ///
 /// # Arguments
@@ -42,8 +46,12 @@ fn draws_text(command: &lambda::render::command::RenderCommand) -> bool {
 /// Fails on a missing fixture, unexpected geometry or wrong command variant.
 fn main() {
   use lambda::render::command::RenderCommand as Command;
+  use Command::*;
 
   assert!(!draws_text(&Command::EndRenderPass));
+  let panel = panel::panel(0, 1);
+  assert!(matches!(&panel[2], SetScissor { rect } if rect.x == 500));
+  assert!(matches!(&panel[3], SetViewport { viewport } if viewport.x == 400));
 
   #[cfg(any(feature = "layout", feature = "typed"))]
   {

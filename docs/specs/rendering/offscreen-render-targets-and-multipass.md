@@ -3,13 +3,13 @@ title: "Offscreen Render Targets and Multipass Rendering"
 document_id: "offscreen-render-targets-2025-11-25"
 status: "draft"
 created: "2025-11-25T00:00:00Z"
-last_updated: "2026-12-21T23:47:51Z"
-version: "0.2.8"
+last_updated: "2026-12-25T23:29:19Z"
+version: "0.2.10"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "29.0.0"
+wgpu_version: "31.0.1"
 shader_backend_default: "naga"
-winit_version: "0.29.15"
-repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
+winit_version: "0.30.13"
+repo_commit: "e0b4e223598a8efd2ca9056cf6344a9c168220ae"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "offscreen", "multipass"]
@@ -333,7 +333,10 @@ None.
   - Nested `BeginRenderPass`/`BeginRenderPassTo`/`EndRenderPass` sequences
     remain invalid.
   - Viewport and scissor rectangles are expressed in destination-relative
-    coordinates when an offscreen destination is selected.
+    coordinates when an offscreen destination is selected. Use the target's
+    physical dimensions even when the presentation surface has a different
+    size. [Viewport and Scissor](viewport-and-scissor.md) defines the
+    state changes and bounds checks for both destinations.
 - Pipeline constraints
   - Pipelines used with destinations that have color output MUST declare a
     color target (a fragment stage must be present).
@@ -423,6 +426,9 @@ None.
 
 ## Changelog
 
+- 2026-12-25 (v0.2.10) — Link the implemented destination bounds checks.
+- 2026-12-25 (v0.2.9) — Clarify which dimensions determine offscreen
+  rectangle bounds and link the viewport and scissor proposal.
 - 2026-12-21 (v0.2.8) — Clarify feature configuration and remove shared GPU
   test settings from the environment section.
 - 2026-12-21 (v0.2.7) — Document environment variable applicability
