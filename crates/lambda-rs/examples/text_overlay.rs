@@ -1,4 +1,5 @@
 //! Present a triangle and retained label together, then close the window.
+//! Pass a font path as the first argument or use the checkout's demo face.
 #![allow(clippy::needless_return)]
 
 use lambda::{
@@ -43,7 +44,7 @@ use lambda::{
 /// Success after the combined list reaches presentation.
 ///
 /// # Errors
-/// Reports shader, layout, render or presentation failures.
+/// Reports font, shader, layout, render or presentation failures.
 fn present(context: &mut RenderContext) -> Result<(), String> {
   let mut compiler = ShaderBuilder::new();
   let vertex = compiler.try_build(VirtualShader::Source {
@@ -78,9 +79,14 @@ fn present(context: &mut RenderContext) -> Result<(), String> {
   let render_pass = context.attach_render_pass(pass);
   let pipeline = context.attach_pipeline(pipeline);
 
-  let font =
-    Font::from_bytes(include_bytes!("../assets/fonts/latin-variable.ttf"))
-      .map_err(|error| error.to_string())?;
+  let path = std::env::args_os()
+    .nth(1)
+    .map(std::path::PathBuf::from)
+    .unwrap_or_else(|| {
+      std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../demos/render/assets/fonts/fixtures/latin-variable.ttf")
+    });
+  let font = Font::from_file(&path).map_err(|error| error.to_string())?;
   let label = TextLayoutBuilder::new(&FontFamily::new(&font), 24.0)
     .build("Triangle")
     .map_err(|error| error.to_string())?;

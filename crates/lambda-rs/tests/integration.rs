@@ -7,6 +7,11 @@
 // Tests in this repository use explicit `return` statements for consistency
 // with the engine's style guidelines.
 
+#[cfg(feature = "text-layout")]
+#[macro_use]
+#[path = "support/fonts.rs"]
+mod font_fixtures;
+
 mod camera_2d;
 mod window_public;
 

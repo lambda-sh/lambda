@@ -18,21 +18,13 @@ use lambda::text::{
 /// Panics if a fixture fails to load.
 fn builder() -> TextLayoutBuilder {
   let load = |bytes: &[u8]| Font::from_bytes(bytes).unwrap();
-  let family = FontFamily::new(&load(include_bytes!(
-    "../../assets/fonts/latin-variable.ttf"
-  )))
-  .with_face(
-    FaceStyle::Bold,
-    &load(include_bytes!("../../assets/fonts/latin-bold.ttf")),
-  )
-  .with_face(
-    FaceStyle::Italic,
-    &load(include_bytes!("../../assets/fonts/latin-italic.ttf")),
-  )
-  .with_face(
-    FaceStyle::BoldItalic,
-    &load(include_bytes!("../../assets/fonts/latin-bold-italic.ttf")),
-  );
+  let family = FontFamily::new(&load(font_fixture!("latin-variable.ttf")))
+    .with_face(FaceStyle::Bold, &load(font_fixture!("latin-bold.ttf")))
+    .with_face(FaceStyle::Italic, &load(font_fixture!("latin-italic.ttf")))
+    .with_face(
+      FaceStyle::BoldItalic,
+      &load(font_fixture!("latin-bold-italic.ttf")),
+    );
   return TextLayoutBuilder::new(&family, 16.0).with_width(240.0);
 }
 

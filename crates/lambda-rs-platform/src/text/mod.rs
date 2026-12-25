@@ -1,5 +1,17 @@
 //! Font and text processing for Lambda's headless layout engine.
 
+/// Embeds a demo font only in platform tests.
+#[cfg(test)]
+macro_rules! font_fixture {
+  ($name:literal) => {
+    include_bytes!(concat!(
+      env!("CARGO_MANIFEST_DIR"),
+      "/../../demos/render/assets/fonts/fixtures/",
+      $name
+    ))
+  };
+}
+
 pub mod analysis;
 #[cfg(feature = "text-rasterization")]
 pub mod bitmap;

@@ -16,14 +16,7 @@ use lambda::text::{
 macro_rules! builder {
   ($file:literal) => {
     TextLayoutBuilder::new(
-      &FontFamily::new(
-        &Font::from_bytes(include_bytes!(concat!(
-          env!("CARGO_MANIFEST_DIR"),
-          "/assets/fonts/",
-          $file
-        )))
-        .unwrap(),
-      ),
+      &FontFamily::new(&Font::from_bytes(font_fixture!($file)).unwrap()),
       10.0,
     )
   };
@@ -120,8 +113,7 @@ fn distinguishes_line_and_paragraph_breaks_with_wrapping_off() {
 #[test]
 fn keeps_embedded_runs_in_their_paragraph() {
   let latin = FontFamily::new(
-    &Font::from_bytes(include_bytes!("../../assets/fonts/latin-variable.ttf"))
-      .unwrap(),
+    &Font::from_bytes(font_fixture!("latin-variable.ttf")).unwrap(),
   );
   let base = builder!("hebrew.ttf")
     .with_fallback(&latin)

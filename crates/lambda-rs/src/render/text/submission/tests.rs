@@ -112,10 +112,7 @@ pub(in crate::render::text) fn context(samples: u32) -> Option<RenderContext> {
 /// # Panics
 /// Fails if the fixture cannot load or shape.
 pub(in crate::render::text) fn label(source: &str, size: f32) -> TextLayout {
-  let font = Font::from_bytes(include_bytes!(
-    "../../../../assets/fonts/latin-variable.ttf"
-  ))
-  .unwrap();
+  let font = Font::from_bytes(font_fixture!("latin-variable.ttf")).unwrap();
   return TextLayoutBuilder::new(&FontFamily::new(&font), size)
     .build(source)
     .unwrap();

@@ -7,25 +7,19 @@
 //! a position. The builder shapes the entire paragraph. The sender's name
 //! uses the Latin fallback and keeps its original UTF-8 byte range.
 //!
+//! Here `fonts` is the path to the application's font directory.
+//!
 //! ```
 //! use lambda::text::{
 //!   FaceStyle, Font, FontFamily, TextError, TextLayoutBuilder, TextSpan,
 //! };
 //!
-//! let arabic = FontFamily::new(&Font::from_bytes(
-//!   include_bytes!(concat!(
-//!     env!("CARGO_MANIFEST_DIR"), "/assets/fonts/arabic.ttf"
-//!   )),
-//! )?);
-//! let latin = FontFamily::new(&Font::from_bytes(
-//!   include_bytes!(concat!(
-//!     env!("CARGO_MANIFEST_DIR"), "/assets/fonts/latin-variable.ttf"
-//!   )),
-//! )?).with_face(FaceStyle::Bold, &Font::from_bytes(
-//!   include_bytes!(concat!(
-//!     env!("CARGO_MANIFEST_DIR"), "/assets/fonts/latin-bold.ttf"
-//!   )),
-//! )?);
+//! # let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+//! #   .join("../../demos/render/assets/fonts/fixtures");
+//! let arabic = FontFamily::new(&Font::from_file(&fonts.join("arabic.ttf"))?);
+//! let regular = Font::from_file(&fonts.join("latin-variable.ttf"))?;
+//! let bold = Font::from_file(&fonts.join("latin-bold.ttf"))?;
+//! let latin = FontFamily::new(&regular).with_face(FaceStyle::Bold, &bold);
 //! let message = TextLayoutBuilder::new(&arabic, 18.0)
 //!   .with_fallback(&latin)
 //!   .with_language("ar")

@@ -55,21 +55,17 @@ impl TextLayoutBuilder {
   ///
   /// # Examples
   ///
+  /// Here `fonts` is the path to the application's font directory.
+  ///
   /// ```
   /// use lambda::text::{
   ///   FaceStyle, Font, FontFamily, TextError, TextLayoutBuilder,
   /// };
   ///
-  /// let regular = Font::from_bytes(
-  ///   include_bytes!(concat!(
-  ///     env!("CARGO_MANIFEST_DIR"), "/assets/fonts/latin-variable.ttf"
-  ///   )),
-  /// )?;
-  /// let bold = Font::from_bytes(
-  ///   include_bytes!(concat!(
-  ///     env!("CARGO_MANIFEST_DIR"), "/assets/fonts/latin-bold.ttf"
-  ///   )),
-  /// )?;
+  /// # let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+  /// #   .join("../../demos/render/assets/fonts/fixtures");
+  /// let regular = Font::from_file(&fonts.join("latin-variable.ttf"))?;
+  /// let bold = Font::from_file(&fonts.join("latin-bold.ttf"))?;
   /// let family = FontFamily::new(&regular).with_face(FaceStyle::Bold, &bold);
   /// let builder = TextLayoutBuilder::new(&family, 16.0).with_width(240.0);
   /// let label = builder.build_markup(

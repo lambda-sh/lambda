@@ -3,13 +3,13 @@ title: "Lambda RS Rendering Guide"
 document_id: "rendering-guide-2025-09-24"
 status: "living"
 created: "2025-09-24T00:00:00Z"
-last_updated: "2026-12-25T20:22:35Z"
-version: "0.3.3"
+last_updated: "2026-12-25T20:34:26Z"
+version: "0.3.4"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "601104b8d0ae266a8a8a923559fc36e62847d18e"
+repo_commit: "7a4b530565d45718e01dcef1dc0193889a2c4d40"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "rendering", "wgpu", "shaders", "pipelines"]
@@ -308,10 +308,13 @@ Enable [`text-layout`](features.md#text-features) to measure text before
 creating a window. Enable `text-rendering` for typed spans and drawing.
 Add `text-markup` for trusted style tags, or use `text` for all three.
 The [overlay example](../crates/lambda-rs/examples/text_overlay.rs)
-shows how to draw a label and scene in one submission.
+shows how to draw a label and scene in one submission. It accepts a
+font path as its first argument and defaults to a demo face in a source
+checkout.
 
-Lambda has no global default font. Choose a family for each layout.
-The comparison fonts ship only with [North Harbor](../demos/README.md#gpu-text-and-picking).
+The `lambda-rs` package contains no font files. Choose a family for each
+layout. [North Harbor](../demos/README.md#gpu-text-and-picking) loads
+its own fonts from disk once and reuses them when the window resizes.
 Applications that previously used `lambda::text::bundled` can supply
 their own assets to `Font::from_bytes` or load them with `Font::from_file`.
 For example, embed the two weights used by a score label.
@@ -401,6 +404,7 @@ distinct so applications can handle them separately.
 
 ## Changelog
 
+- 2026-12-25 (v0.3.4) — Explain font ownership and the overlay font argument.
 - 2026-12-25 (v0.3.3) — Show how to supply font assets and register bold.
 - 2026-12-25 (v0.3.2) — Explain how to load the four bundled fonts.
 - 2026-12-25 (v0.3.1) — Explain text layout, placement, picking, cache

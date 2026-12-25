@@ -31,10 +31,7 @@ const DEVICE: (u32, u64) = (8192, 256 * PAGE_BYTES);
 /// # Panics
 /// Panics if loading or shaping the fixture fails.
 fn label(text: &str, size: f32) -> TextLayout {
-  let face = Font::from_bytes(include_bytes!(
-    "../../../../assets/fonts/latin-variable.ttf"
-  ))
-  .unwrap();
+  let face = Font::from_bytes(font_fixture!("latin-variable.ttf")).unwrap();
   return TextLayoutBuilder::new(&FontFamily::new(&face), size)
     .build(text)
     .unwrap();

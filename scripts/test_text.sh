@@ -3,7 +3,8 @@
 # Cargo invocation can still omit a suite if a feature name or gate changes.
 set -euo pipefail
 
-for directory in crates/lambda-rs/assets/fonts demos/render/assets/fonts; do
+fonts=demos/render/assets/fonts
+for directory in "$fonts" "$fonts/fixtures"; do
   (
     cd "$directory"
     if command -v sha256sum >/dev/null; then

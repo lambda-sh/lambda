@@ -93,11 +93,8 @@ fn retains_subpixel_coverage_and_clamps_empty_space() {
 /// Panics on changed keys, unequal images, missing padding or visible spaces.
 #[test]
 fn uses_only_font_glyph_and_fixed_generation_parameters() {
-  let face = FontFace::from_bytes(
-    include_bytes!("../../../../lambda-rs/assets/fonts/latin-variable.ttf")
-      .to_vec(),
-  )
-  .unwrap();
+  let face =
+    FontFace::from_bytes(font_fixture!("latin-variable.ttf").to_vec()).unwrap();
   let index = face.glyph_index('O').unwrap();
   let source = RasterGlyph::Face { face: &face, index };
   let original = source.distance_field().unwrap().unwrap();

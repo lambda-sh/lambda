@@ -22,9 +22,7 @@ use lambda::{
 #[test]
 fn owns_its_label_without_printing_the_contents() {
   let command = {
-    let font =
-      Font::from_bytes(include_bytes!("../../assets/fonts/latin-variable.ttf"))
-        .unwrap();
+    let font = Font::from_bytes(font_fixture!("latin-variable.ttf")).unwrap();
     let layout = TextLayoutBuilder::new(&FontFamily::new(&font), 18.0)
       .build("Private name")
       .unwrap();

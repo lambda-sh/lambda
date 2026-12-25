@@ -17,14 +17,7 @@ use lambda::text::{
 /// Makes a reference family with a fixed character map and kerning table.
 macro_rules! family {
   ($file:literal) => {
-    FontFamily::new(
-      &Font::from_bytes(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/fonts/",
-        $file
-      )))
-      .unwrap(),
-    )
+    FontFamily::new(&Font::from_bytes(font_fixture!($file)).unwrap())
   };
 }
 

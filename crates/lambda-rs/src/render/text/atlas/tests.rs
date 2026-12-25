@@ -188,10 +188,7 @@ fn abandons_uncertain_slots_after_writes() {
 /// Panics on incorrect rounding, a misplaced new key or unnecessary generation.
 #[test]
 fn reuses_fields_and_only_generates_a_missing_bitmap_size_once() {
-  let font = Font::from_bytes(include_bytes!(
-    "../../../../assets/fonts/latin-variable.ttf"
-  ))
-  .unwrap();
+  let font = Font::from_bytes(font_fixture!("latin-variable.ttf")).unwrap();
   let layout = TextLayoutBuilder::new(&FontFamily::new(&font), 16.0)
     .build("A")
     .unwrap();

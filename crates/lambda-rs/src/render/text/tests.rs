@@ -18,10 +18,7 @@ use crate::{
 /// # Panics
 /// Panics if the fixture fails to load or shape.
 fn layout() -> TextLayout {
-  let font = Font::from_bytes(include_bytes!(
-    "../../../assets/fonts/latin-variable.ttf"
-  ))
-  .unwrap();
+  let font = Font::from_bytes(font_fixture!("latin-variable.ttf")).unwrap();
   return TextLayoutBuilder::new(&FontFamily::new(&font), 16.0)
     .build("private label")
     .unwrap();

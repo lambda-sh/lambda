@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// Ensures a missing asset identifies the file in the selected directory.
+///
+/// # Panics
+/// Fails if loading silently uses another directory or loses the filename.
+#[test]
+fn missing_font_reports_the_selected_asset_path() {
+  let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("missing-fonts");
+  assert!(matches!(
+    Families::from_directory(&directory),
+    Err(TextError::FontIo {path, ..})
+      if path == directory.join("fixtures/latin-variable.ttf")
+  ));
+}
+
 /// Initializes a 2x layout through the public resize callback.
 ///
 /// # Returns

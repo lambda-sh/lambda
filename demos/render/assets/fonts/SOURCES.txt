@@ -1,11 +1,18 @@
 North Harbor demo fonts
 
-These modified TrueType subsets cover U+0020 through U+007E and U+00E9.
-Only the text_rendering demo embeds them. The adjacent files contain
-the original copyright notices and licenses. The same licenses apply to
-the subsets. Run shasum -a 256 -c SHA256SUMS here to verify the files.
-The Noto Sans and Arabic subsets are documented in
-../../../../crates/lambda-rs/assets/fonts/SOURCES.txt.
+North Harbor reads nine files from this directory tree at startup.
+Keep the license and copyright notices with the corresponding files.
+
+  Noto Sans and Noto Sans Arabic, SIL Open Font License 1.1
+    fixtures/latin-variable.ttf, fixtures/latin-bold.ttf, fixtures/arabic.ttf
+    See fixtures/OFL.txt for the notices and license, fixtures/SOURCES.txt
+    for the upstream versions and modifications, and fixtures/coverage.txt
+    for character coverage. Other files in fixtures are for verification.
+
+The six comparison files listed below are modified TrueType subsets.
+Each covers printable ASCII (U+0020 through U+007E) and é (U+00E9).
+The adjacent licenses apply to the modified files. Verify each set
+with shasum -a 256 -c SHA256SUMS here and again inside fixtures.
 
 OpenMono-Regular.ttf and OpenMono-Bold.ttf
   OpenMono 1.001, SIL Open Font License 1.1
@@ -44,8 +51,10 @@ Use FontTools 4.69.1 without timestamp recalculation. Subset to the
 code points above, preserving the missing-glyph outline, all name IDs
 and kern, mark, mkmk, liga and clig features. Drop hinting, embedded
 bitmap strikes and STAT. Instantiate variable fonts at the default axes.
-Geist Pixel has no weight axis. Datatype's weight axis does not change
-the outlines of these characters.
+Geist Pixel uses ELSH = 0 (Regular). The original ELSH axis selects
+pixel shapes. It has no weight, italic or slant axis. Datatype uses
+its default width and weight. Weights 400 and 700 give identical
+outlines for these characters.
 
 For Gohufont Bold use the regular subset's metrics and replace the glyphs
 with outlines from the original bold bitmap. Trace each contiguous run

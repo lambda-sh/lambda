@@ -15,7 +15,7 @@ const YELLOW: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
 /// Loads a test face from the pinned, redistributable fixtures.
 ///
 /// # Arguments
-/// - `file` - File name relative to the engine font fixtures.
+/// - `file` - File name relative to the shared font fixtures.
 ///
 /// # Returns
 /// An immutable handle to the fixture.
@@ -23,8 +23,8 @@ const YELLOW: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
 /// # Panics
 /// Panics if the requested fixture cannot be loaded.
 fn font(file: &str) -> Font {
-  let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-  return Font::from_file(&directory.join("assets/fonts").join(file)).unwrap();
+  let directory = std::path::Path::new(font_fixture_path!(""));
+  return Font::from_file(&directory.join(file)).unwrap();
 }
 
 /// Creates the regular and bold variants for the example labels.

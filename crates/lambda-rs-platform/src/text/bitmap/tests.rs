@@ -9,15 +9,7 @@ use crate::text::shape::{
 /// Loads the named fixture without consulting system font directories.
 macro_rules! fixture {
   ($name:literal) => {
-    FontFace::from_bytes(
-      include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../lambda-rs/assets/fonts/",
-        $name
-      ))
-      .to_vec(),
-    )
-    .unwrap()
+    FontFace::from_bytes(font_fixture!($name).to_vec()).unwrap()
   };
 }
 

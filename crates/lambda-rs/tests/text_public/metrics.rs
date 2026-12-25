@@ -14,14 +14,7 @@ use lambda::text::{
 /// Loads the regular fixture as a family with no optional style assignments.
 macro_rules! family {
   ($name:literal) => {
-    FontFamily::new(
-      &Font::from_bytes(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/fonts/",
-        $name
-      )))
-      .unwrap(),
-    )
+    FontFamily::new(&Font::from_bytes(font_fixture!($name)).unwrap())
   };
 }
 

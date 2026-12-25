@@ -195,10 +195,10 @@ impl Fixture {
         .map(|font| FontFamily::new(&font))
         .map_err(|error| error.to_string());
     };
-    let latin = load(include_bytes!("../../assets/fonts/latin-variable.ttf"))?;
+    let latin = load(font_fixture!("latin-variable.ttf"))?;
     let builder = match workload {
       Workload::Subtitle => {
-        let arabic = load(include_bytes!("../../assets/fonts/arabic.ttf"))?;
+        let arabic = load(font_fixture!("arabic.ttf"))?;
         TextLayoutBuilder::new(&arabic, 32.0)
           .with_language("ar")
           .with_fallback(&latin)
@@ -207,7 +207,7 @@ impl Fixture {
       | Workload::Scroll
       | Workload::Resize
       | Workload::Select => {
-        let japanese = load(include_bytes!("../../assets/fonts/japanese.ttf"))?;
+        let japanese = load(font_fixture!("japanese.ttf"))?;
         TextLayoutBuilder::new(&latin, 6.0)
           .with_language("ja")
           .with_fallback(&japanese)

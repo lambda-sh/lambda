@@ -9,6 +9,10 @@
 
 #![allow(clippy::needless_return)]
 
+#[macro_use]
+#[path = "../../tests/support/fonts.rs"]
+mod font_fixtures;
+
 use lambda as engine;
 #[cfg(feature = "profiling-allocation-scopes")]
 mod allocation;

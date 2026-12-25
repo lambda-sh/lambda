@@ -6,21 +6,10 @@ use super::{
   OutlineCommand,
 };
 
-/// Embeds one fixture from the shared engine assets by filename.
-macro_rules! fixture {
-  ($name:literal) => {
-    include_bytes!(concat!(
-      env!("CARGO_MANIFEST_DIR"),
-      "/../lambda-rs/assets/fonts/",
-      $name
-    ))
-  };
-}
-
 /// A TrueType face with default weight 400 and width 100.
-const VARIABLE: &[u8] = fixture!("latin-variable.ttf");
+const VARIABLE: &[u8] = font_fixture!("latin-variable.ttf");
 /// An OpenType face with cubic outlines and no combining acute.
-const CUBIC: &[u8] = fixture!("latin-cff.otf");
+const CUBIC: &[u8] = font_fixture!("latin-cff.otf");
 
 /// Checks two sizes against independent design-unit values for both formats.
 ///
@@ -60,7 +49,8 @@ fn scales_known_metrics_without_pixel_rounding() {
 #[test]
 fn uses_the_default_variable_instance() {
   let regular = FontFace::from_bytes(VARIABLE.to_vec()).unwrap();
-  let bold = FontFace::from_bytes(fixture!("latin-bold.ttf").to_vec()).unwrap();
+  let bold =
+    FontFace::from_bytes(font_fixture!("latin-bold.ttf").to_vec()).unwrap();
   let glyph = regular.glyph_index('A').unwrap();
   assert_eq!(bold.glyph_index('A'), Some(glyph));
   assert_eq!(regular.advance(glyph), Some(639));
@@ -117,13 +107,13 @@ fn exposes_expected_coverage_and_gaps() {
   let cases: &[(&[u8], &str, char)] = &[
     (VARIABLE, "e\u{301}\u{fffd}", '日'),
     (CUBIC, "eé", '\u{301}'),
-    (fixture!("latin-italic.ttf"), "Alex", 'ש'),
-    (fixture!("latin-bold-italic.ttf"), "42", 'س'),
-    (fixture!("arabic.ttf"), "سجّل 42 نقطة", 'A'),
-    (fixture!("hebrew.ttf"), "שלום", 'A'),
-    (fixture!("devanagari.ttf"), "नमस्ते क्ष", 'A'),
-    (fixture!("thai.ttf"), "ภาษาไทย", 'A'),
-    (fixture!("japanese.ttf"), "「日本語」、。", 'A'),
+    (font_fixture!("latin-italic.ttf"), "Alex", 'ש'),
+    (font_fixture!("latin-bold-italic.ttf"), "42", 'س'),
+    (font_fixture!("arabic.ttf"), "سجّل 42 نقطة", 'A'),
+    (font_fixture!("hebrew.ttf"), "שלום", 'A'),
+    (font_fixture!("devanagari.ttf"), "नमस्ते क्ष", 'A'),
+    (font_fixture!("thai.ttf"), "ภาษาไทย", 'A'),
+    (font_fixture!("japanese.ttf"), "「日本語」、。", 'A'),
   ];
 
   for (bytes, covered, gap) in cases {
@@ -166,7 +156,7 @@ fn rejects_collections_bitmaps_and_malformed_faces() {
     assert!(reason.contains("cannot parse"));
   }
 
-  let bitmap = fixture!("bitmap.ttf");
+  let bitmap = font_fixture!("bitmap.ttf");
   let reason = FontFace::from_bytes(bitmap.to_vec()).unwrap_err();
   assert!(reason.contains("outlines"));
 

@@ -8,6 +8,8 @@
 //! pass and its active viewport when rendering. Rebind the pipeline,
 //! buffers, bind groups and immediates before drawing other geometry.
 //!
+//! Here `fonts` is the path to the application's font directory.
+//!
 //! ```
 //! use lambda::{
 //!   render::{
@@ -17,11 +19,9 @@
 //!   text::{Font, FontFamily, TextLayoutBuilder},
 //! };
 //!
-//! let font = Font::from_bytes(
-//!   include_bytes!(concat!(
-//!     env!("CARGO_MANIFEST_DIR"), "/assets/fonts/latin-variable.ttf"
-//!   )),
-//! )?;
+//! # let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+//! #   .join("../../demos/render/assets/fonts/fixtures");
+//! let font = Font::from_file(&fonts.join("latin-variable.ttf"))?;
 //! let label = TextLayoutBuilder::new(&FontFamily::new(&font), 16.0)
 //!   .build("Alex")?;
 //! let viewport = ViewportBuilder::new().build(800, 600);

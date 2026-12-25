@@ -3,7 +3,10 @@
 
 #![allow(clippy::needless_return)]
 
-use std::time::Duration;
+use std::{
+  path::Path,
+  time::Duration,
+};
 
 use lambda::{
   component::Component,
@@ -80,75 +83,67 @@ struct Families {
 }
 
 impl Families {
-  /// Pairs matching regular and bold faces for markup and typed spans.
+  /// Loads the scene's faces once, independent of the working directory.
   ///
-  /// # Arguments
-  /// - `regular` - TrueType bytes for the regular weight.
-  /// - `bold` - TrueType bytes for the same family's bold weight.
+  /// Prefer assets beside a standalone executable. Cargo builds use the
+  /// demo's source directory when no adjacent font directory exists.
   ///
   /// # Returns
-  /// A family retaining both parsed faces.
+  /// Five Latin families in cycling order and the Arabic family.
   ///
   /// # Errors
-  /// Propagates font loading failures for either weight.
-  fn pair(regular: &[u8], bold: &[u8]) -> Result<FontFamily, TextError> {
-    return Ok(
-      FontFamily::new(&Font::from_bytes(regular)?)
-        .with_face(FaceStyle::Bold, &Font::from_bytes(bold)?),
-    );
+  /// Propagates the failing file path and the read or parse error.
+  fn load() -> Result<Self, TextError> {
+    let assets = std::env::current_exe()
+      .ok()
+      .and_then(|path| path.parent().map(|root| root.join("assets/fonts")))
+      .filter(|directory| directory.is_dir())
+      .unwrap_or_else(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts")
+      });
+    return Self::from_directory(&assets);
   }
 
-  /// Loads the demo subsets once per scene.
+  /// Registers real bold faces where the demo includes a second weight.
+  ///
+  /// # Arguments
+  /// - `directory` - Root of the demo font assets, including shared fixtures.
   ///
   /// # Returns
-  /// The original Noto Sans selection, four alternatives and Arabic.
+  /// A retained set of families ready for layout and font switching.
   ///
   /// # Errors
-  /// Propagates invalid font bytes.
-  fn load() -> Result<Self, TextError> {
+  /// Reports a missing, unreadable or unsupported font with its path.
+  fn from_directory(directory: &Path) -> Result<Self, TextError> {
+    let load = |name: &str| Font::from_file(&directory.join(name));
+    let family =
+      |regular: &str, bold: Option<&str>| -> Result<FontFamily, TextError> {
+        let mut family = FontFamily::new(&load(regular)?);
+        if let Some(bold) = bold {
+          family = family.with_face(FaceStyle::Bold, &load(bold)?);
+        }
+        return Ok(family);
+      };
     let latin = [
       (
         "Noto Sans",
-        Self::pair(
-          include_bytes!(
-            "../../../../crates/lambda-rs/assets/fonts/latin-variable.ttf"
-          ),
-          include_bytes!(
-            "../../../../crates/lambda-rs/assets/fonts/latin-bold.ttf"
-          ),
+        family(
+          "fixtures/latin-variable.ttf",
+          Some("fixtures/latin-bold.ttf"),
         )?,
       ),
       (
         "OpenMono",
-        Self::pair(
-          include_bytes!("../../assets/fonts/OpenMono-Regular.ttf"),
-          include_bytes!("../../assets/fonts/OpenMono-Bold.ttf"),
-        )?,
+        family("OpenMono-Regular.ttf", Some("OpenMono-Bold.ttf"))?,
       ),
       (
         "Gohufont",
-        Self::pair(
-          include_bytes!("../../assets/fonts/Gohufont-Regular.ttf"),
-          include_bytes!("../../assets/fonts/Gohufont-Bold.ttf"),
-        )?,
+        family("Gohufont-Regular.ttf", Some("Gohufont-Bold.ttf"))?,
       ),
-      (
-        "Geist Pixel",
-        FontFamily::new(&Font::from_bytes(include_bytes!(
-          "../../assets/fonts/GeistPixel-Regular.ttf"
-        ))?),
-      ),
-      (
-        "Datatype",
-        FontFamily::new(&Font::from_bytes(include_bytes!(
-          "../../assets/fonts/Datatype-Regular.ttf"
-        ))?),
-      ),
+      ("Geist Pixel", family("GeistPixel-Regular.ttf", None)?),
+      ("Datatype", family("Datatype-Regular.ttf", None)?),
     ];
-
-    let arabic = FontFamily::new(&Font::from_bytes(include_bytes!(
-      "../../../../crates/lambda-rs/assets/fonts/arabic.ttf"
-    ))?);
+    let arabic = family("fixtures/arabic.ttf", None)?;
     return Ok(Self { latin, arabic });
   }
 }

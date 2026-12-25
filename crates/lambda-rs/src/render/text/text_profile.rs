@@ -38,10 +38,8 @@ use crate::{
 /// # Panics
 /// Fails if the fixture lacks the expected outline.
 fn glyph_bytes() -> u32 {
-  let face = FontFace::from_bytes(
-    include_bytes!("../../../assets/fonts/latin-variable.ttf").to_vec(),
-  )
-  .unwrap();
+  let face =
+    FontFace::from_bytes(font_fixture!("latin-variable.ttf").to_vec()).unwrap();
   let source = RasterGlyph::Face {
     face: &face,
     index: face.glyph_index('A').unwrap(),

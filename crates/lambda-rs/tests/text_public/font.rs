@@ -21,9 +21,7 @@ use lambda::text::{
 #[test]
 fn accepts_standalone_fonts_and_retains_temporary_handles() {
   for name in ["latin-variable.ttf", "latin-cff.otf"] {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-      .join("assets/fonts")
-      .join(name);
+    let path = Path::new(font_fixture_path!("")).join(name);
     let file = Font::from_file(&path).unwrap();
     let memory = Font::from_bytes(&std::fs::read(&path).unwrap()).unwrap();
     let family = FontFamily::new(&file)
@@ -62,7 +60,7 @@ fn invalid_memory_reports_a_parse_reason_without_input_bytes() {
 /// Panics if either error lacks its path, source kind, or underlying cause.
 #[test]
 fn file_diagnostics_preserve_the_path_and_failure_stage() {
-  let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
+  let directory = Path::new(font_fixture_path!(""));
   let missing = directory.join("missing.ttf");
   let error = Font::from_file(&missing).unwrap_err();
   assert!(matches!(

@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-25T20:22:35Z"
-version: "0.4.8"
+last_updated: "2026-12-25T20:34:26Z"
+version: "0.4.9"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "601104b8d0ae266a8a8a923559fc36e62847d18e"
+repo_commit: "7a4b530565d45718e01dcef1dc0193889a2c4d40"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -235,11 +235,17 @@ inset maps back into the offscreen image before hit testing. See the
 [rendering guide](../docs/rendering.md#placement-and-picking) to apply
 the same convention to your own layouts.
 
+Run `git lfs pull` in a source checkout to fetch the comparison fonts.
+North Harbor first looks for `assets/fonts` beside its executable. If
+that directory is absent, it uses [the demo assets](render/assets/fonts)
+in the checkout. To distribute a standalone copy, place that directory
+at `assets/fonts` beside the binary, including its license notices and
+`fixtures` subdirectory. The [font inventory](render/assets/fonts/SOURCES.txt)
+lists the nine files the demo reads and the modifications to each family.
+
 - Press `F` or Right Arrow to cycle from the Noto Sans demo subset through
   OpenMono, Gohufont, Geist Pixel and Datatype. Left Arrow goes back.
-  The active face appears below Hello World. Only this demo embeds the
-  four [comparison subsets](render/assets/fonts/SOURCES.txt). Use
-  `git lfs pull` to fetch them in a source checkout.
+  The active face appears below Hello World.
 - Compare Hello World in the bold faces of Noto Sans, OpenMono and
   Gohufont. Geist Pixel and Datatype use regular for these letters.
   The Arabic text keeps its Noto Sans Arabic subset.
@@ -375,6 +381,7 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.9 (2026-12-25) — Document external font loading and demo distribution.
 - 0.4.8 (2026-12-25) — Describe the demo subsets, weights and markup sample.
 - 0.4.7 (2026-12-25) — Document the North Harbor font controls and fallback.
 - 0.4.6 (2026-12-25) — Explain how North Harbor maps display and inset

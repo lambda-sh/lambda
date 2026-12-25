@@ -39,7 +39,7 @@ fn cargo(directory: &Path, feature: &str, arguments: &[&str]) -> Output {
 /// Verifies public feature boundaries with the workspace's cached versions.
 ///
 /// Stage the sample beside the crate's build outputs to avoid writing into
-/// the test sources. Keep the same relative dependency and font paths.
+/// the test sources. Stage the fonts as application-owned assets.
 /// Seed the offline builds from the workspace lockfile. CI separately
 /// regenerates the staged consumer's lockfile against the registry to
 /// detect yanked versions that a new application cannot resolve.
@@ -53,6 +53,16 @@ fn downstream_feature_boundaries() {
   let source = root.join("tests/text_features");
   let directory = root.join("target/text_features");
   fs::create_dir_all(directory.join("overlay")).unwrap();
+
+  let fonts = directory.join("fonts");
+  fs::create_dir_all(&fonts).unwrap();
+  for name in ["latin-variable.ttf", "latin-bold.ttf", "arabic.ttf"] {
+    fs::copy(
+      Path::new(font_fixture_path!("")).join(name),
+      fonts.join(name),
+    )
+    .unwrap();
+  }
 
   for file in [
     "Cargo.toml",

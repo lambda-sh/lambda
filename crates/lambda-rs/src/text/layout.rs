@@ -751,10 +751,9 @@ mod tests {
   #[cfg(feature = "text-markup")]
   #[test]
   fn markup_preserves_linear_alpha_and_restores_outer_paint() {
-    let font = crate::text::Font::from_bytes(include_bytes!(
-      "../../assets/fonts/latin-variable.ttf"
-    ))
-    .unwrap();
+    let font =
+      crate::text::Font::from_bytes(font_fixture!("latin-variable.ttf"))
+        .unwrap();
     let builder = TextLayoutBuilder::new(&FontFamily::new(&font), 16.0);
     let parsed = builder
       .build_markup("[color=#800aff40]A[color=#FF0000]B[/color]C[/color]D")
@@ -782,10 +781,9 @@ mod tests {
   /// Panics on a lost ligature, a changed original or incorrect paint.
   #[test]
   fn shares_geometry_and_colors_each_glyph_by_its_first_grapheme() {
-    let font = crate::text::Font::from_bytes(include_bytes!(
-      "../../assets/fonts/latin-variable.ttf"
-    ))
-    .unwrap();
+    let font =
+      crate::text::Font::from_bytes(font_fixture!("latin-variable.ttf"))
+        .unwrap();
     let red = [1.0, 0.0, 0.0, 1.0];
     let green = [0.0, 1.0, 0.0, 0.5];
     let white = [1.0; 4];

@@ -7,17 +7,10 @@ use lambda::text::{
   TextLayoutBuilder,
 };
 
-/// Loads a pinned fixture from the shared engine assets.
+/// Loads a pinned fixture from the demo assets.
 macro_rules! family {
   ($file:literal) => {
-    FontFamily::new(
-      &Font::from_bytes(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/assets/fonts/",
-        $file
-      )))
-      .unwrap(),
-    )
+    FontFamily::new(&Font::from_bytes(font_fixture!($file)).unwrap())
   };
 }
 

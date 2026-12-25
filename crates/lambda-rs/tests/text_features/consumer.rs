@@ -51,8 +51,7 @@ fn main() {
     };
 
     let font =
-      Font::from_bytes(include_bytes!("../../assets/fonts/latin-variable.ttf"))
-        .unwrap();
+      Font::from_bytes(include_bytes!("fonts/latin-variable.ttf")).unwrap();
     let layout = TextLayoutBuilder::new(&FontFamily::new(&font), 16.0)
       .build_spans(&[TextSpan::new("[b]Alex[/b]")])
       .unwrap();
@@ -79,16 +78,15 @@ fn main() {
       viewport::ViewportBuilder,
     };
 
-    let regular = include_bytes!("../../assets/fonts/latin-variable.ttf");
-    let bold = include_bytes!("../../assets/fonts/latin-bold.ttf");
+    let regular = include_bytes!("fonts/latin-variable.ttf");
+    let bold = include_bytes!("fonts/latin-bold.ttf");
     let label = label(regular, bold).unwrap();
     assert_eq!(label.text(), "Alex earned 42 points");
 
     let latin = FontFamily::new(&Font::from_bytes(regular).unwrap())
       .with_face(FaceStyle::Bold, &Font::from_bytes(bold).unwrap());
     let arabic = FontFamily::new(
-      &Font::from_bytes(include_bytes!("../../assets/fonts/arabic.ttf"))
-        .unwrap(),
+      &Font::from_bytes(include_bytes!("fonts/arabic.ttf")).unwrap(),
     );
     let layout = message(&arabic, &latin).unwrap();
     assert!(layout.missing_ranges().is_empty());

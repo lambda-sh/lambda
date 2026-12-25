@@ -13,10 +13,9 @@ use super::{
 };
 
 /// Regular and bold fixtures share the same index for A.
-const REGULAR: &[u8] =
-  include_bytes!("../../../assets/fonts/latin-variable.ttf");
+const REGULAR: &[u8] = font_fixture!("latin-variable.ttf");
 /// A second face with a wider A and a different contour.
-const BOLD: &[u8] = include_bytes!("../../../assets/fonts/latin-bold.ttf");
+const BOLD: &[u8] = font_fixture!("latin-bold.ttf");
 
 /// Checks that clones share storage and fresh loads receive new identities.
 ///
@@ -79,13 +78,9 @@ fn replacing_a_path_preserves_the_old_face_and_rekeys_the_new_one() {
 fn replacing_one_style_preserves_other_assignments() {
   let regular = Font::from_bytes(REGULAR).unwrap();
   let bold = Font::from_bytes(BOLD).unwrap();
-  let italic =
-    Font::from_bytes(include_bytes!("../../../assets/fonts/latin-italic.ttf"))
-      .unwrap();
-  let combined = Font::from_bytes(include_bytes!(
-    "../../../assets/fonts/latin-bold-italic.ttf"
-  ))
-  .unwrap();
+  let italic = Font::from_bytes(font_fixture!("latin-italic.ttf")).unwrap();
+  let combined =
+    Font::from_bytes(font_fixture!("latin-bold-italic.ttf")).unwrap();
 
   let first = FontFamily::new(&regular)
     .with_face(FaceStyle::Bold, &regular)

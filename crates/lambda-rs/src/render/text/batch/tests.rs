@@ -59,10 +59,7 @@ const COLOR: TextureFormat = TextureFormat::Rgba8Unorm;
 /// # Panics
 /// Fails if the pinned font or shaping is unavailable.
 fn label(source: &str, size: f32) -> TextLayout {
-  let font = Font::from_bytes(include_bytes!(
-    "../../../../assets/fonts/latin-variable.ttf"
-  ))
-  .unwrap();
+  let font = Font::from_bytes(font_fixture!("latin-variable.ttf")).unwrap();
   return TextLayoutBuilder::new(&FontFamily::new(&font), size)
     .build(source)
     .unwrap();

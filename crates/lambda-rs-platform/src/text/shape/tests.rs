@@ -7,18 +7,10 @@ use super::{
   ShapeRun,
 };
 
-/// Loads a shared reference font from the engine assets.
+/// Loads a shared reference font from the demo assets.
 macro_rules! fixture {
   ($file:literal) => {
-    FontFace::from_bytes(
-      include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../lambda-rs/assets/fonts/",
-        $file
-      ))
-      .to_vec(),
-    )
-    .unwrap()
+    FontFace::from_bytes(font_fixture!($file).to_vec()).unwrap()
   };
 }
 

@@ -341,10 +341,8 @@ fn masks_and_fields_match_independent_sampling() {
     return;
   };
   let mut pipelines = Pipelines::new(&graphics).unwrap();
-  let face = FontFace::from_bytes(
-    include_bytes!("../../../../assets/fonts/latin-variable.ttf").to_vec(),
-  )
-  .unwrap();
+  let face =
+    FontFace::from_bytes(font_fixture!("latin-variable.ttf").to_vec()).unwrap();
   for character in ['é', 'i', 'A'] {
     let source = RasterGlyph::Face {
       face: &face,

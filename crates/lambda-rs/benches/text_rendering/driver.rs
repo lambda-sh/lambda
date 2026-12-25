@@ -789,7 +789,7 @@ pub(super) fn run(mut arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     },
     "max_instances": 65_536,
     "inputs": "lambda-text-v1",
-    "font_hashes": include_str!("../../assets/fonts/SHA256SUMS"),
+    "font_hashes": include_str!(font_fixture_path!("SHA256SUMS")),
     "graphemes": GRAPHEME_VERSION,
     "direction": DIRECTION_VERSION,
     "segmentation": SEGMENTATION_DATA_VERSION,
