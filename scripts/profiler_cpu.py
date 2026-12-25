@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import ci_features
 import profiler_overhead
 import run_benchmarks
 
@@ -48,9 +49,14 @@ def check_recording(log, capable):
 def probe(root):
     """Run one isolated device check on a private texture without a surface."""
     software = os.environ.get("LAMBDA_REQUIRE_SOFTWARE_DRAWS") == "1"
+    inventory = ci_features.cargo_inventory()
+    feature_sets = {scope: ci_features.selection(inventory, scope, "full")
+                    for scope in ("platform", "engine")}
+    for scope in feature_sets:
+        ci_features.verify(inventory, scope, "full")
     command = [
         "cargo", "test", "--locked", "-p", "lambda-rs-platform", "--features",
-        "profile-gpu-draw-timestamps", "--lib", "wgpu::gpu::headless::headless_draw_clock",
+        ",".join(feature_sets["platform"]), "--lib", "wgpu::gpu::headless::headless_draw_clock",
         "--", "--exact", "--ignored", "--nocapture",
     ]
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -60,7 +66,7 @@ def probe(root):
     evidence = check_probe(result.stdout, software)
     command = [
         "cargo", "test", "--locked", "-p", "lambda-rs", "--features",
-        "profiling-gpu-detail", "--lib", "render::encoder::draw_tests::headless_profiler_draws",
+        ",".join(feature_sets["engine"]), "--lib", "render::encoder::draw_tests::headless_profiler_draws",
         "--", "--exact", "--ignored", "--nocapture",
     ]
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -70,6 +76,7 @@ def probe(root):
     evidence["recordings"] = check_recording(result.stdout, bool(evidence["draw_ticks"]))
     evidence["revision"] = profiler_overhead.environment()["revision"]
     evidence["software_required"] = software
+    evidence["cargo_features"] = feature_sets
     (root / "device.json").write_text(json.dumps(evidence, indent=2) + "\n")
 
 

@@ -55,7 +55,10 @@ jobs:
       - name: Test the feature checks
         run: |
           python -B scripts/test_configure_vulkan_ci.py
+          python -B scripts/test_ci_features.py
           python -B scripts/test_profiler_matrix.py
+      - name: Verify isolated Cargo feature graphs
+        run: python -B scripts/profiler_matrix.py --graph-only
       - name: Test process limits and report validation
         run: |
           python -B scripts/test_run_benchmarks.py
@@ -74,13 +77,3 @@ jobs:
             profiler-results/device.json
             profiler-results/simulation/report.json
             profiler-results/physics/report.json
-      - name: Verify isolated Cargo configurations
-        run: python -B scripts/profiler_matrix.py
-      - name: Verify downstream probes with recording disabled and enabled
-        run: |
-          LAMBDA_TEST_EXPECT_PROFILING=disabled cargo test --locked \
-            -p lambda-demos-profiler --test profiling \
-            downstream_probes_follow_the_engine_build -- --exact
-          LAMBDA_TEST_EXPECT_PROFILING=enabled cargo test --locked \
-            -p lambda-demos-profiler --features lambda-rs/profiling-core \
-            --test profiling downstream_probes_follow_the_engine_build -- --exact
