@@ -212,6 +212,7 @@ fn render(
       &mut encoder,
       &pass,
       RenderPassDestinationInfo {
+        size: [EDGE, EDGE],
         color_format: Some(COLOR),
         depth_format,
       },
@@ -232,7 +233,9 @@ fn render(
     if check_depth {
       active.set_pipeline(&probe(graphics, &pass)).unwrap();
       active.set_stencil_reference(7);
-      active.set_scissor(&ViewportBuilder::new().build(32, EDGE));
+      active
+        .set_scissor(&(&ViewportBuilder::new().build(32, EDGE)).into())
+        .unwrap();
       active.draw(0..3, 0..1).unwrap();
     }
   }

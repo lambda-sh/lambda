@@ -34,7 +34,10 @@ use crate::{
       TextureBuilder,
       TextureFormat,
     },
-    viewport::ViewportBuilder,
+    viewport::{
+      Viewport,
+      ViewportBuilder,
+    },
   },
   text::{
     Font,
@@ -130,6 +133,7 @@ fn render(
       &mut encoder,
       &pass,
       RenderPassDestinationInfo {
+        size: [256, 256],
         color_format: Some(COLOR),
         depth_format: None,
       },
@@ -170,8 +174,8 @@ fn combines_only_adjacent_compatible_draws_and_reuses_warm_storage() {
   first.push(red.clone());
   storage.plan([input(1, &left, &first)]).unwrap();
   let reference = render(&graphics, storage, |storage, _, encoder| {
-    encoder.set_viewport(&left);
-    assert_eq!(storage.encode(encoder, 1, &left).unwrap(), 1);
+    encoder.set_viewport_and_scissor(&left).unwrap();
+    assert_eq!(storage.encode(encoder, 1, &(&left).into()).unwrap(), 1);
   });
   assert!(reference
     .as_chunks::<4>()
@@ -193,10 +197,10 @@ fn combines_only_adjacent_compatible_draws_and_reuses_warm_storage() {
       assert_eq!(storage.attempted_writes, 0);
       assert_eq!(storage.runs[0].instances, 0..2);
       assert_eq!(storage.runs[1].instances, 2..3);
-      encoder.set_viewport(&left);
-      assert_eq!(storage.encode(encoder, 1, &left).unwrap(), 1);
-      encoder.set_viewport(&right);
-      assert_eq!(storage.encode(encoder, 3, &right).unwrap(), 1);
+      encoder.set_viewport_and_scissor(&left).unwrap();
+      assert_eq!(storage.encode(encoder, 1, &(&left).into()).unwrap(), 1);
+      encoder.set_viewport_and_scissor(&right).unwrap();
+      assert_eq!(storage.encode(encoder, 3, &(&right).into()).unwrap(), 1);
     });
     // Interior half-opacity red then blue yields (1/4, 0, 1/2, 3/4).
     // Allow one byte for each of the two blend quantizations.
@@ -221,8 +225,8 @@ fn combines_only_adjacent_compatible_draws_and_reuses_warm_storage() {
   storage.plan([input(1, &left, &first)]).unwrap();
   assert_eq!(storage.atlas.misses().len(), 1);
   let pixels = render(&graphics, storage, |storage, _, encoder| {
-    encoder.set_viewport(&left);
-    assert_eq!(storage.encode(encoder, 1, &left).unwrap(), 4);
+    encoder.set_viewport_and_scissor(&left).unwrap();
+    assert_eq!(storage.encode(encoder, 1, &(&left).into()).unwrap(), 4);
     let resources = storage.resources.as_ref().unwrap();
     assert_eq!(resources.pages.len(), 1);
     let slot = storage.atlas.slot(storage.atlas.misses()[0].key).unwrap();
@@ -266,8 +270,8 @@ fn keeps_page_switches_in_order() {
     let pages: Vec<_> = storage.runs.iter().map(|run| run.page).collect();
     assert_eq!(pages, [0, 1, 0]);
     let pixels = render(&graphics, storage, |storage, _, encoder| {
-      encoder.set_viewport(&viewport);
-      assert_eq!(storage.encode(encoder, 1, &viewport).unwrap(), 3);
+      encoder.set_viewport_and_scissor(&viewport).unwrap();
+      assert_eq!(storage.encode(encoder, 1, &(&viewport).into()).unwrap(), 3);
     });
     assert!(pixels.contains(&255));
     if let Some(previous) = &reference {
@@ -359,16 +363,16 @@ fn restores_scissor_and_resets_immediates_only_after_ink() {
     .unwrap();
   let pixels = render(&graphics, storage, |storage, pass, encoder| {
     let pipeline = conventional(&graphics, pass);
-    encoder.set_viewport(&viewport);
-    encoder.set_scissor(&early);
+    encoder.set_viewport_and_scissor(&viewport).unwrap();
+    encoder.set_scissor(&(&early).into()).unwrap();
     encoder.set_pipeline(&pipeline).unwrap();
     encoder.set_immediates(0, &255_u32.to_ne_bytes());
     encoder.set_immediates(12, &255_u32.to_ne_bytes());
-    assert_eq!(storage.encode(encoder, 2, &early).unwrap(), 0);
+    assert_eq!(storage.encode(encoder, 2, &(&early).into()).unwrap(), 0);
     encoder.draw(0..3, 0..1).unwrap();
 
-    encoder.set_scissor(&later);
-    assert_eq!(storage.encode(encoder, 5, &later).unwrap(), 1);
+    encoder.set_scissor(&(&later).into()).unwrap();
+    assert_eq!(storage.encode(encoder, 5, &(&later).into()).unwrap(), 1);
     #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
     assert!(matches!(
       encoder.draw(0..3, 0..1),

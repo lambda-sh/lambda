@@ -3,7 +3,6 @@
 //! Both rectangles use physical pixels from the destination's top left.
 //! The right and bottom edges are exclusive.
 
-#[cfg(test)]
 use super::encoder::RenderPassError;
 
 /// An absolute clip for draws, independent of viewport and depth mapping.
@@ -37,7 +36,6 @@ impl From<&Viewport> for ScissorRect {
   }
 }
 
-#[cfg(test)]
 impl ScissorRect {
   /// Checks both edges without wrapping or truncating coordinates.
   ///
@@ -98,7 +96,6 @@ impl Viewport {
   ///
   /// # Errors
   /// Reports invalid bounds or non-finite, reversed or out-of-range depths.
-  #[cfg(test)]
   pub(super) fn validate(
     &self,
     command: &str,
@@ -126,9 +123,49 @@ impl Viewport {
       self.max_depth,
     )
   }
+}
 
-  pub(crate) fn scissor_u32(&self) -> (u32, u32, u32, u32) {
-    (self.x, self.y, self.width, self.height)
+/// One requested state change. Preserve the source for errors and timing.
+#[derive(Clone, Copy)]
+pub(super) enum Update<'a> {
+  /// Only the mapping changes.
+  Viewport(&'a Viewport),
+  /// The named operation changes only the clip.
+  Scissor(&'static str, ScissorRect),
+  /// An explicit combined command changes both.
+  Both(&'a Viewport),
+  /// Pass initialization or a legacy operation also resets the clip.
+  Reset(&'static str, &'a Viewport),
+}
+
+impl<'a> Update<'a> {
+  /// Validates the whole update before either change can take effect.
+  ///
+  /// # Arguments
+  /// - `size` - Current destination width and height in pixels.
+  ///
+  /// # Returns
+  /// The new mapping and clip. Each absent value preserves that state.
+  ///
+  /// # Errors
+  /// Reports invalid pixel bounds or viewport depths.
+  pub(super) fn checked(
+    self,
+    size: [u32; 2],
+  ) -> Result<(Option<&'a Viewport>, Option<ScissorRect>), RenderPassError> {
+    let (command, viewport) = match self {
+      Self::Scissor(command, rect) => {
+        rect.validate(command, size)?;
+        return Ok((None, Some(rect)));
+      }
+      Self::Viewport(view) => ("SetViewport", view),
+      Self::Both(view) => ("SetViewportAndScissor", view),
+      Self::Reset(command, view) => (command, view),
+    };
+    viewport.validate(command, size)?;
+
+    let clip = (!matches!(self, Self::Viewport(_))).then(|| viewport.into());
+    return Ok((Some(viewport), clip));
   }
 }
 
@@ -259,6 +296,14 @@ mod tests {
     };
 
     assert_eq!(viewport.viewport_f32(), (1.0, 2.0, 3.0, 4.0, 0.25, 0.75));
-    assert_eq!(viewport.scissor_u32(), (1, 2, 3, 4));
+    assert_eq!(
+      ScissorRect::from(&viewport),
+      ScissorRect {
+        x: 1,
+        y: 2,
+        width: 3,
+        height: 4
+      }
+    );
   }
 }

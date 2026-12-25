@@ -849,6 +849,7 @@ impl RenderContext {
             render_pass,
             viewport,
             view,
+            "BeginRenderPass",
           )?;
         }
         RenderCommand::BeginRenderPassTo {
@@ -871,6 +872,7 @@ impl RenderContext {
               render_pass,
               viewport,
               view,
+              "BeginRenderPassTo",
             )?;
           }
           RenderDestination::Offscreen(target_id) => {
@@ -917,6 +919,7 @@ impl RenderContext {
     render_pass: ResourceId,
     viewport: viewport::Viewport,
     surface_view: targets::surface::TextureView<'view>,
+    begin: &'static str,
   ) -> Result<(), RenderError> {
     // Clone the render pass descriptor to avoid borrowing self while we need
     // mutable access for MSAA texture creation.
@@ -1006,6 +1009,7 @@ impl RenderContext {
     encoder.with_render_pass(
       &pass,
       RenderPassDestinationInfo {
+        size: self.size.into(),
         color_format: if uses_color {
           Some(self.surface_format())
         } else {
@@ -1023,6 +1027,7 @@ impl RenderContext {
         return Self::encode_active_render_pass_commands(
           command_iter,
           rp_encoder,
+          begin,
           &viewport,
           resources,
         );
@@ -1105,6 +1110,7 @@ impl RenderContext {
     encoder.with_render_pass(
       &pass,
       RenderPassDestinationInfo {
+        size: target.size().into(),
         color_format: if uses_color {
           Some(target.color_format())
         } else {
@@ -1122,6 +1128,7 @@ impl RenderContext {
         return Self::encode_active_render_pass_commands(
           command_iter,
           rp_encoder,
+          "BeginRenderPassTo",
           &viewport,
           resources,
         );
@@ -1148,6 +1155,7 @@ impl RenderContext {
   /// # Arguments
   /// - `command_iter` - Remaining commands after the pass begin.
   /// - `rp_encoder` - Active encoder with matching attachments.
+  /// - `begin` - Name of the originating pass command for diagnostics.
   /// - `initial_viewport` - Initial physical viewport and scissor.
   /// - `resources` - Borrowed resources and prepared text for this list.
   ///
@@ -1159,6 +1167,7 @@ impl RenderContext {
   fn encode_active_render_pass_commands(
     command_iter: &mut std::vec::IntoIter<RenderCommand>,
     rp_encoder: &mut encoder::RenderPassEncoder<'_>,
+    begin: &'static str,
     initial_viewport: &viewport::Viewport,
     resources: PassResources<'_>,
   ) -> Result<(), RenderPassError> {
@@ -1170,9 +1179,9 @@ impl RenderContext {
       #[cfg(feature = "text-rendering")]
       text,
     } = resources;
-    rp_encoder.set_viewport(initial_viewport);
+    rp_encoder.apply(viewport::Update::Reset(begin, initial_viewport))?;
     #[cfg(feature = "text-rendering")]
-    let mut scissor = initial_viewport.clone();
+    let mut scissor = viewport::ScissorRect::from(initial_viewport);
     #[cfg(feature = "text-rendering")]
     let first = text.first_command(command_iter.len());
 
@@ -1197,19 +1206,20 @@ impl RenderContext {
         }
         RenderCommand::SetViewports { viewports, .. } => {
           for vp in viewports {
-            rp_encoder.set_viewport(&vp);
+            rp_encoder.apply(viewport::Update::Reset("SetViewports", &vp))?;
             #[cfg(feature = "text-rendering")]
             {
-              scissor = vp;
+              scissor = (&vp).into();
             }
           }
         }
         RenderCommand::SetScissors { viewports, .. } => {
           for vp in viewports {
-            rp_encoder.set_scissor(&vp);
+            rp_encoder
+              .apply(viewport::Update::Scissor("SetScissors", (&vp).into()))?;
             #[cfg(feature = "text-rendering")]
             {
-              scissor = vp;
+              scissor = (&vp).into();
             }
           }
         }
@@ -1588,6 +1598,7 @@ mod tests {
       &mut platform_encoder,
       &pass,
       encoder::RenderPassDestinationInfo {
+        size: [4, 4],
         color_format: Some(texture::TextureFormat::Rgba8Unorm),
         depth_format: None,
       },
@@ -1644,6 +1655,7 @@ mod tests {
     RenderContext::encode_active_render_pass_commands(
       &mut iter,
       &mut rp_encoder,
+      "BeginRenderPass",
       &initial_viewport,
       PassResources {
         render_pipelines: &render_pipelines,
@@ -1708,6 +1720,7 @@ mod tests {
       &mut platform_encoder,
       &pass,
       encoder::RenderPassDestinationInfo {
+        size: [1, 1],
         color_format: Some(texture::TextureFormat::Rgba8Unorm),
         depth_format: None,
       },
@@ -1729,6 +1742,7 @@ mod tests {
     let err = RenderContext::encode_active_render_pass_commands(
       &mut iter,
       &mut rp_encoder,
+      "BeginRenderPass",
       &initial_viewport,
       PassResources {
         render_pipelines: &[],
@@ -2102,14 +2116,14 @@ mod tests {
 
     let config = targets::surface::SurfaceConfig {
       width: 64,
-      height: 64,
+      height: 32,
       format: TextureFormat::Rgba8Unorm,
       present_mode: targets::surface::PresentMode::Fifo,
       usage: TextureUsages::RENDER_ATTACHMENT,
     };
 
     let depth_texture = DepthTextureBuilder::new()
-      .with_size(64, 64)
+      .with_size(64, 32)
       .with_format(DepthFormat::Depth32Float)
       .with_label("lambda-depth")
       .build(&gpu);
@@ -2123,7 +2137,7 @@ mod tests {
       gpu,
       config: config.clone(),
       texture_usage: config.usage,
-      size: (64, 64),
+      size: (64, 32),
       depth_texture: Some(depth_texture),
       depth_format: DepthFormat::Depth32Float,
       depth_sample_count: 1,
@@ -2144,7 +2158,7 @@ mod tests {
       .text
       .prepare(render_context.gpu.platform().text_limits())
       .is_ok());
-    assert_eq!(render_context.surface_size(), (64, 64));
+    assert_eq!(render_context.surface_size(), (64, 32));
     assert_eq!(render_context.surface_format(), TextureFormat::Rgba8Unorm);
 
     let msaa_samples = [4_u32, 2, 1]
@@ -2159,10 +2173,10 @@ mod tests {
       })
       .unwrap_or(1);
 
-    // Build an offscreen destination matching the headless surface config.
+    // Build an offscreen destination smaller than the headless surface.
     let offscreen = OffscreenTargetBuilder::new()
       .with_label("lambda-e2e-offscreen")
-      .with_color(TextureFormat::Rgba8Unorm, 64, 64)
+      .with_color(TextureFormat::Rgba8Unorm, 16, 16)
       .with_depth(DepthFormat::Depth24PlusStencil8)
       .with_multi_sample(1)
       .build(render_context.gpu())
@@ -2283,14 +2297,14 @@ mod tests {
       );
     let pipeline_id = render_context.attach_pipeline(pipeline);
 
-    let viewport = ViewportBuilder::new().build(64, 64);
+    let viewport = ViewportBuilder::new().build(64, 32);
     let viewport_small = ViewportBuilder::new().build(16, 16);
     let viewport_offset =
       ViewportBuilder::new().with_coordinates(8, 8).build(8, 8);
 
     // Exercise encoding for a "surface" pass using an offscreen texture view.
     let resolve = TextureBuilder::new_2d(TextureFormat::Rgba8Unorm)
-      .with_size(64, 64)
+      .with_size(64, 32)
       .for_render_target()
       .build(render_context.gpu())
       .expect("build resolve texture");
@@ -2346,6 +2360,7 @@ mod tests {
         pass_id,
         viewport.clone(),
         surface_view,
+        "BeginRenderPass",
       )
       .expect("encode headless surface pass");
 
@@ -2389,10 +2404,68 @@ mod tests {
         &mut encoder,
         &mut offscreen_iter,
         pass_id,
-        viewport.clone(),
+        viewport_small.clone(),
         offscreen_id,
       )
       .expect("encode offscreen pass");
+
+    let initial = |view: &viewport::Viewport| {
+      return [(Some(view.clone()), None), (None, Some(view.into()))];
+    };
+    let calls = encoder::SETTERS.take();
+    assert_eq!(calls[..2], initial(&viewport));
+    assert_eq!(calls[calls.len() - 2..], initial(&viewport_small));
+
+    // A 17-pixel mapping and clip fit the surface but not the selected
+    // target. Exercise pass start and subsequent updates independently.
+    let wide = ViewportBuilder::new().build(17, 1);
+    let depth = render_pass::RenderPassBuilder::new()
+      .without_color()
+      .with_depth()
+      .build(
+        render_context.gpu(),
+        render_context.surface_format(),
+        DepthFormat::Depth24PlusStencil8,
+      );
+    let depth_id = render_context.attach_render_pass(depth);
+    for pass in [pass_id, depth_id] {
+      for first in [true, false] {
+        let mut changes = vec![RenderCommand::EndRenderPass];
+        if !first {
+          changes.insert(
+            0,
+            RenderCommand::SetScissors {
+              start_at: 0,
+              viewports: vec![wide.clone()],
+            },
+          );
+        }
+        let view = if first { &wide } else { &viewport_small };
+        let error = render_context
+          .encode_offscreen_render_pass(
+            &mut encoder,
+            &mut changes.clone().into_iter(),
+            pass,
+            view.clone(),
+            offscreen_id,
+          )
+          .unwrap_err();
+        assert!(matches!(error, RenderError::Configuration(message)
+          if message.contains("16x16") && message.contains("17")));
+        encoder::SETTERS.take();
+        render_context
+          .encode_surface_render_pass(
+            &mut encoder,
+            &mut changes.into_iter(),
+            pass,
+            view.clone(),
+            surface_view,
+            "BeginRenderPass",
+          )
+          .unwrap();
+        assert_eq!(encoder::SETTERS.take()[..2], initial(view));
+      }
+    }
 
     if msaa_samples > 1 {
       let pass_msaa = render_pass::RenderPassBuilder::new()
@@ -2456,8 +2529,10 @@ mod tests {
           pass_msaa_id,
           viewport.clone(),
           surface_view,
+          "BeginRenderPass",
         )
         .expect("encode msaa surface pass");
+      assert_eq!(encoder::SETTERS.take(), initial(&viewport));
     }
 
     encoder.finish(&render_context);
@@ -2469,7 +2544,7 @@ mod tests {
       },
       RenderCommand::BeginRenderPassTo {
         render_pass: pass_id,
-        viewport: viewport.clone(),
+        viewport: viewport_small.clone(),
         destination: command::RenderDestination::Offscreen(offscreen_id),
       },
       RenderCommand::SetPipeline {
@@ -2502,7 +2577,7 @@ mod tests {
       &mut render_context,
       &commands,
       pipeline_id,
-      viewport.clone(),
+      viewport_small.clone(),
     );
     // An upload needs exactly one handoff, even if rendering exits
     // before encoding a pass. Check both native upload entry points.
