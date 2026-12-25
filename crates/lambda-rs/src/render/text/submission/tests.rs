@@ -349,3 +349,27 @@ fn skips_unavailable_frames_and_retains_the_device_atlas() {
   assert!(!renderer.try_render(commands).unwrap());
   assert!(pixels(&renderer, 0) == first);
 }
+
+/// Keeps saturated exterior samples clear below four pixels per em.
+///
+/// # Panics
+/// Fails if the center of a tiny hollow fallback box receives coverage
+/// or its border disappears. The box center lies on a pixel center.
+#[test]
+fn minified_fields_leave_empty_samples_transparent() {
+  let Some(mut renderer) = context(1) else {
+    return;
+  };
+  let font = Font::from_bytes(font_fixture!("latin-cff.otf")).unwrap();
+  let layout = TextLayoutBuilder::new(&FontFamily::new(&font), 2.0)
+    .build("漢")
+    .unwrap();
+  assert_eq!(layout.missing_ranges().len(), 1);
+  let draw =
+    TextDraw::screen(&layout, [9.5, 9.5]).with_technique(TextTechnique::Sdf);
+  assert!(!renderer.try_render(list(0, draw)).unwrap());
+  let image = pixels(&renderer, 0);
+  let alpha = |column: usize| image[4 * (10 * 256 + column) + 3];
+  assert!(alpha(9) > 0);
+  assert_eq!(alpha(10), 0);
+}

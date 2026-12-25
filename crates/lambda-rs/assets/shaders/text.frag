@@ -13,7 +13,9 @@ void main() {
   // Both world and screen transforms preserve uniform scale. Rotation
   // changes the direction of a screen pixel while preserving its length.
   vec2 extent = vec2(textureSize(sampler2D(atlas_page, page_sampler), 0));
-  float texels_per_pixel = max(length(dFdx(coordinates * extent)), 1e-6);
+  // The field saturates eight texels from the contour. A wider filter
+  // would turn even saturated exterior samples partially opaque.
+  float texels_per_pixel = clamp(length(dFdx(coordinates * extent)), 1e-6, 16.0);
   float distance_pixels = (value - 0.5) * 16.0 / texels_per_pixel;
   float coverage = technique == 0u
     ? value : clamp(0.5 + distance_pixels, 0.0, 1.0);
