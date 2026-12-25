@@ -18,23 +18,18 @@ defaults:
 
 jobs:
   build_and_test:
-    name: Build lambda-rs on ${{ matrix.os }} with features ${{ matrix.features }}.
+    name: Build lambda-rs on ${{ matrix.os }} (${{ matrix.configuration }})
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            features: "lambda-rs/with-vulkan"
-          - os: ubuntu-latest
-            features: "lambda-rs/with-vulkan,lambda-rs/audio-output-device"
-          - os: windows-latest
-            features: "lambda-rs/with-dx12"
-          - os: windows-latest
-            features: "lambda-rs/with-dx12,lambda-rs/audio-output-device"
-          - os: macos-latest
-            features: "lambda-rs/with-metal"
-          - os: macos-latest
-            features: "lambda-rs/with-metal,lambda-rs/audio-output-device"
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        configuration: [default, full]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      LAMBDA_TEST_EXPECT_PROFILING: ${{ matrix.configuration == 'full' && 'enabled' || 'disabled' }}
 
     steps:
       - name: Checkout Repository
@@ -46,8 +41,14 @@ jobs:
       - name: Install the workspace Rust toolchain
         run: rustup toolchain install --no-self-update
 
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
       - name: Cache cargo builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.configuration }}
 
       - name: Run the projects setup.
         run: ./scripts/setup.sh --within-ci true
@@ -63,7 +64,7 @@ jobs:
             libvulkan-dev libvulkan1 mesa-vulkan-drivers vulkan-tools
 
       - name: Install Linux deps for audio
-        if: ${{ matrix.os == 'ubuntu-latest' && contains(matrix.features, 'lambda-rs/audio-output-device') }}
+        if: ${{ matrix.os == 'ubuntu-latest' && matrix.configuration == 'full' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -74,6 +75,10 @@ jobs:
         run: |
           python3 -B scripts/configure_vulkan_ci.py
           vulkaninfo --summary || true
+          echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
+          if [[ $(python -B -c 'from scripts.profiler_matrix import vulkan_test_arguments; print(bool(vulkan_test_arguments()))') == True ]]; then
+            echo "RUST_TEST_THREADS=1" >> "$GITHUB_ENV"
+          fi
 
       # Windows runners already include the required toolchain for DX12 builds.
 
@@ -82,33 +87,27 @@ jobs:
           rustup component add rustfmt --toolchain nightly-2025-09-26
           cargo +nightly-2025-09-26 fmt --all --check
 
-      - name: Build workspace
-        if: ${{ contains(matrix.features, 'lambda-rs/audio-output-device') }}
-        run: cargo build --workspace --bins --features ${{ matrix.features }}
-
-      - name: Build workspace (exclude audio tools)
-        if: ${{ !contains(matrix.features, 'lambda-rs/audio-output-device') }}
+      - name: Select and verify Cargo features
+        id: features
+        env:
+          CONFIGURATION: ${{ matrix.configuration }}
         run: |
-          cargo build --workspace \
-            --exclude lambda-audio-tool \
-            --exclude lambda-demos-audio \
-            --bins \
-            --features ${{ matrix.features }}
+          python -B scripts/test_ci_features.py
+          workspace=$(python -B scripts/ci_features.py --scope workspace --configuration "$CONFIGURATION" --verify)
+          engine=$(python -B scripts/ci_features.py --scope engine --configuration "$CONFIGURATION" --verify)
+          printf 'workspace=%s\nengine=%s\n' "$workspace" "$engine" >> "$GITHUB_OUTPUT"
 
-      - name: Build examples (lambda-rs)
-        run: cargo build -p lambda-rs --examples --features ${{ matrix.features }}
-
-      - name: Test workspace
-        if: ${{ contains(matrix.features, 'lambda-rs/audio-output-device') }}
-        run: cargo test --workspace --features ${{ matrix.features }}
-
-      - name: Test workspace (exclude audio tools)
-        if: ${{ !contains(matrix.features, 'lambda-rs/audio-output-device') }}
+      - name: Build and test workspace
+        env:
+          WORKSPACE_ARGUMENTS: ${{ steps.features.outputs.workspace }}
+          ENGINE_ARGUMENTS: ${{ steps.features.outputs.engine }}
         run: |
-          cargo test --workspace \
-            --exclude lambda-audio-tool \
-            --exclude lambda-demos-audio \
-            --features ${{ matrix.features }}
+          read -r -a workspace_arguments <<< "$WORKSPACE_ARGUMENTS"
+          read -r -a engine_arguments <<< "$ENGINE_ARGUMENTS"
+          cargo build --locked --workspace --bins "${workspace_arguments[@]}"
+          cargo build --locked -p lambda-rs --examples "${engine_arguments[@]}"
+          cargo test --locked --workspace "${workspace_arguments[@]}"
+          cargo clippy --locked --workspace --all-targets "${workspace_arguments[@]}" -- -D warnings
 
   notify-build:
     name: Notify build status

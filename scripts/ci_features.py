@@ -84,7 +84,7 @@ def cargo_arguments(scope, configuration, inventory=None, system=None):
 
 
 def resolved_features(listing):
-    """Read package features from Cargo's normal dependency tree."""
+    """Read package features from Cargo's dependency tree."""
     resolved = {}
     for line in listing.splitlines():
         if not line:
@@ -104,7 +104,7 @@ def verify(inventory, scope, configuration, system=None, target=None):
         arguments.extend(["--target", target])
     tree = subprocess.check_output(
         ["cargo", "tree", "--locked", *packages, *arguments,
-         "--edges", "normal", "--prefix", "none", "--format", "{p}|{f}"],
+         "--edges", "normal,build,dev", "--prefix", "none", "--format", "{p}|{f}"],
         encoding="utf-8",
     )
     resolved = resolved_features(tree)
@@ -152,7 +152,8 @@ def main():
     inventory = cargo_inventory()
     if options.verify:
         verify(inventory, options.scope, options.configuration, options.system, options.target)
-    print(" ".join(cargo_arguments(options.scope, options.configuration, inventory, options.system)))
+    arguments = cargo_arguments(options.scope, options.configuration, inventory, options.system)
+    print(" ".join(arguments), end="")
 
 
 if __name__ == "__main__":
