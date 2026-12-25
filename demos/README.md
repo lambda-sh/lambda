@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-22T21:46:00Z"
-version: "0.4.4"
+last_updated: "2026-12-25T20:56:17Z"
+version: "0.4.10"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "c65ec6aac41ba32aae2e43a0377c62886a910a65"
+repo_commit: "4036bb2050584dbf46b25a0c174b9a603a2cb3d7"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -215,6 +215,54 @@ the simulation runs. Motion and contacts stay in world units.
   wait for the ball to settle and change color. Check the terminal for
   `Collision Started`. Press Space to launch it and verify `Collision Ended`.
 
+### GPU text and picking
+
+Run [North Harbor](render/src/bin/text_rendering.rs) to compare screen
+labels, an upright player name anchored to the map, and a street name that
+rotates and scales with its road.
+
+```sh
+cargo run -p lambda-demos-render --features text --bin text_rendering
+```
+
+The `lambda-demos-render` alias `text` forwards `lambda-rs/text` and
+enables this binary. It defaults to off in debug and release. The demo
+loads its fonts once, retains layouts, and allocates glyph pages on demand.
+It renders one full-size offscreen image and samples it for both views.
+The demo chooses its own display scale. Each screen label uses physical
+pixels for its origin and the selected scale for its size. A click in the
+inset maps back into the offscreen image before hit testing. See the
+[rendering guide](../docs/rendering.md#placement-and-picking) to apply
+the same convention to your own layouts.
+
+Run `git lfs pull` in a source checkout to fetch the original font files.
+North Harbor first looks for `assets/fonts` beside its executable. If
+that directory is absent, it uses [the demo assets](render/assets/fonts)
+in the checkout. For a standalone copy, place the 13 TrueType files,
+notices, licenses and checksums from that directory in `assets/fonts`
+beside the binary. The [font inventory](render/assets/fonts/SOURCES.txt)
+lists the sources. Only tests and benchmarks use the reduced fonts in
+`fixtures`.
+
+- Press `F` or Right Arrow to cycle through Noto Sans, OpenMono, Gohufont,
+  Geist Pixel Square, Grid, Circle, Triangle, Line, and Datatype. Left
+  Arrow steps back. Both directions wrap around. The header names the
+  active face and shows a large `Aa` when space permits.
+- Compare Hello World in the bold faces of Noto Sans, OpenMono and
+  Gohufont. The five Geist Pixel shapes use separate regular faces.
+  Datatype uses its default weight. Arabic stays in Noto Sans Arabic.
+- Drag across the Arabic and Latin radio message in either view. Both
+  copies show the same caret and selection. Narrow the window to wrap
+  the message. The panel clips any lines that no longer fit.
+- Compare the literal source with the Spans and Markup rows. Both show
+  a larger `Café` and a cyan `7` in every family.
+  Press `S` to cycle through 1×, 1.5× and 2× scale. Enlarge
+  the window if the panel clips the controls at higher scales.
+- Press `1` for automatic selection, `2` for bitmap coverage or `3` for
+  signed distance fields. Watch the outlines of the moving street name.
+- Press Space to pause or resume the 960-update camera route and `R` to
+  reset its view. The live counter continues while the camera is paused.
+
 ### 2D camera
 
 The [camera demo](render/src/bin/camera_2d.rs) draws an origin cross,
@@ -335,6 +383,13 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.10 (2026-12-25) — Use full font files and cycle all five Geist Pixel shapes.
+- 0.4.9 (2026-12-25) — Document external font loading and demo distribution.
+- 0.4.8 (2026-12-25) — Describe the demo subsets, weights and markup sample.
+- 0.4.7 (2026-12-25) — Document the North Harbor font controls and fallback.
+- 0.4.6 (2026-12-25) — Explain how North Harbor maps display and inset
+  coordinates for picking.
+- 0.4.5 (2026-12-24) — Document the text demo, controls and inset picking.
 - 0.4.4 (2026-12-22) — Document the partial attachment check and link
   the window lifecycle guide.
 

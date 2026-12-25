@@ -426,6 +426,15 @@ impl Camera2D {
     ];
   }
 
+  /// Shares the camera orientation for anchor-relative projections.
+  ///
+  /// # Returns
+  /// World-space unit direction of screen right in double precision.
+  #[cfg(feature = "text-rendering")]
+  pub(super) fn right_axis(&self) -> [f64; 2] {
+    return self.right;
+  }
+
   /// Projects a world point to physical target pixels.
   ///
   /// # Arguments

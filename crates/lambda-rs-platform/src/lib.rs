@@ -16,6 +16,8 @@ pub mod process_memory;
 pub mod rand;
 pub mod shader;
 pub mod stack;
+#[cfg(feature = "text-shaping")]
+pub mod text;
 pub mod time;
 #[cfg(feature = "wgpu")]
 pub mod wgpu;

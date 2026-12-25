@@ -26,15 +26,15 @@ jobs:
           - os: ubuntu-latest
             features: "lambda-rs/with-vulkan"
           - os: ubuntu-latest
-            features: "lambda-rs/with-vulkan,lambda-rs/audio-output-device"
+            features: "lambda-rs/with-vulkan,lambda-rs/audio-output-device,lambda-rs/text,lambda-rs-platform/text,lambda-demos-render/text"
           - os: windows-latest
             features: "lambda-rs/with-dx12"
           - os: windows-latest
-            features: "lambda-rs/with-dx12,lambda-rs/audio-output-device"
+            features: "lambda-rs/with-dx12,lambda-rs/audio-output-device,lambda-rs/text,lambda-rs-platform/text,lambda-demos-render/text"
           - os: macos-latest
             features: "lambda-rs/with-metal"
           - os: macos-latest
-            features: "lambda-rs/with-metal,lambda-rs/audio-output-device"
+            features: "lambda-rs/with-metal,lambda-rs/audio-output-device,lambda-rs/text,lambda-rs-platform/text,lambda-demos-render/text"
 
     steps:
       - name: Checkout Repository
@@ -95,12 +95,24 @@ jobs:
             --bins \
             --features ${{ matrix.features }}
 
-      - name: Build examples (lambda-rs)
-        run: cargo build -p lambda-rs --examples --features ${{ matrix.features }}
+      - name: Build examples
+        run: |
+          cargo build --locked -p lambda-rs -p lambda-demos-render \
+            --examples --features ${{ matrix.features }}
+
+      - name: Verify demo and test fonts
+        if: runner.os == 'Linux' && contains(matrix.features, 'lambda-rs/text')
+        working-directory: demos/render/assets/fonts
+        run: |
+          sha256sum -c SHA256SUMS
+          cd fixtures
+          sha256sum -c SHA256SUMS
 
       - name: Test workspace
         if: ${{ contains(matrix.features, 'lambda-rs/audio-output-device') }}
-        run: cargo test --workspace --features ${{ matrix.features }}
+        env:
+          LAMBDA_REQUIRE_GPU_ADAPTER: "1"
+        run: cargo test --locked --workspace --features ${{ matrix.features }}
 
       - name: Test workspace (exclude audio tools)
         if: ${{ !contains(matrix.features, 'lambda-rs/audio-output-device') }}

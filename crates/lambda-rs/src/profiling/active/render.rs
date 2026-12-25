@@ -42,6 +42,24 @@ pub(super) const COUNTERS: &[(&str, &str, Aggregation)] = &[
   ("render.draws", "count", Aggregation::Sum),
   ("render.instances", "count", Aggregation::Sum),
   ("render.failed_lists", "count", Aggregation::Sum),
+  #[cfg(feature = "text-rendering")]
+  ("render.text.layouts", "count", Aggregation::Sum),
+  #[cfg(feature = "text-rendering")]
+  ("render.text.misses", "count", Aggregation::Sum),
+  #[cfg(feature = "text-rendering")]
+  ("render.text.rasterizations", "count", Aggregation::Sum),
+  #[cfg(feature = "text-rendering")]
+  ("render.text.fields", "count", Aggregation::Sum),
+  #[cfg(feature = "text-rendering")]
+  ("render.text.evictions", "count", Aggregation::Sum),
+  #[cfg(feature = "text-rendering")]
+  ("render.text.glyph_bytes", "bytes", Aggregation::Sum),
+  #[cfg(feature = "text-rendering")]
+  ("render.text.instance_bytes", "bytes", Aggregation::Sum),
+  #[cfg(feature = "text-rendering")]
+  ("render.text.atlas_bytes", "bytes", Aggregation::Maximum),
+  #[cfg(feature = "text-rendering")]
+  ("render.text.scratch_bytes", "bytes", Aggregation::Maximum),
   #[cfg(feature = "profiling-render-errors")]
   ("render.backend_checks", "count", Aggregation::Sum),
   #[cfg(feature = "profiling-render-errors")]
@@ -235,6 +253,63 @@ pub(crate) fn acquisition(retry: bool) {
       );
     }
   });
+}
+
+/// Counts a completed layout where it was built, including before a frame.
+#[cfg(feature = "text-rendering")]
+pub(crate) fn text_layout() {
+  active(|state| {
+    state.emit(
+      Stream::Render,
+      "render.text.layouts",
+      state.now(),
+      Payload::Counter(1.0),
+    );
+  });
+}
+
+/// Work already performed for a list, independent of queue acceptance.
+#[cfg(feature = "text-rendering")]
+#[derive(Default)]
+pub(crate) struct TextWork {
+  /// Unique nonresident image keys after clipping and deduplication.
+  pub(crate) misses: usize,
+  /// Masks generated, including the sources of distance fields.
+  pub(crate) rasterizations: usize,
+  /// Distance conversions completed from a generated mask.
+  pub(crate) fields: usize,
+  /// Previously resident entries actually removed on commit or recovery.
+  pub(crate) evictions: usize,
+  /// Single-channel image bytes queued including all four gutters.
+  pub(crate) glyph_bytes: usize,
+  /// Bytes of visible instances initialized or updated by this list.
+  pub(crate) instance_bytes: usize,
+  /// Current allocated page bytes across both techniques.
+  pub(crate) atlas_bytes: usize,
+  /// Reserved text planning and upload payload, excluding allocator metadata.
+  pub(crate) scratch_bytes: usize,
+}
+
+#[cfg(feature = "text-rendering")]
+impl TextWork {
+  /// Reports one observation per counter without emitting per-glyph events.
+  pub(crate) fn record(self) {
+    active(|state| {
+      let time = state.now();
+      for (name, value) in [
+        ("render.text.misses", self.misses),
+        ("render.text.rasterizations", self.rasterizations),
+        ("render.text.fields", self.fields),
+        ("render.text.evictions", self.evictions),
+        ("render.text.glyph_bytes", self.glyph_bytes),
+        ("render.text.instance_bytes", self.instance_bytes),
+        ("render.text.atlas_bytes", self.atlas_bytes),
+        ("render.text.scratch_bytes", self.scratch_bytes),
+      ] {
+        state.emit(Stream::Render, name, time, Payload::Counter(value as f64));
+      }
+    });
+  }
 }
 
 /// Every attempted draw starts as rejected. The successful path classifies

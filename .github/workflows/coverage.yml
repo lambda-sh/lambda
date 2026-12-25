@@ -41,7 +41,7 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov@0.9.4
 
       - name: Install Linux deps for winit/wgpu
         run: |
@@ -64,26 +64,20 @@ jobs:
 
       - name: Generate full coverage JSON
         run: |
-          cargo llvm-cov --workspace \
+          cargo llvm-cov --locked --workspace \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
             --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
-            --features lambda-rs/with-vulkan,lambda-rs/audio-output-device \
+            --features lambda-rs/with-vulkan,lambda-rs/audio-output-device,lambda-rs/text,lambda-rs-platform/text \
             --json \
             --output-path coverage.json
+          jq -e '.data[0].totals.lines.count > 0' coverage.json
 
       - name: Generate HTML coverage report
         run: |
-          cargo llvm-cov --workspace \
-            --exclude lambda-demos-audio \
-            --exclude lambda-demos-minimal \
-            --exclude lambda-demos-profiler \
-            --exclude lambda-demos-render \
-            --features lambda-rs/with-vulkan,lambda-rs/audio-output-device \
-            --html \
-            --output-dir coverage-html \
-            --no-run
+          cargo llvm-cov report --workspace --html --output-dir coverage-html
+          test -s coverage-html/html/index.html
 
       - name: Get changed files in PR
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository

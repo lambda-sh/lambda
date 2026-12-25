@@ -244,7 +244,12 @@ impl Prepared {
     let device = context.gpu().platform();
     #[cfg(feature = "profiling-render")]
     let phase = CheckedPhase::begin("render.submit", device);
-    let accepted = device.submit(std::iter::once(self.buffer));
+    #[cfg(all(test, lambda_text_fixtures, feature = "text-rendering"))]
+    let rejected =
+      super::text::recovery::take(super::text::recovery::Fault::Submission);
+    #[cfg(not(all(test, lambda_text_fixtures, feature = "text-rendering")))]
+    let rejected = false;
+    let accepted = !rejected && device.submit(std::iter::once(self.buffer));
     #[cfg(feature = "profiling-render")]
     phase.finish()?;
     if !accepted {
@@ -617,6 +622,32 @@ impl<'pass> RenderPassEncoder<'pass> {
       crate::profiling::render::operation("render.command.set_scissor");
     let (x, y, width, height) = viewport.scissor_u32();
     self.pass.set_scissor_rect(x, y, width, height);
+  }
+
+  /// Restores the caller's scissor and forgets bindings replaced by text.
+  ///
+  /// The text pipeline never changes the viewport or stencil reference.
+  /// Its empty immediate layout makes the next layout start from zero.
+  ///
+  /// # Arguments
+  /// - `scissor` - Active target rectangle before the first text run.
+  #[cfg(feature = "text-rendering")]
+  pub(super) fn finish_text(&mut self, scissor: &Viewport) {
+    self.set_scissor(scissor);
+    #[cfg(any(
+      debug_assertions,
+      feature = "render-validation-encoder",
+      feature = "render-validation-instancing"
+    ))]
+    {
+      self.current_pipeline = None;
+    }
+    #[cfg(any(debug_assertions, feature = "render-validation-instancing"))]
+    self.bound_vertex_slots.clear();
+    #[cfg(any(debug_assertions, feature = "render-validation-encoder"))]
+    {
+      self.bound_index_buffer = None;
+    }
   }
 
   /// Set the stencil reference value.

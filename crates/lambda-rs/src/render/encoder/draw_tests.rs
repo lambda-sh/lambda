@@ -86,6 +86,8 @@ fn context() -> RenderContext {
     bind_groups: vec![],
     buffers: vec![],
     seen_error_messages: Default::default(),
+    #[cfg(feature = "text-rendering")]
+    text: Default::default(),
   };
 }
 
