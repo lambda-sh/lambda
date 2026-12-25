@@ -3,13 +3,13 @@ title: "GPU Text Rendering and Layout"
 document_id: "rendering-text-2026-12-22"
 status: "draft"
 created: "2026-12-22T21:12:12Z"
-last_updated: "2026-12-24T19:38:51Z"
-version: "0.1.6"
+last_updated: "2026-12-25T02:31:30Z"
+version: "0.1.7"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "9752400bd3b6d4326566cc3b49567948ac1c2eb9"
+repo_commit: "b9d41aa7bc02548a32d548febba0e90006469c36"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "text", "ui"]
@@ -1039,24 +1039,45 @@ cargo clippy -p lambda-rs --all-targets --features text -- -D warnings
 cargo test --workspace
 ```
 
-Verify test discovery and record skipped hardware cases. The current
-[build matrix](../../../.github/workflows/compile_lambda_rs.yml)
-and [coverage workflow](../../../.github/workflows/coverage.yml) do not
-select these new flags. Include text-enabled jobs and retain the disabled
-checks when implementing the feature.
+The [build matrix](../../../.github/workflows/compile_lambda_rs.yml)
+checks text test discovery and requires an adapter for readback.
+The [coverage workflow](../../../.github/workflows/coverage.yml) combines
+the default and text-enabled builds in one workspace report.
 
 ### Benchmark checks
 
-Run the proposed `text_rendering` benchmark separately for the control,
-timing and allocation measurements. Use the same fonts, content, visible
-counts, camera path, resolution, scale and cache limits in each build.
+**Local iteration.** Run the affected workload during development.
+Omit `--workload redraw` to run all 12 cases.
 
 ```sh
-cargo bench -p lambda-rs --bench text_rendering --features text
+cargo bench -p lambda-rs --bench text_rendering --features text -- \
+  --workload redraw
+```
+
+The default discards 32 warmup frames and measures 256 intervals,
+enough to cover a full camera path. Resize discards 10 frames and
+measures 32 intervals, rebuilding the 10,000-glyph panel 16 times at
+each width. A cold subtitle always measures one first presentation.
+Use `--warmup` and `--frames` to adjust local steady runs.
+
+Check work counts and use local medians to identify changes worth
+investigating. A short run provides few observations in the slowest
+1% of frames. Its percentiles cannot establish a timing regression.
+The driver labels these reports `local` and `--compare` rejects them.
+
+**Reference measurements.** Pass `--baseline` to use the fixed sample
+counts below. Run the control, timing and allocation builds separately
+with the same fonts, content, visible counts, camera path, resolution,
+scale and cache limits. Supply `--hardware`, `--driver` and `--backend`
+after Cargo's `--` separator when saving recordings for comparison.
+
+```sh
+cargo bench -p lambda-rs --bench text_rendering --features text -- --baseline
 cargo bench -p lambda-rs --bench text_rendering \
-  --features text,profiling-runtime,profiling-render,profiling-gpu
+  --features text,profiling-runtime,profiling-render,profiling-gpu -- \
+  --baseline
 cargo bench -p lambda-rs --bench text_rendering \
-  --features text,profiling-render,profiling-allocation-scopes
+  --features text,profiling-render,profiling-allocation-scopes -- --baseline
 ```
 
 - **Visibility.** Subscribe to `EventMask::WINDOW` in every build. From
@@ -1141,6 +1162,8 @@ can supply the placement view directly. Neither requires a widget tree.
 
 ## Changelog
 
+- 2026-12-25 (v0.1.7) — Separate local benchmark runs from fixed-length
+  references and describe workspace coverage.
 - 2026-12-24 (v0.1.6) — Specify window occlusion delivery and reject hidden
   benchmark runs across build configurations.
 - 2026-12-24 (v0.1.5) — Define fractional bitmap scale for both culling

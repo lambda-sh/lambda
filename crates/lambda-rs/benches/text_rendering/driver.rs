@@ -59,10 +59,18 @@ use super::{
   },
 };
 
-/// One warmed reference contains this many complete presentation intervals.
-const INTERVALS: usize = 10_000;
-/// Presentations discarded before the session opens.
-const WARMUP: usize = 256;
+/// Complete presentation intervals required for a steady baseline.
+pub(super) const BASELINE_INTERVALS: usize = 10_000;
+/// Presentations discarded before recording a steady baseline.
+pub(super) const BASELINE_WARMUP: usize = 256;
+/// Cover one complete camera trajectory in a local run.
+const LOCAL_INTERVALS: usize = 256;
+/// Exercise all counter digits and one pressure cycle before recording.
+const LOCAL_WARMUP: usize = 32;
+/// Measure both expensive chat widths sixteen times each.
+const RESIZE_INTERVALS: usize = 32;
+/// Exercise both chat widths five times before local measurement.
+const RESIZE_WARMUP: usize = 10;
 /// Named GPU pass containing only the selected text workload.
 pub(super) const PASS: &str = "text-benchmark";
 
@@ -98,6 +106,8 @@ struct Settings {
   workload: Option<Workload>,
   /// Stable name used in recordings.
   name: String,
+  /// True when the caller requested a full reference run.
+  baseline: bool,
   /// Presentations before recording begins.
   warmup: usize,
   /// Number of completed start-to-start intervals.
@@ -124,17 +134,22 @@ impl Settings {
   /// The requested suite or a single isolated workload.
   ///
   /// # Errors
-  /// Rejects unknown options, absent arguments and unsupported limits.
+  /// Rejects unknown options, absent arguments, unsupported limits and
+  /// attempts to override the fixed baseline measurement boundaries.
   fn parse(arguments: &[String]) -> Result<Self, Box<dyn Error>> {
     let mut options = Self {
-      frames: INTERVALS,
-      warmup: WARMUP,
       pages: 16,
       ..Self::default()
     };
+    let mut frames = None;
+    let mut warmup = None;
     let mut check_allocations = false;
     let mut arguments = arguments.iter().map(String::as_str);
     while let Some(key) = arguments.next() {
+      if key == "--baseline" {
+        options.baseline = true;
+        continue;
+      }
       if key == "--check-allocations" {
         check_allocations = true;
         continue;
@@ -157,8 +172,8 @@ impl Settings {
           );
           options.name = value.into();
         }
-        "--frames" => options.frames = value.parse()?,
-        "--warmup" => options.warmup = value.parse()?,
+        "--frames" => frames = Some(value.parse()?),
+        "--warmup" => warmup = Some(value.parse()?),
         "--pages" => options.pages = value.parse()?,
         "--hardware" => options.hardware = Some(value.into()),
         "--driver" => options.driver = Some(value.into()),
@@ -176,8 +191,22 @@ impl Settings {
         _ => return Err(format!("unknown argument {key}").into()),
       }
     }
-    if !(1..=INTERVALS).contains(&options.frames)
-      || !(10..=WARMUP).contains(&options.warmup)
+
+    if options.baseline && (frames.is_some() || warmup.is_some()) {
+      return Err("use --baseline without --frames or --warmup".into());
+    }
+    let (discarded, measured) = if options.baseline {
+      (BASELINE_WARMUP, BASELINE_INTERVALS)
+    } else if options.workload == Some(Workload::Resize) {
+      (RESIZE_WARMUP, RESIZE_INTERVALS)
+    } else {
+      (LOCAL_WARMUP, LOCAL_INTERVALS)
+    };
+    options.frames = frames.unwrap_or(measured);
+    options.warmup = warmup.unwrap_or(discarded);
+
+    if !(1..=BASELINE_INTERVALS).contains(&options.frames)
+      || !(10..=BASELINE_WARMUP).contains(&options.warmup)
       || !matches!(options.pages, 8 | 16 | 32)
     {
       return Err(
@@ -719,6 +748,11 @@ pub(super) fn run(mut arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     SEGMENTATION_DATA_VERSION,
   };
   let display = settings.display.as_ref().ok_or("no resolution")?;
+  output["purpose"] = json!(if settings.baseline {
+    "baseline"
+  } else {
+    "local"
+  });
   #[cfg(feature = "profiling-allocation-scopes")]
   {
     output["allocations"] = super::allocation::measure(
@@ -832,17 +866,18 @@ fn missing_presentations_and_intervals_cannot_shorten_a_run() {
   assert!(results.validate(&settings).is_err());
 }
 
-/// Confirms the default benchmark scale and rejects unusable options.
+/// Checks the local cycle lengths, cold setup and invalid limits.
 ///
 /// # Panics
 /// Panics when setup accepts invalid options or changes measured boundaries.
 #[test]
 fn cold_and_steady_inputs_have_distinct_measurement_boundaries() {
   let steady = Settings::parse(&["--bench".into()]).unwrap();
-  assert_eq!(
-    (steady.warmup, steady.frames, steady.pages),
-    (256, 10_000, 16)
-  );
+  assert_eq!((steady.warmup, steady.frames, steady.pages), (32, 256, 16));
+  assert!(!steady.baseline);
+  let resize =
+    Settings::parse(&["--workload".into(), "resize".into()]).unwrap();
+  assert_eq!((resize.warmup, resize.frames), (10, 32));
   let cold =
     Settings::parse(&["--workload".into(), "subtitle".into()]).unwrap();
   assert_eq!((cold.warmup, cold.frames), (0, 1));
@@ -857,4 +892,47 @@ fn cold_and_steady_inputs_have_distinct_measurement_boundaries() {
   ] {
     assert!(Settings::parse(&[key.into(), value.into()]).is_err());
   }
+}
+
+/// Keeps references reproducible for both single and multi-case launches.
+///
+/// # Panics
+/// Fails if a local override changes a reference or a child loses its mode.
+#[test]
+fn reference_lengths_are_fixed_regardless_of_option_order() {
+  for (name, _) in CASES {
+    let settings = Settings::parse(&[
+      "--baseline".into(),
+      "--display".into(),
+      "2160".into(),
+      "1520".into(),
+      "Immediate".into(),
+      "--workload".into(),
+      name.into(),
+    ])
+    .unwrap();
+    assert!(settings.baseline);
+    let expected = if name == "subtitle" {
+      (0, 1)
+    } else {
+      (256, 10_000)
+    };
+    assert_eq!((settings.warmup, settings.frames), expected, "{name}");
+  }
+
+  for flag in ["--frames", "--warmup"] {
+    let options = [flag.into(), "32".into(), "--baseline".into()];
+    assert!(Settings::parse(&options).is_err());
+  }
+
+  let local = Settings::parse(&[
+    "--frames".into(),
+    "4".into(),
+    "--workload".into(),
+    "resize".into(),
+    "--warmup".into(),
+    "12".into(),
+  ])
+  .unwrap();
+  assert_eq!((local.warmup, local.frames), (12, 4));
 }

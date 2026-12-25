@@ -1,6 +1,7 @@
 //! Compare saved benchmark output outside the measured loop.
 //!
-//! Pass `--compare manifest.json`. The manifest names one `workload`,
+//! Record with `--baseline`, then pass `--compare manifest.json`.
+//! The manifest names one `workload`,
 //! `metric` (for example `frame_ns`), `statistic` (`median`, `p95`, `p99`
 //! or `worst`), `tolerance_percent` and `zero_tolerance_ns`. Its `sets`
 //! array holds two independent sets of at least five `[reference, candidate]`
@@ -24,6 +25,11 @@ use std::{
 use serde_json::{
   json,
   Value,
+};
+
+use super::driver::{
+  BASELINE_INTERVALS,
+  BASELINE_WARMUP,
 };
 
 /// Summarizes raw nanoseconds without imputing missing operations.
@@ -78,21 +84,27 @@ pub(super) fn distributions(samples: &[Value]) -> Value {
 /// Comparable settings and the requested duration reconstructed from samples.
 ///
 /// # Errors
-/// Reports incomplete hardware identity, missing observations, incorrect
-/// sample counts or an allocation recording offered as a timing run.
+/// Reports local runs, incomplete hardware identity, missing observations,
+/// incorrect sample counts or allocation recordings offered as timing runs.
 pub(super) fn measurement(
   report: &Value,
   metric: &str,
   statistic: &str,
 ) -> Result<(Value, u64), String> {
+  // Older recordings lack a purpose. Their original length checks still
+  // apply. The cold subtitle has the same length in both modes.
+  if let Some(purpose) = report.get("purpose") {
+    if purpose != "baseline" {
+      return Err("comparison requires a --baseline recording".into());
+    }
+  }
   let mut settings = report["metadata"].clone();
   let rows = report["samples"].as_array().ok_or("missing samples")?;
-  let frames = if settings["workload"] == "subtitle" {
-    1
+  let (warmup, frames) = if settings["workload"] == "subtitle" {
+    (0, 1)
   } else {
-    10_000
+    (BASELINE_WARMUP, BASELINE_INTERVALS)
   };
-  let warmup = if frames == 1 { 0 } else { 256 };
   if report["complete"] != true
     || rows.len() != frames
     || settings["frames"] != frames

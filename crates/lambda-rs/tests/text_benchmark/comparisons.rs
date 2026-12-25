@@ -59,6 +59,24 @@ fn reference(cold: bool) -> Value {
   });
 }
 
+/// Rejects local timings even when their length matches a cold reference.
+///
+/// # Panics
+/// Fails if local samples enter a comparison or existing references break.
+#[test]
+fn comparisons_require_reference_measurements() {
+  let mut report = reference(true);
+  assert!(measurement(&report, "frame_ns", "median").is_ok());
+
+  report["purpose"] = json!("local");
+  assert!(measurement(&report, "frame_ns", "median").is_err());
+
+  report["purpose"] = json!("baseline");
+  assert!(measurement(&report, "frame_ns", "median").is_ok());
+  report["metadata"]["workload"] = json!("resize");
+  assert!(measurement(&report, "frame_ns", "median").is_err());
+}
+
 /// A regular two-percent hitch leaves the median unchanged and moves p99.
 ///
 /// # Panics

@@ -1,5 +1,7 @@
-//! Run all text workloads in independent processes or select one with
-//! `--workload redraw`. Short runs via `--frames 4` are smoke checks only.
+//! Run a short local suite or select one case with `--workload redraw`.
+//! Local runs check work counts and give rough timings. Pass `--baseline`
+//! for the full reference workload before comparing saved measurements.
+//! Use `--frames` and `--warmup` to customize a local run.
 //! Pin the reference machine with `--hardware`, `--driver` and `--backend`.
 //! Save standard output as JSON Lines. Use `--check-allocations` with the
 //! allocation build to isolate warm redraws. See `comparison` for paired
