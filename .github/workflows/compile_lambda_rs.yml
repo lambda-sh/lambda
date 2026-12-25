@@ -76,9 +76,6 @@ jobs:
           python3 -B scripts/configure_vulkan_ci.py
           vulkaninfo --summary || true
           echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
-          if [[ $(python -B -c 'from scripts.profiler_matrix import vulkan_test_arguments; print(bool(vulkan_test_arguments()))') == True ]]; then
-            echo "RUST_TEST_THREADS=1" >> "$GITHUB_ENV"
-          fi
 
       # Windows runners already include the required toolchain for DX12 builds.
 
@@ -94,18 +91,15 @@ jobs:
         run: |
           python -B scripts/test_ci_features.py
           workspace=$(python -B scripts/ci_features.py --scope workspace --configuration "$CONFIGURATION" --verify)
-          engine=$(python -B scripts/ci_features.py --scope engine --configuration "$CONFIGURATION" --verify)
-          printf 'workspace=%s\nengine=%s\n' "$workspace" "$engine" >> "$GITHUB_OUTPUT"
+          python -B scripts/ci_features.py --scope engine --configuration "$CONFIGURATION" --verify > /dev/null
+          printf 'workspace=%s\n' "$workspace" >> "$GITHUB_OUTPUT"
 
       - name: Build and test workspace
         env:
           WORKSPACE_ARGUMENTS: ${{ steps.features.outputs.workspace }}
-          ENGINE_ARGUMENTS: ${{ steps.features.outputs.engine }}
         run: |
           read -r -a workspace_arguments <<< "$WORKSPACE_ARGUMENTS"
-          read -r -a engine_arguments <<< "$ENGINE_ARGUMENTS"
-          cargo build --locked --workspace --bins "${workspace_arguments[@]}"
-          cargo build --locked -p lambda-rs --examples "${engine_arguments[@]}"
+          cargo build --locked --workspace --bins --examples "${workspace_arguments[@]}"
           cargo test --locked --workspace "${workspace_arguments[@]}"
           cargo clippy --locked --workspace --all-targets "${workspace_arguments[@]}" -- -D warnings
 

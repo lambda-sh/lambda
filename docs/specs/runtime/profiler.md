@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-22T20:14:19Z"
-version: "0.1.23"
+last_updated: "2026-12-25T22:34:47Z"
+version: "0.1.24"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "29.0.0"
+wgpu_version: "31.0.1"
 shader_backend_default: "naga"
-winit_version: "0.29.15"
-repo_commit: "a546b60a6540675c3e08202237a2b942a0187f8d"
+winit_version: "0.30.13"
+repo_commit: "67303f8d45f5c3eecdee22b85130e3bd23e4bb66"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -1464,6 +1464,11 @@ on one host. Use five sets of 10,000 measured steps. Keep the sampled
 measurements, unexpected loss and changed inputs. Archive the revision,
 workload, environment and results. Hosted timing changes are advisory.
 
+Both benchmark binaries MUST enable all supported non-profiling engine
+features for the host. The measured binary MUST also enable `profiling-all`.
+Record the Cargo feature selections alongside the comparison results. Keep
+the standard runtime stream selection for these workload comparisons.
+
 Use a private texture so the timestamp check needs no desktop or visible
 surface. On Linux and Windows require the expected software adapter,
 correct pixels and positive timestamp differences around real draws.
@@ -1564,16 +1569,39 @@ Run global allocator and environment cases in separate processes.
 
 ### Build Matrix
 
-Run these checks from the workspace root. The matrix script builds
-individual features, bundles, and optional subsystem combinations
-separately to expose accidental feature coupling. The package test uses
-Python 3.12 or newer and an existing Cargo cache. It works offline.
+Run these checks from the workspace root. The compile workflow builds and
+tests the default engine and the engine with all platform-supported features
+on Linux, macOS, and Windows. The shared
+[feature selector](../../../scripts/ci_features.py) verifies the resolved
+Cargo graphs and excludes packages that activate optional engine features
+from the default workspace build. The profiling workflow checks individual
+feature graphs without repeating the workspace compilation and tests.
+
+Use Bash to run the two workspace configurations on the current host.
+
+```sh
+for configuration in default full; do
+  workspace=$(python3 -B scripts/ci_features.py --scope workspace \
+    --configuration "$configuration" --verify)
+  python3 -B scripts/ci_features.py --scope engine \
+    --configuration "$configuration" --verify > /dev/null
+  read -r -a workspace_arguments <<< "$workspace"
+  cargo build --locked --workspace --bins --examples "${workspace_arguments[@]}"
+  cargo test --locked --workspace "${workspace_arguments[@]}"
+  cargo clippy --locked --workspace --all-targets \
+    "${workspace_arguments[@]}" -- -D warnings
+done
+python3 -B scripts/profiler_matrix.py --graph-only
+```
+
+The standalone matrix script builds individual features, bundles, and
+optional subsystem combinations separately when investigating feature
+coupling. Keep the following targeted verification commands available.
+The package test uses Python 3.12 or newer and an existing Cargo cache.
+It works offline.
 
 ```sh
 cargo +nightly fmt --all
-cargo build --workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p lambda-rs --release
 cargo tree -p lambda-rs -e features
 cargo test -p lambda-rs-profiler --features record-all
@@ -1650,6 +1678,9 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-25 (v0.1.24) — Define default and full platform-specific CI
+  configurations and full-feature profiler benchmarks with matched compiled-out
+  controls and isolated Cargo graph checks.
 - 2026-12-22 (v0.1.23) — Remove historical profiling results and link
   verification requirements directly to the benchmarks and tests.
 - 2026-12-22 (v0.1.22) — Separate interactive demo verification from
