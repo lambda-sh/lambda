@@ -110,20 +110,24 @@ impl Slot {
     return self.area.size;
   }
 
-  /// Checks whether a padded write may have modified this slot.
-  ///
-  /// # Arguments
-  /// - `other` - Padded upload bounded by the same device page dimensions.
+  /// Splits a padded region into row-major words and exact texel masks.
   ///
   /// # Returns
-  /// True for a positive-area intersection on one page. Shared edges
-  /// and identical coordinates on separate pages do not overlap.
-  fn overlaps(self, other: Self) -> bool {
-    return self.page == other.page
-      && (0..2).all(|axis| {
-        self.origin()[axis] < other.origin()[axis] + other.size()[axis]
-          && other.origin()[axis] < self.origin()[axis] + self.size()[axis]
-      });
+  /// Pairs of page-local word index and occupied bits. Half-open edges
+  /// can share a word without overlapping.
+  fn words(self) -> impl Iterator<Item = (usize, u64)> {
+    let [left, top] = self.origin();
+    let [width, height] = self.size();
+    let right = left + width;
+    return (top..top + height).flat_map(move |row| {
+      (left / u64::BITS..right.div_ceil(u64::BITS)).map(move |column| {
+        let start = column * u64::BITS;
+        let end = start + u64::BITS;
+        let mask = (u64::MAX << left.saturating_sub(start))
+          & (u64::MAX >> end.saturating_sub(right));
+        return ((row * EDGE / u64::BITS + column) as usize, mask);
+      })
+    });
   }
 
   /// Computes the stable row-major slot order used to resolve eviction ties.
@@ -457,30 +461,60 @@ impl Atlas {
         }
       }
     } else if let Outcome::Uncertain { attempted } = outcome {
-      // A transfer-only flush can complete an earlier write. Later
-      // reservations and released space that no write touched stay valid.
-      for key in &self.evicted {
-        let Some(previous) = self.resident.get(key) else {
-          continue;
-        };
-        let touched = self.misses.iter().take(attempted).any(|miss| {
-          self
-            .slot(miss.key)
-            .is_some_and(|slot| previous.slot.overlaps(slot))
-        });
-        if !touched {
-          continue;
-        }
-        if let Some(item) = self.resident.remove(key) {
-          self.pages[item.slot.page].release(item.slot.area);
-        }
-      }
+      self.invalidate_writes(attempted);
     }
     self.requested.clear();
     self.misses.clear();
     self.proposed.clear();
     self.candidates.clear();
     self.evicted.clear();
+  }
+
+  /// Invalidates only old slots touched by potentially queued uploads.
+  ///
+  /// A failed submission can still flush its writes. Build a temporary
+  /// one-bit-per-texel mask only on failure, bounded by one eighth of the
+  /// atlas budget. Each write and each evicted region is visited once.
+  ///
+  /// # Arguments
+  /// - `attempted` - Prefix of the ordered upload list that could have run.
+  fn invalidate_writes(&mut self, attempted: usize) {
+    if self.evicted.is_empty() || attempted == 0 {
+      return;
+    }
+    let mut pages = vec![Vec::<u64>::new(); self.pages.len()];
+    for miss in self.misses.iter().take(attempted) {
+      let Some(slot) = self.slot(miss.key) else {
+        continue;
+      };
+      // A newly allocated page has no previous occupants.
+      let Some(words) = pages.get_mut(slot.page) else {
+        continue;
+      };
+      if words.is_empty() {
+        words.resize((EDGE * EDGE / u64::BITS) as usize, 0);
+      }
+      for (index, mask) in slot.words() {
+        words[index] |= mask;
+      }
+    }
+    for key in &self.evicted {
+      let Some(previous) = self.resident.get(key) else {
+        continue;
+      };
+      let words = &pages[previous.slot.page];
+      if words.is_empty()
+        || !previous
+          .slot
+          .words()
+          .any(|(index, mask)| words[index] & mask != 0)
+      {
+        continue;
+      }
+      if let Some(item) = self.resident.remove(key) {
+        self.pages[item.slot.page].release(item.slot.area);
+      }
+    }
   }
 }
 

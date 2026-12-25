@@ -344,3 +344,66 @@ fn benchmarks_fragmented_page_rejection() {
     );
   }
 }
+
+/// Times recovery for a full page after all but one transfer were attempted.
+///
+/// # Panics
+/// Fails if any potentially overwritten image survives or the untouched
+/// final mapping is lost. The last attempted write shares an exact edge
+/// and a mask word with that mapping.
+#[test]
+fn recovers_a_large_partial_replacement() {
+  let mut atlas = Atlas::new(1);
+  let slots = 4096;
+  let mut samples = [std::time::Duration::ZERO; 5];
+  for elapsed in &mut samples {
+    atlas
+      .plan((0..slots).map(|index| (key(index), [14; 2])))
+      .unwrap();
+    atlas.finish(Outcome::Accepted);
+    atlas
+      .plan((slots..2 * slots).map(|index| (key(index), [14; 2])))
+      .unwrap();
+    let untouched = atlas.slot(key(2 * slots - 1)).unwrap();
+    let start = std::time::Instant::now();
+    atlas.finish(Outcome::Uncertain {
+      attempted: slots as usize - 1,
+    });
+    *elapsed = start.elapsed();
+    assert_eq!(atlas.resident.len(), 1);
+    assert_eq!(atlas.resident.values().next().unwrap().slot, untouched);
+  }
+  samples.sort_unstable();
+  eprintln!("4096 slots, median recovery {:?}", samples[2]);
+}
+
+/// Compares unaligned mask edges to independent texel coordinates.
+///
+/// # Panics
+/// Fails if a shared word alters a neighbor or crosses the end of a row.
+#[test]
+fn masks_exact_padded_texels_across_word_boundaries() {
+  for (left, width) in [(0, 64), (60, 4), (61, 79), (1021, 3), (0, EDGE)] {
+    let slot = Slot {
+      page: 0,
+      area: Rectangle {
+        origin: [left, EDGE - 3],
+        size: [width, 3],
+      },
+    };
+    let mut marked = vec![0u64; (EDGE * EDGE / u64::BITS) as usize];
+    for (index, mask) in slot.words() {
+      marked[index] |= mask;
+    }
+    for row in EDGE - 4..EDGE {
+      for column in 0..EDGE {
+        let index = row * EDGE + column;
+        let word = marked[(index / u64::BITS) as usize];
+        assert_eq!(
+          word & (1 << (index % u64::BITS)) != 0,
+          row >= EDGE - 3 && (left..left + width).contains(&column)
+        );
+      }
+    }
+  }
+}
