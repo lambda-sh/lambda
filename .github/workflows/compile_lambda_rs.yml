@@ -9,6 +9,9 @@ on:
 
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 defaults:
   run:
     shell: bash
@@ -35,15 +38,16 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           lfs: true
+          persist-credentials: false
 
       - name: Install the workspace Rust toolchain
         run: rustup toolchain install --no-self-update
 
       - name: Cache cargo builds
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Run the projects setup.
         run: ./scripts/setup.sh --within-ci true
@@ -106,16 +110,28 @@ jobs:
             --exclude lambda-demos-audio \
             --features ${{ matrix.features }}
 
-      - uses: actions/setup-ruby@v1
-      - name: Send Webhook Notification for build status.
-        if: ${{ github.ref == 'refs/heads/main' }}
+  notify-build:
+    name: Notify build status
+    needs: build_and_test
+    if: ${{ !cancelled() && github.repository == 'lambda-sh/lambda' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    environment: build-notifications
+    steps:
+      - name: Send build status notification
         env:
-          JOB_STATUS: ${{ job.status }}
+          JOB_STATUS: ${{ needs.build_and_test.result }}
           WEBHOOK_URL: ${{ secrets.LAMBDA_BUILD_WEBHOOK }}
-          HOOK_OS_NAME: ${{ runner.os }}
           WORKFLOW_NAME: ${{ github.workflow }}
-          JOB_ID: ${{ github.job }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          git clone https://github.com/dhinakg/github-actions-discord-webhook.git webhook
-          bash webhook/send.sh $JOB_STATUS $WEBHOOK_URL
-        shell: bash
+          set -euo pipefail
+          if [[ -z "$WEBHOOK_URL" ]]; then
+            echo "::error::The build notification webhook is not configured."
+            exit 1
+          fi
+          jq -n --arg content "$WORKFLOW_NAME: $JOB_STATUS ($RUN_URL)" \
+            '{content: $content}' | \
+            curl --fail --silent --show-error --output /dev/null \
+              --header 'Content-Type: application/json' \
+              --data-binary @- "$WEBHOOK_URL"

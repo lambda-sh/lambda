@@ -18,6 +18,9 @@ on:
   schedule:
     - cron: "41 10 * * 5"
 
+permissions:
+  contents: read
+
 jobs:
   dependency-audit:
     name: Audit Rust dependencies
@@ -26,10 +29,14 @@ jobs:
       contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
 
       - name: Install Cargo Audit
         run: cargo install cargo-audit --version 0.23.0 --locked
@@ -42,17 +49,17 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      security-events: write
-      actions: read # only required for a private repository by github/codeql-action/upload-sarif to get the Action run status
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install the workspace Rust toolchain
         run: rustup toolchain install --no-self-update
 
       - name: Cache cargo builds
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install dependencies for converting clippy output to SARIF
         run: cargo install clippy-sarif sarif-fmt
@@ -68,13 +75,40 @@ jobs:
           cargo clippy --workspace --all-targets --all-features --message-format=json -- --cap-lints warn \
             | clippy-sarif | tee rust-clippy-results.sarif | sarif-fmt
 
-      - name: Upload analysis results to GitHub
-        uses: github/codeql-action/upload-sarif@v3
+      - name: Preserve analysis results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          sarif_file: rust-clippy-results.sarif
-          wait-for-processing: true
+          name: rust-clippy-sarif
+          path: rust-clippy-results.sarif
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Check formatting
         run: |
           rustup component add rustfmt --toolchain nightly-2025-09-26
           cargo +nightly-2025-09-26 fmt --all --check
+
+  upload-analysis:
+    name: Upload clippy analysis results
+    needs: rust-clippy-analyze
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Checkout source for SARIF fingerprints
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download analysis results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: rust-clippy-sarif
+
+      - name: Upload analysis results to GitHub
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
+        with:
+          sarif_file: rust-clippy-results.sarif
+          wait-for-processing: true
