@@ -257,9 +257,10 @@ impl RenderContext {
       depth: self.depth_format,
     };
     let storage = self.text.prepare(self.gpu.platform().text_limits())?;
-    storage
-      .try_plan(list.records().map(|record| record.map(|value| value.input)))?;
-    storage.list_length = commands.len();
+    storage.try_plan(
+      list.records().map(|record| record.map(|value| value.input)),
+      commands.len(),
+    )?;
     #[cfg(feature = "profiling-render")]
     drop(preparation);
 

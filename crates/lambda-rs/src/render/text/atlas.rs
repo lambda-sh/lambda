@@ -194,6 +194,9 @@ pub(super) struct Atlas {
   candidates: Vec<(ImageKey, Resident)>,
   /// Old mappings that may be overwritten by this plan.
   evicted: Vec<ImageKey>,
+  /// Planning payload before the most recent commit or rollback discarded it.
+  #[cfg(feature = "profiling-render")]
+  pub(super) last_scratch_bytes: usize,
 }
 
 impl Atlas {
@@ -231,10 +234,12 @@ impl Atlas {
       proposed: Vec::new(),
       candidates: Vec::new(),
       evicted: Vec::new(),
+      #[cfg(feature = "profiling-render")]
+      last_scratch_bytes: 0,
     };
   }
 
-  /// Reserves space for a complete ordered list of visible glyphs.
+  /// Exercises a standalone reservation with the same rollback as preparation.
   ///
   /// Call [`Self::finish`] once after a successful plan. On a warm list,
   /// lookups touch only requested keys and reuse the existing scratch.
@@ -249,6 +254,7 @@ impl Atlas {
   /// # Errors
   /// Rejects an outstanding plan, inconsistent dimensions, oversized images
   /// or an exhausted page budget. Failures preserve committed residency.
+  #[cfg(test)]
   pub fn plan(
     &mut self,
     images: impl IntoIterator<Item = (ImageKey, [u32; 2])>,
@@ -265,6 +271,9 @@ impl Atlas {
 
   /// Pins hits in a first pass, then places only the unique misses.
   ///
+  /// The caller finishes both success and failure paths so the profiler
+  /// can inspect temporary storage immediately before it is released.
+  ///
   /// # Arguments
   /// - `images` - Ordered requests, including duplicate keys.
   ///
@@ -273,7 +282,7 @@ impl Atlas {
   ///
   /// # Errors
   /// Reports invalid padded dimensions or insufficient unpinned space.
-  fn reserve(
+  pub(super) fn reserve(
     &mut self,
     images: impl IntoIterator<Item = (ImageKey, [u32; 2])>,
   ) -> Result<(), String> {
@@ -439,6 +448,10 @@ impl Atlas {
   /// # Arguments
   /// - `outcome` - Whether writes were accepted, impossible or uncertain.
   pub fn finish(&mut self, outcome: Outcome) {
+    #[cfg(feature = "profiling-render")]
+    {
+      self.last_scratch_bytes = self.scratch_bytes();
+    }
     if outcome == Outcome::Accepted {
       self.clock += 1;
       if !self.misses.is_empty() {
@@ -497,6 +510,14 @@ impl Atlas {
       for (index, mask) in slot.words() {
         words[index] |= mask;
       }
+    }
+    #[cfg(feature = "profiling-render")]
+    {
+      self.last_scratch_bytes += pages.capacity() * size_of::<Vec<u64>>()
+        + pages
+          .iter()
+          .map(|words| words.capacity() * size_of::<u64>())
+          .sum::<usize>();
     }
     for key in &self.evicted {
       let Some(previous) = self.resident.get(key) else {

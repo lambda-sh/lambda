@@ -342,13 +342,14 @@ impl Preparation {
     &mut self,
     inputs: impl IntoIterator<Item = BatchInput<'list>>,
   ) -> Result<(), String> {
-    return self.try_plan(inputs.into_iter().map(Ok));
+    return self.try_plan(inputs.into_iter().map(Ok), 0);
   }
 
   /// Plans validated commands and rolls back any interrupted traversal.
   ///
   /// # Arguments
   /// - `inputs` - Ordered text commands or the first invalid pass.
+  /// - `list_length` - Command count, or zero for isolated planning tests.
   ///
   /// # Returns
   /// Success when all visible instances have pinned or reserved slots.
@@ -358,13 +359,15 @@ impl Preparation {
   pub(super) fn try_plan<'list>(
     &mut self,
     inputs: impl IntoIterator<Item = Result<BatchInput<'list>, String>>,
+    list_length: usize,
   ) -> Result<(), String> {
     if self.active {
       return Err("previous text submission has not finished".into());
     }
+    self.list_length = list_length;
     let result = self.collect(inputs);
     if result.is_err() {
-      self.finish(Outcome::Unwritten);
+      self.complete(false);
     } else {
       self.active = true;
     }
@@ -429,7 +432,7 @@ impl Preparation {
       let _placement = crate::profiling::render::phase("render.text.place");
       self
         .atlas
-        .plan(self.visible.iter().map(|image| (image.key, image.size)))?;
+        .reserve(self.visible.iter().map(|image| (image.key, image.size)))?;
     }
     for (index, (image, instance)) in
       self.visible.iter().zip(&mut self.instances).enumerate()
@@ -600,6 +603,7 @@ impl Preparation {
     self.atlas.finish(outcome);
     #[cfg(feature = "profiling-render")]
     if self.list_length != 0 {
+      self.work.scratch_bytes += self.atlas.last_scratch_bytes;
       self.work.evictions = previous + added - self.atlas.resident_count();
       std::mem::take(&mut self.work).record();
     }

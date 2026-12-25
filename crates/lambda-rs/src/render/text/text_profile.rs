@@ -208,3 +208,54 @@ fn reports_peak_page_bytes_and_only_committed_evictions() {
   }
   std::fs::remove_dir_all(root).unwrap();
 }
+
+/// An oversized first list reports its peak even without a successful retry.
+///
+/// # Panics
+/// Fails on missing preparation storage, phantom uploads or leaked pages.
+#[test]
+fn records_rejected_planning_storage_before_rollback() {
+  let Some(mut renderer) = context(1) else {
+    return;
+  };
+  let _reservation = crate::profiling::render::TEST_SESSION.lock().unwrap();
+  let root = std::env::temp_dir()
+    .join(format!("lambda-text-rollback-{}", std::process::id()));
+  std::fs::create_dir(&root).unwrap();
+  let profiler = ProfilerBuilder::new()
+    .with_output_directory(&root)
+    .with_streams(&[ProfileStream::Render])
+    .build()
+    .unwrap();
+  let mut batch = TextBatch::new();
+  for _ in 0..3 {
+    let layout = label("A", 1100.0);
+    batch.push(TextDraw::screen(
+      &layout,
+      [-200.0, 480.0 - layout.lines()[0].baseline],
+    ));
+  }
+  let mut commands = list(0, TextDraw::screen(&label("A", 16.0), [0.0; 2]));
+  commands[1] = RenderCommand::DrawText { batch };
+  let recording = profiler.start().unwrap();
+  assert!(matches!(renderer.try_render(commands),
+    Err(crate::render::RenderError::Configuration(reason)) if reason.contains("no fit")
+  ));
+  recording.stop().unwrap().wait().unwrap();
+
+  let storage = renderer.text.storage.as_ref().unwrap();
+  assert!(storage.atlas.last_scratch_bytes > storage.atlas.scratch_bytes());
+  assert_eq!(storage.list_length, 0);
+  let view = profiler.snapshot().unwrap();
+  let counter =
+    |key| view.counter(key, SnapshotWindow::Cumulative).unwrap().value;
+  assert!(
+    counter("render.text.scratch_bytes")
+      >= storage.atlas.last_scratch_bytes as f64
+  );
+  assert_eq!(counter("render.text.atlas_bytes"), 0.0);
+  assert_eq!(counter("render.text.glyph_bytes"), 0.0);
+  assert_eq!(counter("render.text.evictions"), 0.0);
+  assert_eq!(counter("render.failed_lists"), 1.0);
+  std::fs::remove_dir_all(root).unwrap();
+}
