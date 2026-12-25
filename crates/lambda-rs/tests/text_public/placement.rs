@@ -155,3 +155,22 @@ fn rejects_nonfinite_and_unrepresentable_coordinates() {
   assert!(world.to_target([2.0, 2.0]).is_err());
   assert!(world.to_local([f64::MAX, 0.0]).is_err());
 }
+
+/// Verifies small offsets survive projection and picking far from the origin.
+///
+/// # Panics
+/// Panics if a short label collapses at high zoom or rotates incorrectly.
+#[test]
+fn keeps_world_offsets_relative_to_a_distant_anchor() {
+  let anchor = [1_000_000.0, -1_000_000.0];
+  for (turns, target) in [(0.0, [336.0, 244.5]), (0.25, [315.5, 256.0])] {
+    let camera = Camera2DBuilder::new()
+      .with_position(anchor[0], anchor[1])
+      .with_zoom(1000.0)
+      .with_rotation_in_turns(turns)
+      .build(&ViewportBuilder::new().build(640, 480))
+      .unwrap();
+    let world = TextDraw::world(&label(), &camera, anchor).with_scale(0.001);
+    check(&world, [16.0, 4.5], target);
+  }
+}

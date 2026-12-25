@@ -4,6 +4,7 @@ use super::*;
 use crate::{
   render::{
     camera::Camera2DBuilder,
+    text::TextDraw,
     viewport::ViewportBuilder,
   },
   text::{
@@ -198,13 +199,16 @@ fn reuses_fields_and_only_generates_a_missing_bitmap_size_once() {
     .build(&viewport)
     .unwrap();
   let source = Some((1, 34));
-  let screen = TextDraw::screen(&layout, [0.25, 1.0]);
+  let screen = TextDraw::screen(&layout, [0.25, 1.0]).projection().unwrap();
   let anchored = TextDraw::anchored(&layout, &camera, [10.0, 11.0])
     .with_tint([0.3; 4])
     .with_clip(&viewport);
   let first = ImageKey::new(&screen, source, 16.5).unwrap();
   assert_eq!(first.generation, Generation::Bitmap(17));
-  assert_eq!(first, ImageKey::new(&anchored, source, 16.5).unwrap());
+  assert_eq!(
+    first,
+    ImageKey::new(&anchored.projection().unwrap(), source, 16.5).unwrap()
+  );
   assert_ne!(first, ImageKey::new(&screen, None, 16.5).unwrap());
   assert_ne!(first, ImageKey::new(&screen, Some((1, 35)), 16.5).unwrap());
   assert_ne!(first, ImageKey::new(&screen, Some((2, 34)), 16.5).unwrap());
@@ -215,14 +219,19 @@ fn reuses_fields_and_only_generates_a_missing_bitmap_size_once() {
   assert!(ImageKey::new(&screen, source, f32::MAX).is_err());
 
   let world = TextDraw::world(&layout, &camera, [3.0, 1.0]);
-  let field = ImageKey::new(&world, source, 16.5).unwrap();
+  let field =
+    ImageKey::new(&world.projection().unwrap(), source, 16.5).unwrap();
   let bitmap = world.with_technique(TextTechnique::Bitmap);
-  let second = ImageKey::new(&bitmap, source, 16.5).unwrap();
+  let second =
+    ImageKey::new(&bitmap.projection().unwrap(), source, 16.5).unwrap();
   assert_eq!(second.generation, Generation::Bitmap(33));
   camera.set_zoom(4.0).unwrap();
   camera.set_rotation_in_turns(0.125).unwrap();
   let moved = TextDraw::world(&layout, &camera, [-8.0, 0.0]).with_scale(0.75);
-  assert_eq!(field, ImageKey::new(&moved, source, 128.0).unwrap());
+  assert_eq!(
+    field,
+    ImageKey::new(&moved.projection().unwrap(), source, 128.0).unwrap()
+  );
   assert_ne!(field, second);
 
   let mut atlas = Atlas::new(1);

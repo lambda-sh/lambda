@@ -291,26 +291,13 @@ impl TextDraw {
   /// Returns [`TextError::InvalidGeometry`] for nonfinite coordinates,
   /// nonpositive scale or a world point outside camera precision.
   pub fn to_target(&self, local: [f32; 2]) -> Result<[f64; 2], TextError> {
-    let scale = self.checked_scale()?;
-    if !local.iter().all(|value| value.is_finite()) {
-      return Err(invalid("local", "expected finite layout coordinates"));
-    }
-    let [horizontal, vertical] = local.map(|value| f64::from(value) * scale);
-    if let Placement::World(camera) = &self.placement {
-      let [left, top] = self.origin.map(f64::from);
-      let world = narrow([left + horizontal, top - vertical], "world")?;
-      return camera
-        .world_to_screen(world)
-        .map_err(|error| invalid("world", error.to_string()));
-    }
-    let [left, top] = self.upright_anchor()?;
-    return Ok([left + horizontal, top + vertical]);
+    return self.projection()?.project(local.map(f64::from));
   }
 
   /// Converts a target point for local hit testing, even outside the clip.
   ///
-  /// Camera-based world positions have the precision of [`Camera2D`].
-  /// Keep the world origin near the scene when picking fine details.
+  /// Invert offsets relative to the projected anchor so small features
+  /// remain pickable far from the world origin.
   ///
   /// # Arguments
   /// - `target` - Physical target pixels, including any viewport offset.
@@ -322,37 +309,49 @@ impl TextDraw {
   /// Returns [`TextError::InvalidGeometry`] on nonfinite input, invalid
   /// scale or an unrepresentable world or layout coordinate.
   pub fn to_local(&self, target: [f64; 2]) -> Result<[f32; 2], TextError> {
-    let scale = self.checked_scale()?;
+    let projection = self.projection()?;
     if !target.iter().all(|value| value.is_finite()) {
       return Err(invalid("target", "expected finite target coordinates"));
     }
-    let offset = if let Placement::World(camera) = &self.placement {
-      let world = camera
-        .screen_to_world(target)
-        .map_err(|error| invalid("world", error.to_string()))?;
-      let [left, top] = self.origin.map(f64::from);
-      [f64::from(world[0]) - left, top - f64::from(world[1])]
-    } else {
-      let [left, top] = self.upright_anchor()?;
-      [target[0] - left, target[1] - top]
-    };
-    return narrow(offset.map(|value| value / scale), "local");
+    let [cosine, sine] = projection.right;
+    let horizontal = (target[0] - projection.anchor[0]) / projection.pixels;
+    let vertical = (target[1] - projection.anchor[1]) / projection.pixels;
+    let local = [
+      cosine * horizontal + sine * vertical,
+      cosine * vertical - sine * horizontal,
+    ];
+    projection.validate_world(local)?;
+    return narrow(local, "local");
   }
 
-  /// Resolves the target anchor for either upright placement.
+  /// Resolves the scale, axes and anchor once for the entire draw.
   ///
   /// # Returns
-  /// Physical coordinates for the top-left corner.
+  /// A projection shared by glyph placement and coordinate queries.
   ///
   /// # Errors
-  /// Reports failure to project a world anchor.
-  fn upright_anchor(&self) -> Result<[f64; 2], TextError> {
-    return match &self.placement {
-      Placement::Screen => Ok(self.origin.map(f64::from)),
+  /// Rejects nonfinite anchors and invalid scales.
+  fn projection(&self) -> Result<Projection, TextError> {
+    let scale = self.checked_scale()?;
+    let anchor = match &self.placement {
+      Placement::Screen => self.origin.map(f64::from),
       Placement::Anchored(camera) | Placement::World(camera) => camera
         .world_to_screen(self.origin)
-        .map_err(|error| invalid("origin", error.to_string())),
+        .map_err(|error| invalid("origin", error.to_string()))?,
     };
+    let mut projection = Projection {
+      anchor,
+      right: [1.0, 0.0],
+      pixels: scale,
+      technique: self.resolved_technique(),
+      world: None,
+    };
+    if let Placement::World(camera) = &self.placement {
+      projection.right = camera.right_axis();
+      projection.pixels *= f64::from(camera.zoom());
+      projection.world = Some((self.origin.map(f64::from), scale));
+    }
+    return Ok(projection);
   }
 
   /// Checks common parameters before either coordinate conversion.
@@ -370,6 +369,57 @@ impl TextDraw {
       return Err(invalid("scale", "expected a positive finite scale"));
     }
     return Ok(f64::from(self.scale));
+  }
+}
+
+/// Uniform transform shared by a draw's glyphs, raster keys and picking.
+struct Projection {
+  /// Physical target coordinates of the layout origin.
+  anchor: [f64; 2],
+  /// Unit direction of increasing local X on the target.
+  right: [f64; 2],
+  /// Positive physical pixels per logical layout pixel.
+  pixels: f64,
+  /// Resolved image representation for this draw.
+  technique: TextTechnique,
+  /// World origin and units per layout pixel for coordinate range checks.
+  world: Option<([f64; 2], f64)>,
+}
+
+impl Projection {
+  /// Checks the camera range without rounding the projected displacement.
+  ///
+  /// # Arguments
+  /// - `local` - Offset in logical pixels.
+  ///
+  /// # Errors
+  /// Rejects world points outside the camera's finite coordinate range.
+  fn validate_world(&self, local: [f64; 2]) -> Result<(), TextError> {
+    if let Some(([left, top], scale)) = self.world {
+      narrow([left + local[0] * scale, top - local[1] * scale], "world")?;
+    }
+    return Ok(());
+  }
+
+  /// Rotates and scales a displacement before adding the target anchor.
+  ///
+  /// # Arguments
+  /// - `local` - Offset in logical pixels, positive Y down.
+  ///
+  /// # Returns
+  /// Fractional target pixels including the viewport offset.
+  ///
+  /// # Errors
+  /// Rejects nonfinite or unrepresentable layout and world coordinates.
+  fn project(&self, local: [f64; 2]) -> Result<[f64; 2], TextError> {
+    narrow(local, "local")?;
+    self.validate_world(local)?;
+    let [cosine, sine] = self.right;
+    let [horizontal, vertical] = local;
+    return Ok([
+      self.anchor[0] + (cosine * horizontal - sine * vertical) * self.pixels,
+      self.anchor[1] + (sine * horizontal + cosine * vertical) * self.pixels,
+    ]);
   }
 }
 

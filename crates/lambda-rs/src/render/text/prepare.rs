@@ -17,6 +17,7 @@ use super::{
   },
   batch::Resources,
   Placement,
+  Projection,
   TextBatch,
   TextDraw,
   TextTechnique,
@@ -492,7 +493,7 @@ impl Preparation {
     mut clip: Clip,
     draw: &TextDraw,
   ) -> Result<(), String> {
-    draw.checked_scale().map_err(|error| error.to_string())?;
+    let projection = draw.projection().map_err(|error| error.to_string())?;
     if !draw.tint.iter().all(|value| (0.0..=1.0).contains(value)) {
       return Err("tint requires finite linear components in [0, 1]".into());
     }
@@ -526,7 +527,7 @@ impl Preparation {
           )
         }
       };
-      let key = ImageKey::new(draw, identity, glyph.size)?;
+      let key = ImageKey::new(&projection, identity, glyph.size)?;
       let (resolution, spread) = match key.generation {
         Generation::Bitmap(size) => (size, 0),
         Generation::Distance { size, spread } => (size, i64::from(spread)),
@@ -538,7 +539,7 @@ impl Preparation {
       };
       let edges =
         [left - spread, top - spread, right + spread, bottom + spread];
-      let quad = project(draw, glyph, resolution, edges)?;
+      let quad = project(&projection, glyph, resolution, edges)?;
       if !clip.overlaps(quad) {
         continue;
       }
@@ -614,7 +615,7 @@ impl Preparation {
 /// Restores requested layout scale to both the bearing and image extent.
 ///
 /// # Arguments
-/// - `draw` - Captured transform, including camera zoom for world text.
+/// - `projection` - Captured transform, including camera zoom for world text.
 /// - `glyph` - Fractional baseline position and requested logical em size.
 /// - `resolution` - Integer raster or fixed field texels per em.
 /// - `edges` - Baseline-relative image edges including any field spread.
@@ -625,7 +626,7 @@ impl Preparation {
 /// # Errors
 /// Rejects coordinates that exceed layout or camera precision.
 fn project(
-  draw: &TextDraw,
+  projection: &Projection,
   glyph: &Glyph,
   resolution: u32,
   edges: [i64; 4],
@@ -636,9 +637,7 @@ fn project(
       f64::from(glyph.origin[0]) + horizontal as f64 * units,
       f64::from(glyph.origin[1]) + vertical as f64 * units,
     ];
-    return draw
-      .to_target(local.map(|value| value as f32))
-      .map_err(|error| error.to_string());
+    return projection.project(local).map_err(|error| error.to_string());
   };
   let [left, top, right, bottom] = edges;
   return Ok([

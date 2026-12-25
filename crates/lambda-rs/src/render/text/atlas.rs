@@ -18,8 +18,7 @@ use self::page::{
   EDGE,
 };
 use super::{
-  Placement,
-  TextDraw,
+  Projection,
   TextTechnique,
 };
 
@@ -50,7 +49,7 @@ impl ImageKey {
   /// Resolves the image required by one visible glyph.
   ///
   /// # Arguments
-  /// - `draw` - Placement and technique snapshot for this occurrence.
+  /// - `projection` - Resolved projection and technique for this occurrence.
   /// - `source` - Font identity and shaped index or `None` for a missing box.
   /// - `size` - Positive span size in logical pixels per em.
   ///
@@ -60,25 +59,20 @@ impl ImageKey {
   /// # Errors
   /// Rejects invalid scale, size or a bitmap resolution beyond 32 bits.
   pub fn new(
-    draw: &TextDraw,
+    projection: &Projection,
     source: Option<(u64, u16)>,
     size: f32,
   ) -> Result<Self, String> {
-    let scale = draw.checked_scale().map_err(|error| error.to_string())?;
     if !size.is_finite() || size <= 0.0 {
       return Err("expected a positive finite glyph size".into());
     }
-    let generation = if draw.resolved_technique() == TextTechnique::Sdf {
+    let generation = if projection.technique == TextTechnique::Sdf {
       Generation::Distance {
         size: FIELD_SIZE,
         spread: FIELD_SPREAD,
       }
     } else {
-      let zoom = match &draw.placement {
-        Placement::World(camera) => f64::from(camera.zoom()),
-        _ => 1.0,
-      };
-      let rounded = (f64::from(size) * scale * zoom).round().max(1.0);
+      let rounded = (f64::from(size) * projection.pixels).round().max(1.0);
       if rounded > f64::from(u32::MAX) {
         return Err(format!(
           "bitmap size {rounded} exceeds 32-bit pixels per em"
