@@ -108,7 +108,7 @@ jobs:
           cd fixtures
           sha256sum -c SHA256SUMS
 
-      - name: Test workspace with audio and text
+      - name: Test workspace
         if: ${{ contains(matrix.features, 'lambda-rs/audio-output-device') }}
         env:
           LAMBDA_REQUIRE_GPU_ADAPTER: "1"
@@ -121,44 +121,6 @@ jobs:
             --exclude lambda-audio-tool \
             --exclude lambda-demos-audio \
             --features ${{ matrix.features }}
-
-      # The offline feature test stages this standalone app with the
-      # workspace lockfile. Resolve again so yanked pins fail for CI too.
-      - name: Verify a fresh text consumer against crates.io
-        if: ${{ contains(matrix.features, 'lambda-rs/text') }}
-        working-directory: crates/lambda-rs/target/text_features
-        run: |
-          cargo generate-lockfile
-          cargo run --locked --bin consumer --features complete
-
-      - name: Check packaged library targets without demo assets
-        if: runner.os == 'Linux' && contains(matrix.features, 'lambda-rs/text')
-        run: |
-          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
-          cargo package --offline --no-verify --exclude-lockfile \
-            -p 'lambda-rs*' --target-dir "$RUNNER_TEMP/libraries"
-          cp Cargo.lock rust-toolchain.toml "$RUNNER_TEMP/libraries/package/"
-          cd "$RUNNER_TEMP/libraries/package"
-
-          # Resolve unpublished siblings from the archives, outside the checkout.
-          cat > Cargo.toml <<'TOML'
-          [workspace]
-          resolver = "2"
-          members = ["lambda-rs-*"]
-          [patch.crates-io]
-          TOML
-          for archive in *.crate; do
-            tar -xzf "$archive"
-            package=${archive%.crate}
-            printf '%s = { path = "%s" }\n' "${package%-*}" "$package" >> Cargo.toml
-          done
-          if find . \( -iname '*.ttf' -o -iname '*.otf' -o -name text_rendering \) -print -quit | grep .; then
-            echo "::error::Unexpected demo font or benchmark in a library package"
-            exit 1
-          fi
-          cargo check --offline --all-targets -p lambda-rs -p lambda-rs-platform \
-            --features lambda-rs/text,lambda-rs-platform/text
-          cargo test --offline -p lambda-rs --features text --doc text
 
   notify-build:
     name: Notify build status

@@ -3,13 +3,13 @@ title: "GPU Text Rendering and Layout"
 document_id: "rendering-text-2026-12-22"
 status: "draft"
 created: "2026-12-22T21:12:12Z"
-last_updated: "2026-12-25T22:24:11Z"
-version: "0.1.9"
+last_updated: "2026-12-25T22:38:53Z"
+version: "0.1.10"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "905802cdca3f0b8b3154c2820d5a42c555225534"
+repo_commit: "5fa12efbdb142d9d2fa2bb70abbfb30e3501c1e5"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "text", "ui"]
@@ -1079,13 +1079,11 @@ LAMBDA_REQUIRE_GPU_ADAPTER=1 cargo test --locked --workspace \
   --features lambda-rs/text,lambda-rs-platform/text,lambda-demos-render/text
 ```
 
-Each platform also resolves a fresh consumer lockfile against crates.io.
-Linux verifies the demo and fixture font checksums and compiles the
-packaged libraries, including their test targets and text examples,
-without access to the demo assets.
-
-The [coverage workflow](../../../.github/workflows/coverage.yml) combines
-the default and text-enabled builds in one workspace report.
+Linux verifies the demo and fixture font checksums. The
+[downstream feature test](../../../crates/lambda-rs/tests/text_features/mod.rs)
+builds its sample application offline using the workspace lockfile.
+The [coverage workflow](../../../.github/workflows/coverage.yml) enables
+both text libraries in the standard workspace run.
 
 ### Benchmark checks
 
@@ -1210,6 +1208,9 @@ can supply the placement view directly. Neither requires a widget tree.
 
 ## Changelog
 
+- 2026-12-25 (v0.1.10) — Document the single workspace coverage run and
+  separate [package verification](https://github.com/lambda-sh/lambda/issues/262)
+  from the text test matrix.
 - 2026-12-25 (v0.1.9) — Run text verification in the workspace test
   matrix and document the consumer and package checks.
 - 2026-12-25 (v0.1.8) — Link verified layout and drawing behavior to tests. Record

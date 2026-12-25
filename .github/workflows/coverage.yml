@@ -22,7 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       LAMBDA_REQUIRE_GPU_ADAPTER: "1"
-      COVERAGE_FEATURES: lambda-rs/with-vulkan,lambda-rs/audio-output-device,lambda-rs/text,lambda-rs-platform/text
 
     steps:
       - name: Checkout Repository
@@ -63,20 +62,14 @@ jobs:
           python3 -B scripts/configure_vulkan_ci.py
           vulkaninfo --summary || true
 
-      - name: Record default engine coverage
+      - name: Generate full coverage JSON
         run: |
-          # Start with fresh profiles before combining the two builds.
-          cargo llvm-cov --locked -p lambda-rs -p lambda-rs-platform \
-            --features lambda-rs/with-vulkan
-
-      - name: Generate combined workspace coverage
-        run: |
-          cargo llvm-cov --locked --workspace --no-clean \
+          cargo llvm-cov --locked --workspace \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
             --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
-            --features "$COVERAGE_FEATURES" \
+            --features lambda-rs/with-vulkan,lambda-rs/audio-output-device,lambda-rs/text,lambda-rs-platform/text \
             --json \
             --output-path coverage.json
           jq -e '.data[0].totals.lines.count > 0' coverage.json

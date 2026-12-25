@@ -40,9 +40,8 @@ fn cargo(directory: &Path, feature: &str, arguments: &[&str]) -> Output {
 ///
 /// Stage the sample beside the crate's build outputs to avoid writing into
 /// the test sources. Stage the fonts as application-owned assets.
-/// Seed the offline builds from the workspace lockfile. CI separately
-/// regenerates the staged consumer's lockfile against the registry to
-/// detect yanked versions that a new application cannot resolve.
+/// Seed the consumer from the workspace lockfile so every configuration
+/// uses the same cached dependencies without contacting the registry.
 ///
 /// # Panics
 /// Fails if staging, resolution or execution fails, if profiling is enabled,
