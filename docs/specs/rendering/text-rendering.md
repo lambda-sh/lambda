@@ -3,13 +3,13 @@ title: "GPU Text Rendering and Layout"
 document_id: "rendering-text-2026-12-22"
 status: "draft"
 created: "2026-12-22T21:12:12Z"
-last_updated: "2026-12-25T19:04:16Z"
-version: "0.1.8"
+last_updated: "2026-12-25T22:24:11Z"
+version: "0.1.9"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "a9439b816030bf510b655e220f3c0188abf781af"
+repo_commit: "905802cdca3f0b8b3154c2820d5a42c555225534"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "text", "ui"]
@@ -1066,16 +1066,23 @@ cargo clippy -p lambda-rs --all-targets --features text -- -D warnings
 cargo test --workspace
 ```
 
-To reproduce the [build matrix](../../../.github/workflows/compile_lambda_rs.yml)
-checks, use the [text test runner](../../../scripts/test_text.sh).
-It verifies the font hashes, requires an adapter for readback and checks
-that the expected tests ran.
+The [build matrix](../../../.github/workflows/compile_lambda_rs.yml)
+runs the engine, platform, and demo tests together on Vulkan, DirectX 12,
+and Metal. The backend-only jobs keep text disabled. To reproduce the
+full workspace test on macOS, use the following command. Substitute
+`with-vulkan` on Linux or `with-dx12` on Windows. Requiring an adapter
+makes missing GPU support fail the readback tests.
 
 ```sh
-bash scripts/test_text.sh cargo test --locked -p lambda-rs -p lambda-rs-platform \
-  --features lambda-rs/text,lambda-rs-platform/text
-cargo test -p lambda-demos-render --features text --bin text_rendering
+LAMBDA_REQUIRE_GPU_ADAPTER=1 cargo test --locked --workspace \
+  --features lambda-rs/with-metal,lambda-rs/audio-output-device \
+  --features lambda-rs/text,lambda-rs-platform/text,lambda-demos-render/text
 ```
+
+Each platform also resolves a fresh consumer lockfile against crates.io.
+Linux verifies the demo and fixture font checksums and compiles the
+packaged libraries, including their test targets and text examples,
+without access to the demo assets.
 
 The [coverage workflow](../../../.github/workflows/coverage.yml) combines
 the default and text-enabled builds in one workspace report.
@@ -1203,6 +1210,8 @@ can supply the placement view directly. Neither requires a widget tree.
 
 ## Changelog
 
+- 2026-12-25 (v0.1.9) — Run text verification in the workspace test
+  matrix and document the consumer and package checks.
 - 2026-12-25 (v0.1.8) — Link verified layout and drawing behavior to tests. Record
   local efficiency results and outstanding hardware checks.
 - 2026-12-25 (v0.1.7) — Separate local benchmark runs from fixed-length
