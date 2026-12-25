@@ -7,38 +7,12 @@ use std::{
 };
 
 use lambda::text::{
-  bundled,
   FaceStyle,
   Font,
   FontFamily,
   FontSource,
   TextError,
-  TextLayoutBuilder,
 };
-
-/// Checks the packaged files as an application would, without fallback fonts.
-///
-/// # Panics
-/// Panics if a face is missing, contains a Git LFS pointer, or cannot
-/// shape the demo's Latin characters and numbers into visible ink.
-#[test]
-fn packaged_faces_cover_demo_labels_without_fallback() {
-  for bytes in [
-    bundled::OPEN_MONO,
-    bundled::GOHUFONT,
-    bundled::GEIST_PIXEL,
-    bundled::DATATYPE,
-  ] {
-    let font = Font::from_bytes(bytes).unwrap();
-    let family = FontFamily::new(&font);
-    let label = TextLayoutBuilder::new(&family, 16.0)
-      .build("North Harbor / Alex 0123456789 [b]Café 7[/b]")
-      .unwrap();
-
-    assert!(label.missing_ranges().is_empty());
-    assert!(label.ink_bounds().is_some());
-  }
-}
 
 /// Reads both outline formats by path and from temporary application bytes.
 ///

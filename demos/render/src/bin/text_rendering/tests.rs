@@ -275,3 +275,79 @@ fn switching_fonts_reflows_all_labels_and_preserves_selection() {
     }
   }
 }
+
+/// Verifies the actual demo inputs across all five Latin families.
+///
+/// # Panics
+/// Panics if a face lacks demo characters, the markup prints literally,
+/// or its styling differs from the corresponding typed spans.
+#[test]
+fn every_face_shows_the_rich_text_example() {
+  for (name, family) in Families::load().unwrap().latin {
+    let [literal, typed, parsed] = Panel::rich_text(&family).unwrap();
+    let plain = TextLayoutBuilder::new(&family, 16.0)
+      .build("Café 7")
+      .unwrap();
+    assert!(literal.text().contains("[size=22]"));
+    assert!(literal.text().contains("[color=#00FFFF]"));
+    assert_eq!(parsed.text(), plain.text());
+    assert_eq!(parsed.text(), typed.text());
+    assert_eq!(parsed.lines(), typed.lines(), "{name}");
+    assert_eq!(parsed.ink_bounds(), typed.ink_bounds(), "{name}");
+    assert!(parsed.size()[1] > plain.size()[1], "{name}");
+    for layout in [literal, typed, parsed] {
+      assert!(layout.missing_ranges().is_empty(), "{name}");
+    }
+  }
+}
+
+/// Checks that bold labels use real face variants where available.
+///
+/// # Panics
+/// Panics if a demo font loses its bold face or a single-weight family
+/// gains a synthetic weight. The letter A changes its ink bounds in all
+/// three bold fixtures even when the advance stays fixed.
+#[test]
+fn bold_markup_selects_the_registered_weight() {
+  for (name, family) in Families::load().unwrap().latin {
+    let builder = TextLayoutBuilder::new(&family, 24.0);
+    let regular = builder.build("A").unwrap();
+    let bold = builder.build_markup("[b]A[/b]").unwrap();
+    assert_eq!(bold.text(), regular.text());
+    assert!(bold.missing_ranges().is_empty());
+    assert_eq!(
+      bold.ink_bounds() == regular.ink_bounds(),
+      matches!(name, "Geist Pixel" | "Datatype"),
+      "{name}"
+    );
+  }
+}
+
+/// Keeps the selector and title clear of each other and the first rule.
+///
+/// # Panics
+/// Panics if ink crosses another row, a compact hint loses the name,
+/// or rounding to physical pixels consumes the divider clearance.
+#[test]
+fn header_fits_each_face_at_all_display_scales() {
+  for (name, family) in Families::load().unwrap().latin {
+    for width in [164.0, 397.0] {
+      let rows = Panel::header(&family, name, width).unwrap();
+      let selector = &rows[2].0;
+      assert!(selector.text().ends_with(name));
+      assert!(selector.size()[0] <= width, "{name}");
+      assert_eq!(selector.lines().len(), 1);
+      for scale in [1.0_f32, 1.5, 2.0] {
+        let mut previous_bottom = 0.0;
+        for (layout, origin) in &rows {
+          let bounds = layout.ink_bounds().unwrap();
+          let top = (origin + bounds.origin[1]) * scale;
+          assert!(top.floor() >= previous_bottom + 6.0, "{name}");
+          previous_bottom = (top + bounds.size[1] * scale).ceil();
+        }
+        let rule = ((HEADER_HEIGHT - 0.6) * scale).floor();
+        assert!(previous_bottom + 6.0 <= rule, "{name}");
+      }
+    }
+  }
+}

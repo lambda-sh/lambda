@@ -3,14 +3,16 @@
 # Cargo invocation can still omit a suite if a feature name or gate changes.
 set -euo pipefail
 
-(
-  cd crates/lambda-rs/assets/fonts
-  if command -v sha256sum >/dev/null; then
-    sha256sum -c SHA256SUMS
-  else
-    shasum -a 256 -c SHA256SUMS
-  fi
-)
+for directory in crates/lambda-rs/assets/fonts demos/render/assets/fonts; do
+  (
+    cd "$directory"
+    if command -v sha256sum >/dev/null; then
+      sha256sum -c SHA256SUMS
+    else
+      shasum -a 256 -c SHA256SUMS
+    fi
+  )
+done
 
 report=$(mktemp)
 trap 'rm -f "$report"' EXIT

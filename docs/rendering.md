@@ -3,13 +3,13 @@ title: "Lambda RS Rendering Guide"
 document_id: "rendering-guide-2025-09-24"
 status: "living"
 created: "2025-09-24T00:00:00Z"
-last_updated: "2026-12-25T20:02:32Z"
-version: "0.3.2"
+last_updated: "2026-12-25T20:22:35Z"
+version: "0.3.3"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "4c50798efdc6b8b0c26886a3eab2718682102e4d"
+repo_commit: "601104b8d0ae266a8a8a923559fc36e62847d18e"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "rendering", "wgpu", "shaders", "pipelines"]
@@ -311,22 +311,24 @@ The [overlay example](../crates/lambda-rs/examples/text_overlay.rs)
 shows how to draw a label and scene in one submission.
 
 Lambda has no global default font. Choose a family for each layout.
-The `lambda::text::bundled` module provides `OPEN_MONO`, `GOHUFONT`,
-`GEIST_PIXEL` and `DATATYPE` as embedded TrueType bytes. For example,
-load OpenMono once and reuse it across labels.
+The comparison fonts ship only with [North Harbor](../demos/README.md#gpu-text-and-picking).
+Applications that previously used `lambda::text::bundled` can supply
+their own assets to `Font::from_bytes` or load them with `Font::from_file`.
+For example, embed the two weights used by a score label.
 
 ```rust
-use lambda::text::{bundled, Font, FontFamily, TextLayoutBuilder};
+use lambda::text::{FaceStyle, Font, FontFamily, TextLayoutBuilder};
 
-let font = Font::from_bytes(bundled::OPEN_MONO)?;
-let family = FontFamily::new(&font);
-let score = TextLayoutBuilder::new(&family, 16.0).build("Score 42")?;
+let regular = Font::from_bytes(include_bytes!("../assets/Regular.ttf"))?;
+let bold = Font::from_bytes(include_bytes!("../assets/Bold.ttf"))?;
+let family = FontFamily::new(&regular).with_face(FaceStyle::Bold, &bold);
+let score = TextLayoutBuilder::new(&family, 16.0)
+  .build_markup("Score [b]42[/b]")?;
 ```
 
-These faces use their regular style. Supply additional styles or fallback
-families as needed. Run `git lfs pull` in a source checkout to fetch the
-font files. Distribute the matching [notices and licenses](../crates/lambda-rs/assets/fonts/bundled/SOURCES.txt)
-with the fonts you use.
+This example requires `text-markup`. Both `[b]` and a typed bold span
+select the family's bold face. If the requested weight is missing, Lambda
+tries the regular face. Size and color tags work with a single face.
 
 1. Load each font once with `Font::from_bytes` or `Font::from_file`.
    Use `FontFamily` to associate the regular face with bold and italic
@@ -399,6 +401,7 @@ distinct so applications can handle them separately.
 
 ## Changelog
 
+- 2026-12-25 (v0.3.3) — Show how to supply font assets and register bold.
 - 2026-12-25 (v0.3.2) — Explain how to load the four bundled fonts.
 - 2026-12-25 (v0.3.1) — Explain text layout, placement, picking, cache
   sizing, command state and retries.

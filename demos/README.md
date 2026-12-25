@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-25T20:06:42Z"
-version: "0.4.7"
+last_updated: "2026-12-25T20:22:35Z"
+version: "0.4.8"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "affec8219cd59de507e3cda402d16f8da4e0ed6e"
+repo_commit: "601104b8d0ae266a8a8a923559fc36e62847d18e"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -237,15 +237,18 @@ the same convention to your own layouts.
 
 - Press `F` or Right Arrow to cycle from the Noto Sans demo subset through
   OpenMono, Gohufont, Geist Pixel and Datatype. Left Arrow goes back.
-  The active face appears below Hello World. The four
-  [bundled fonts](../docs/rendering.md#text-in-a-color-pass) use their
-  regular faces for bold requests. Arabic keeps its Noto Sans Arabic
-  subset. Fetch the font files with `git lfs pull` in a source checkout.
+  The active face appears below Hello World. Only this demo embeds the
+  four [comparison subsets](render/assets/fonts/SOURCES.txt). Use
+  `git lfs pull` to fetch them in a source checkout.
+- Compare Hello World in the bold faces of Noto Sans, OpenMono and
+  Gohufont. Geist Pixel and Datatype use regular for these letters.
+  The Arabic text keeps its Noto Sans Arabic subset.
 - Drag across the Arabic and Latin radio message in either view. Both
   copies show the same caret and selection. Narrow the window to wrap
   the message. The panel clips any lines that no longer fit.
-- Compare the literal brackets with the identical styled text from spans
-  and markup. Press `S` to cycle through 1×, 1.5× and 2× scale. Enlarge
+- Compare the literal source with the Spans and Markup rows. Both show
+  a larger `Café` and a cyan `7` in every family.
+  Press `S` to cycle through 1×, 1.5× and 2× scale. Enlarge
   the window if the panel clips the controls at higher scales.
 - Press `1` for automatic selection, `2` for bitmap coverage or `3` for
   signed distance fields. Watch the outlines of the moving street name.
@@ -372,6 +375,7 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.8 (2026-12-25) — Describe the demo subsets, weights and markup sample.
 - 0.4.7 (2026-12-25) — Document the North Harbor font controls and fallback.
 - 0.4.6 (2026-12-25) — Explain how North Harbor maps display and inset
   coordinates for picking.

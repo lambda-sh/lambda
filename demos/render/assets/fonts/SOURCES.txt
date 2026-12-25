@@ -1,0 +1,58 @@
+North Harbor demo fonts
+
+These modified TrueType subsets cover U+0020 through U+007E and U+00E9.
+Only the text_rendering demo embeds them. The adjacent files contain
+the original copyright notices and licenses. The same licenses apply to
+the subsets. Run shasum -a 256 -c SHA256SUMS here to verify the files.
+The Noto Sans and Arabic subsets are documented in
+../../../../crates/lambda-rs/assets/fonts/SOURCES.txt.
+
+OpenMono-Regular.ttf and OpenMono-Bold.ttf
+  OpenMono 1.001, SIL Open Font License 1.1
+  https://github.com/anomalyco/openmono/blob/v1.001/fonts/OpenMono/ttf/OpenMono-Regular.ttf
+  Git blob 0f65b1c9852e32506331502dd783431a7cd27685
+  https://github.com/anomalyco/openmono/blob/v1.001/fonts/OpenMono/ttf/OpenMono-Bold.ttf
+  Git blob 903b7f41a6b875e97e17141839e0a0ca876a9dbe
+  OpenMono-OFL.txt
+
+Gohufont-Regular.ttf and Gohufont-Bold.ttf
+  Gohufont 14, WTFPL version 2
+  Copyright 2010 by Hugo Chargois (https://font.gohu.org/)
+  TrueType conversion by Guilherme Maeda
+  https://github.com/koemaeda/gohufont-ttf/blob/master/gohufont-14.ttf
+  Git blob 310b6f7a0474a1c67d0d0042bfdeed875d131f49
+  Bold bitmap by Hugo Chargois
+  https://github.com/hchargois/gohufont/blob/master/gohufont-14b.bdf
+  Git blob 632f4d866a5d5479827e0e6fc50ad63061898712
+  Gohufont-WTFPL.txt
+
+GeistPixel-Regular.ttf
+  Geist Pixel Regular 1.000, SIL Open Font License 1.1
+  https://github.com/google/fonts/blob/main/ofl/geistpixel/GeistPixel%5BELSH%5D.ttf
+  Git blob dee1baceebd60ebb15f6b9909d43cad4dc48024d
+  GeistPixel-OFL.txt
+
+Datatype-Regular.ttf
+  Datatype Regular 1.202, SIL Open Font License 1.1
+  https://github.com/google/fonts/blob/main/ofl/datatype/Datatype%5Bwdth%2Cwght%5D.ttf
+  Git blob 2c9a8d09c96fe275c9f234acdcc9484ab4197ff9
+  Datatype-OFL.txt
+
+Preparation
+
+Use FontTools 4.69.1 without timestamp recalculation. Subset to the
+code points above, preserving the missing-glyph outline, all name IDs
+and kern, mark, mkmk, liga and clig features. Drop hinting, embedded
+bitmap strikes and STAT. Instantiate variable fonts at the default axes.
+Geist Pixel has no weight axis. Datatype's weight axis does not change
+the outlines of these characters.
+
+For Gohufont Bold use the regular subset's metrics and replace the glyphs
+with outlines from the original bold bitmap. Trace each contiguous run
+of lit pixels in a row as a clockwise rectangle. For each grid corner
+(column, row) in the 8 by 14 bitmap, use x = round(column * 2048 / 14)
+and y = 1610 - round(row * 2048 / 14). Keep the 1170-unit advance and
+use the left edge of the outline as the side bearing.
+
+Set the weight to 400 or 700 and set the corresponding style flags.
+Prefix internal family names with Lambda Demo to identify modified files.

@@ -1,5 +1,5 @@
 //! Explore multilingual text and drag over the radio message in either view.
-//! Press F or the arrow keys to compare the bundled fonts.
+//! Press F or the arrow keys to compare the demo's font subsets.
 
 #![allow(clippy::needless_return)]
 
@@ -39,7 +39,6 @@ use lambda::{
     ApplicationRuntimeBuilder,
   },
   text::{
-    bundled,
     FaceStyle,
     Font,
     FontFamily,
@@ -69,6 +68,8 @@ const MUTED: [f32; 4] = [0.46, 0.59, 0.73, 1.0];
 const MESSAGE_TOP: f32 = 158.0;
 /// Shared horizontal inset in logical pixels.
 const MARGIN: f32 = 28.0;
+/// First horizontal rule in `harbor.frag`, in logical pixels.
+const HEADER_HEIGHT: f32 = 106.0;
 
 /// Keep font identities stable for cached glyphs across window resizes.
 struct Families {
@@ -79,7 +80,25 @@ struct Families {
 }
 
 impl Families {
-  /// Loads the demo subsets and packaged faces once per scene.
+  /// Pairs matching regular and bold faces for markup and typed spans.
+  ///
+  /// # Arguments
+  /// - `regular` - TrueType bytes for the regular weight.
+  /// - `bold` - TrueType bytes for the same family's bold weight.
+  ///
+  /// # Returns
+  /// A family retaining both parsed faces.
+  ///
+  /// # Errors
+  /// Propagates font loading failures for either weight.
+  fn pair(regular: &[u8], bold: &[u8]) -> Result<FontFamily, TextError> {
+    return Ok(
+      FontFamily::new(&Font::from_bytes(regular)?)
+        .with_face(FaceStyle::Bold, &Font::from_bytes(bold)?),
+    );
+  }
+
+  /// Loads the demo subsets once per scene.
   ///
   /// # Returns
   /// The original Noto Sans selection, four alternatives and Arabic.
@@ -87,30 +106,43 @@ impl Families {
   /// # Errors
   /// Propagates invalid font bytes.
   fn load() -> Result<Self, TextError> {
-    let regular = Font::from_bytes(include_bytes!(
-      "../../../../crates/lambda-rs/assets/fonts/latin-variable.ttf"
-    ))?;
-    let bold = Font::from_bytes(include_bytes!(
-      "../../../../crates/lambda-rs/assets/fonts/latin-bold.ttf"
-    ))?;
-    let original = FontFamily::new(&regular).with_face(FaceStyle::Bold, &bold);
     let latin = [
-      ("Noto Sans", original),
+      (
+        "Noto Sans",
+        Self::pair(
+          include_bytes!(
+            "../../../../crates/lambda-rs/assets/fonts/latin-variable.ttf"
+          ),
+          include_bytes!(
+            "../../../../crates/lambda-rs/assets/fonts/latin-bold.ttf"
+          ),
+        )?,
+      ),
       (
         "OpenMono",
-        FontFamily::new(&Font::from_bytes(bundled::OPEN_MONO)?),
+        Self::pair(
+          include_bytes!("../../assets/fonts/OpenMono-Regular.ttf"),
+          include_bytes!("../../assets/fonts/OpenMono-Bold.ttf"),
+        )?,
       ),
       (
         "Gohufont",
-        FontFamily::new(&Font::from_bytes(bundled::GOHUFONT)?),
+        Self::pair(
+          include_bytes!("../../assets/fonts/Gohufont-Regular.ttf"),
+          include_bytes!("../../assets/fonts/Gohufont-Bold.ttf"),
+        )?,
       ),
       (
         "Geist Pixel",
-        FontFamily::new(&Font::from_bytes(bundled::GEIST_PIXEL)?),
+        FontFamily::new(&Font::from_bytes(include_bytes!(
+          "../../assets/fonts/GeistPixel-Regular.ttf"
+        ))?),
       ),
       (
         "Datatype",
-        FontFamily::new(&Font::from_bytes(bundled::DATATYPE)?),
+        FontFamily::new(&Font::from_bytes(include_bytes!(
+          "../../assets/fonts/Datatype-Regular.ttf"
+        ))?),
       ),
     ];
 
@@ -152,6 +184,86 @@ struct Panel {
 }
 
 impl Panel {
+  /// Spaces the header rows by their visible ink above the first rule.
+  ///
+  /// # Arguments
+  /// - `family` - Selected Latin face and any matching bold face.
+  /// - `name` - Family name displayed beside the shortcut.
+  /// - `width` - Available logical width inside the sidebar margins.
+  ///
+  /// # Returns
+  /// Three labels with their top origins in logical pixels.
+  ///
+  /// # Errors
+  /// Propagates layout errors from any row.
+  fn header(
+    family: &FontFamily,
+    name: &str,
+    width: f32,
+  ) -> Result<[(TextLayout, f32); 3], TextError> {
+    let small = TextLayoutBuilder::new(family, 12.0);
+    let title = TextLayoutBuilder::new(family, 24.0)
+      .build_markup("[b]Hello World[/b]")?;
+    // Both spans share the font's baseline, including at mixed sizes.
+    let control = |hint| {
+      return small.build_spans(&[
+        TextSpan::new(hint).with_color(MUTED),
+        TextSpan::new(name).with_size(16.0).with_color(GOLD),
+      ]);
+    };
+    let mut selector = control("F  Next font    ")?;
+    if selector.size()[0] > width {
+      selector = control("[F]  ")?;
+    }
+    let mut rows = [
+      (small.build("LAMBDA    /    TEXT RENDERING")?, 0.0),
+      (title, 0.0),
+      (selector, 0.0),
+    ];
+    let height: f32 = rows
+      .iter()
+      .filter_map(|(layout, _)| layout.ink_bounds())
+      .map(|bounds| bounds.size[1])
+      .sum();
+    let gap = (HEADER_HEIGHT - height) / (rows.len() + 1) as f32;
+    let mut next = gap;
+    for (layout, top) in &mut rows {
+      if let Some(bounds) = layout.ink_bounds() {
+        *top = next - bounds.origin[1];
+        next += bounds.size[1] + gap;
+      }
+    }
+    return Ok(rows);
+  }
+
+  /// Compares literal tags with identical styles from spans and markup.
+  ///
+  /// Size and color work even for families with one text weight.
+  /// The header and map labels separately request bold.
+  ///
+  /// # Arguments
+  /// - `family` - Current Latin family for all three rows.
+  ///
+  /// # Returns
+  /// The literal source, the typed example and its parsed equivalent.
+  ///
+  /// # Errors
+  /// Propagates markup or layout failures.
+  fn rich_text(family: &FontFamily) -> Result<[TextLayout; 3], TextError> {
+    let source = "[size=22]Café[/size] [color=#00FFFF]7[/color]";
+    let body = TextLayoutBuilder::new(family, 16.0);
+    let typed = body.build_spans(&[
+      TextSpan::new("Café").with_size(22.0),
+      TextSpan::new(" "),
+      TextSpan::new("7").with_color([0.0, 1.0, 1.0, 1.0]),
+    ])?;
+    return Ok([
+      TextLayoutBuilder::new(family, 12.0).build(source)?,
+      typed,
+      body.build_markup(source)?,
+    ]);
+  }
+
   /// Lays out the scene for a usable surface.
   ///
   /// # Arguments
@@ -215,42 +327,35 @@ impl Panel {
           .with_technique(technique),
       );
     };
-    label(
-      small.build("LAMBDA    /    TEXT RENDERING")?,
-      MARGIN,
-      20.0,
-      MINT,
-    );
-    label(
-      large.build_markup("[b]Hello World[/b]")?,
-      MARGIN,
-      43.0,
-      [1.0; 4],
-    );
-    label(small.build("F  Next font")?, MARGIN, 82.0, MUTED);
-    label(body.build(font_name)?, 132.0, 78.0, GOLD);
+    let width = clip.width as f32 / scale;
+    let [(heading, heading_top), (title, title_top), (selector, selector_top)] =
+      Self::header(latin, font_name, width)?;
+    label(heading, MARGIN, heading_top, MINT);
+    label(title, MARGIN, title_top, [1.0; 4]);
+    label(selector, MARGIN, selector_top, [1.0; 4]);
     label(
       small.build("RADIO   /   DRAG TO SELECT")?,
       MARGIN,
       129.0,
       MINT,
     );
-    label(small.build("RICH TEXT   /   16 PX")?, MARGIN, 291.0, MINT);
-    for (row, (name, sample)) in [
-      ("Literal", body.build("[b]Café 7[/b]")?),
-      (
-        "Spans",
-        body.build_spans(&[
-          TextSpan::new("Café 7").with_style(FaceStyle::Bold)
-        ])?,
-      ),
-      ("Markup", body.build_markup("[b]Café 7[/b]")?),
-    ]
-    .into_iter()
-    .enumerate()
+    let [literal, typed, parsed] = Self::rich_text(latin)?;
+    label(
+      small.build("RICH TEXT   /   LITERAL SOURCE")?,
+      MARGIN,
+      291.0,
+      MINT,
+    );
+    label(literal, MARGIN, 318.0, MUTED);
+    for (name, sample, top) in
+      [("Spans", typed, 350.0), ("Markup", parsed, 388.0)]
     {
-      let top = 323.0 + row as f32 * 32.0;
-      label(body.build(name)?, MARGIN, top, MUTED);
+      let caption = body.build(name)?;
+      let baseline = |layout: &TextLayout| {
+        return layout.lines().first().map_or(0.0, |line| line.baseline);
+      };
+      let caption_top = top + baseline(&sample) - baseline(&caption);
+      label(caption, MARGIN, caption_top, MUTED);
       label(sample, 132.0, top, [1.0; 4]);
     }
 
