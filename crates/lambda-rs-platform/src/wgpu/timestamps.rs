@@ -3,6 +3,7 @@
 use std::sync::{
   atomic::{
     AtomicBool,
+    AtomicU64,
     AtomicU8,
     Ordering,
   },
@@ -29,15 +30,66 @@ pub use draw::DRAWS;
 const QUERIES: u32 = 2 * PASSES as u32;
 const POOL_QUERIES: u32 = SUBMISSIONS as u32 * QUERIES;
 const _: () = assert!(POOL_QUERIES <= wgpu::QUERY_SET_MAX_QUERIES);
+const _: () = assert!(SUBMISSIONS > 0 && SUBMISSIONS <= u64::BITS as usize);
 const PENDING: u8 = 0;
 const MAPPED: u8 = 1;
 const FAILED: u8 = 2;
 
+/// Tracks exclusive ownership of the fixed submission slots.
+#[derive(Debug)]
+struct FreeSlots {
+  /// One bit per slot, set when that slot is available for acquisition.
+  available: AtomicU64,
+}
+
+impl FreeSlots {
+  /// Mark every submission slot available.
+  ///
+  /// # Returns
+  /// A bitmap with exactly `SUBMISSIONS` free slots.
+  fn new() -> Self {
+    return Self {
+      available: AtomicU64::new(u64::MAX >> (u64::BITS as usize - SUBMISSIONS)),
+    };
+  }
+
+  /// Claim a free slot, preferring the lowest available index.
+  ///
+  /// # Returns
+  /// The exclusive slot index, or `None` when no slot is available.
+  fn acquire(&self) -> Option<usize> {
+    let mut available = self.available.load(Ordering::Relaxed);
+    while available != 0 {
+      // Claim only the selected bit so changes to unrelated slots do not
+      // force a retry. Acquire ordering observes the previous owner's cleanup.
+      let bit = available.isolate_lowest_one();
+      let previous = self.available.fetch_and(!bit, Ordering::Acquire);
+      if previous & bit != 0 {
+        return Some(bit.trailing_zeros() as usize);
+      }
+      available = previous;
+    }
+    return None;
+  }
+
+  /// Return a slot after the exclusive owner finishes cleanup.
+  ///
+  /// # Arguments
+  /// - `index` - Slot index previously acquired by the caller, less than
+  ///   `SUBMISSIONS`. The caller must release each acquisition exactly once.
+  ///
+  /// # Panics
+  /// May panic if `index` exceeds the bitmap's bit range.
+  fn release(&self, index: usize) {
+    self.available.fetch_or(1 << index, Ordering::Release);
+  }
+}
+
 /// One submission's query range and the buffers used to read its results.
 #[derive(Debug)]
 struct Slot {
-  /// Set while an encoder or outstanding readback owns this slot.
-  busy: AtomicBool,
+  /// Shared availability that survives the pool while a readback owns a slot.
+  free_slots: Arc<FreeSlots>,
   /// Device query set containing the pass pairs for all slots.
   queries: wgpu::QuerySet,
   /// Optional in-pass queries for individual draws in this slot.
@@ -62,6 +114,8 @@ pub(super) struct Pool {
   period: f32,
   /// Independently leased ranges that stay alive through asynchronous reads.
   slots: [Arc<Slot>; SUBMISSIONS],
+  /// Shared bitmap used to reserve a free slot by index.
+  free_slots: Arc<FreeSlots>,
 }
 
 impl Pool {
@@ -116,9 +170,10 @@ impl Pool {
       count: POOL_QUERIES,
     });
 
+    let free_slots = Arc::new(FreeSlots::new());
     let slots = std::array::from_fn(|index| {
       return Arc::new(Slot {
-        busy: AtomicBool::new(false),
+        free_slots: free_slots.clone(),
         queries: queries.clone(),
         // The pass set already uses the maximum portable query count.
         #[cfg(feature = "profile-gpu-draw-timestamps")]
@@ -147,6 +202,7 @@ impl Pool {
       deferred_queue: (adapter.get_info().backend == wgpu::Backend::Metal)
         .then(|| queue.clone()),
       slots,
+      free_slots,
     });
   }
 
@@ -155,15 +211,10 @@ impl Pool {
   /// # Returns
   /// An exclusive lease on a free slot, or `None` if every slot is busy.
   pub(super) fn acquire(&self) -> Option<Readback> {
-    let slot = self.slots.iter().find(|slot| {
-      return slot
-        .busy
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_ok();
-    })?;
+    let index = self.free_slots.acquire()?;
     return Some(Readback {
       device: self.device.clone(),
-      slot: slot.clone(),
+      slot: self.slots[index].clone(),
       period: self.period,
       used: 0,
       #[cfg(feature = "profile-gpu-draw-timestamps")]
@@ -378,6 +429,7 @@ impl Readback {
 }
 
 impl Drop for Readback {
+  /// Cancel any outstanding mapping before releasing the slot for reuse.
   fn drop(&mut self) {
     if self
       .mapping
@@ -387,7 +439,10 @@ impl Drop for Readback {
       // Also cancels an outstanding map when the recording expires.
       self.slot.readback.unmap();
     }
-    self.slot.busy.store(false, Ordering::Release);
+    self
+      .slot
+      .free_slots
+      .release((self.slot.first_query / QUERIES) as usize);
   }
 }
 
@@ -420,7 +475,139 @@ fn elapsed(start: u64, end: u64, period: f32, metal: bool) -> Option<u64> {
 mod tests {
   use super::*;
 
+  /// Reuse available slots in index order, including the highest bitmap bit.
+  ///
+  /// # Panics
+  /// Fails if a slot is omitted, acquired twice, or returned out of order.
+  #[test]
+  fn free_slots_preserve_index_order_and_capacity() {
+    let free_slots = FreeSlots::new();
+    for index in 0..SUBMISSIONS {
+      assert_eq!(free_slots.acquire(), Some(index));
+    }
+    assert_eq!(free_slots.acquire(), None);
+
+    for index in [SUBMISSIONS - 1, 0, SUBMISSIONS / 2] {
+      free_slots.release(index);
+    }
+    for index in [0, SUBMISSIONS / 2, SUBMISSIONS - 1] {
+      assert_eq!(free_slots.acquire(), Some(index));
+    }
+    assert_eq!(free_slots.acquire(), None);
+  }
+
+  /// Concurrent callers must never reserve the same slot or lose a release,
+  /// even when more callers compete than there are free slots.
+  ///
+  /// # Panics
+  /// Fails if a worker panics, claims an occupied slot, or loses a release.
+  #[test]
+  fn concurrent_acquisition_preserves_exclusive_ownership() {
+    use std::{
+      sync::Barrier,
+      thread,
+    };
+
+    const WORKERS: usize = 8;
+    const ROUNDS: usize = 128;
+    const AVAILABLE: usize = 4;
+    let free_slots = FreeSlots::new();
+    let occupied = AtomicU64::new(0);
+    for index in 0..SUBMISSIONS - AVAILABLE {
+      assert_eq!(free_slots.acquire(), Some(index));
+      occupied.fetch_or(1 << index, Ordering::Relaxed);
+    }
+
+    let barrier = Barrier::new(WORKERS);
+    let (acquired, duplicates) = thread::scope(|scope| {
+      let workers: Vec<_> = (0..WORKERS)
+        .map(|_| {
+          return scope.spawn(|| {
+            let mut acquired = 0;
+            let mut duplicates = 0;
+            for _ in 0..ROUNDS {
+              barrier.wait();
+              let slot = free_slots.acquire();
+              if let Some(index) = slot {
+                let bit = 1 << index;
+                acquired += 1;
+                if occupied.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+                  duplicates += 1;
+                }
+              }
+
+              // Hold successful acquisitions until all callers have tried.
+              barrier.wait();
+              if let Some(index) = slot {
+                occupied.fetch_and(!(1 << index), Ordering::Relaxed);
+                free_slots.release(index);
+              }
+            }
+            return (acquired, duplicates);
+          });
+        })
+        .collect();
+
+      let mut acquired = 0;
+      let mut duplicates = 0;
+      for worker in workers {
+        let (worker_acquired, worker_duplicates) = worker.join().unwrap();
+        acquired += worker_acquired;
+        duplicates += worker_duplicates;
+      }
+      return (acquired, duplicates);
+    });
+
+    assert_eq!(acquired, ROUNDS * AVAILABLE);
+    assert_eq!(duplicates, 0);
+    for index in SUBMISSIONS - AVAILABLE..SUBMISSIONS {
+      assert_eq!(free_slots.acquire(), Some(index));
+    }
+    assert_eq!(free_slots.acquire(), None);
+  }
+
+  /// Acquiring and releasing slots concurrently must preserve capacity and
+  /// exclusive ownership when threads return their slots at different times.
+  ///
+  /// # Panics
+  /// Fails if a caller cannot acquire a slot, a slot is shared, or a release
+  /// fails to restore capacity.
+  #[test]
+  fn concurrent_reuse_preserves_free_slots() {
+    use std::{
+      sync::Barrier,
+      thread,
+    };
+
+    const WORKERS: usize = 8;
+    let free_slots = FreeSlots::new();
+    let occupied = AtomicU64::new(0);
+    let barrier = Barrier::new(WORKERS);
+
+    thread::scope(|scope| {
+      for _ in 0..WORKERS {
+        scope.spawn(|| {
+          barrier.wait();
+          for _ in 0..1024 {
+            let index = free_slots.acquire().unwrap();
+            let bit = 1 << index;
+            assert_eq!(occupied.fetch_or(bit, Ordering::Relaxed) & bit, 0);
+            occupied.fetch_and(!bit, Ordering::Relaxed);
+            free_slots.release(index);
+          }
+        });
+      }
+    });
+
+    assert_eq!(occupied.load(Ordering::Relaxed), 0);
+    for index in 0..SUBMISSIONS {
+      assert_eq!(free_slots.acquire(), Some(index));
+    }
+    assert_eq!(free_slots.acquire(), None);
+  }
+
   /// A failed map must release its slot without publishing stale samples.
+  /// The next lease must also be able to release its slot after pool removal.
   ///
   /// # Panics
   /// Fails if the worker publishes durations or cannot reuse the slot.
@@ -456,6 +643,12 @@ mod tests {
     let mut next = pool.acquire().unwrap();
     assert_eq!(next.pair().unwrap().beginning_of_pass_write_index, first);
     assert!(next.mapping.is_none());
+
+    let free_slots = pool.free_slots.clone();
+    drop(pool);
+    assert_eq!(free_slots.acquire(), Some(1));
+    drop(next);
+    assert_eq!(free_slots.acquire(), Some(0));
   }
 
   /// Preserve small tick differences and reject invalid or overflowing pairs.
