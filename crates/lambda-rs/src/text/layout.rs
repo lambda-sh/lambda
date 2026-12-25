@@ -615,6 +615,9 @@ impl LayoutData {
         metrics.ascent = metrics.ascent.max(current.ascent);
         metrics.descent = metrics.descent.max(current.descent);
         metrics.line_gap = metrics.line_gap.max(current.line_gap);
+      } else if matches!(glyph.source, GlyphSource::MissingBox) {
+        // The synthetic square extends exactly one em above the baseline.
+        metrics.ascent = metrics.ascent.max(glyph.size);
       }
       if glyph.replaced {
         self.missing.push(glyph.bytes.clone());

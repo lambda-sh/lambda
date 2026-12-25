@@ -7,6 +7,7 @@ use lambda::text::{
   TextDirection,
   TextError,
   TextLayoutBuilder,
+  TextSpan,
   TextWrap,
   VerticalAlign,
 };
@@ -188,4 +189,29 @@ fn validates_final_constraints_without_altering_previous_layouts() {
   ));
   check(saved.lines()[0].bounds.origin, [8.05, 13.8]);
   assert_eq!(saved.lines(), builder.build("A").unwrap().lines());
+}
+
+/// A synthetic box must fit its own line even above the base em size.
+///
+/// # Panics
+/// Panics if replacement ink overlaps the previous line or its selection
+/// omits part of the box.
+#[test]
+fn reserves_ascent_for_a_large_missing_box() {
+  let layout = TextLayoutBuilder::new(&family!("latin-cff.otf"), 12.0)
+    .build_spans(&[TextSpan::new(" \n"), TextSpan::new("漢").with_size(72.0)])
+    .unwrap();
+  let line = &layout.lines()[1];
+  let ink = layout.ink_bounds().unwrap();
+  check(ink.size, [72.0; 2]);
+  check(ink.origin, [0.0, layout.lines()[0].bounds.size[1]]);
+  check(
+    [line.baseline - line.bounds.origin[1], line.bounds.size[1]],
+    [72.0, 75.912],
+  );
+  let mut selection = Vec::new();
+  layout
+    .selection_rects(2..layout.text().len(), &mut selection)
+    .unwrap();
+  assert_eq!(selection, [line.bounds]);
 }
