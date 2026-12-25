@@ -36,41 +36,10 @@ impl From<&Viewport> for ScissorRect {
   }
 }
 
-impl ScissorRect {
-  /// Checks both edges without wrapping or truncating coordinates.
-  ///
-  /// # Arguments
-  /// - `command` - Operation requesting this rectangle.
-  /// - `size` - Destination width and height in physical pixels.
-  ///
-  /// # Returns
-  /// Success for a nonempty rectangle entirely inside the destination.
-  ///
-  /// # Errors
-  /// Reports empty, overflowing or out-of-bounds rectangles.
-  pub(super) fn validate(
-    self,
-    command: &str,
-    size: [u32; 2],
-  ) -> Result<(), RenderPassError> {
-    if self.width == 0
-      || self.height == 0
-      || self
-        .x
-        .checked_add(self.width)
-        .is_none_or(|end| end > size[0])
-      || self
-        .y
-        .checked_add(self.height)
-        .is_none_or(|end| end > size[1])
-    {
-      return Err(RenderPassError::Validation(format!(
-        "{command}: {self:?} must have positive dimensions and fit inside {}x{}",
-        size[0], size[1]
-      )));
-    }
-    return Ok(());
-  }
+#[cfg(test)]
+thread_local! {
+  /// Counts complete rectangle validations on the current thread.
+  pub(super) static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Pixel and depth mapping for subsequent draws.
@@ -85,34 +54,6 @@ pub struct Viewport {
 }
 
 impl Viewport {
-  /// Checks the current pixel and depth fields before encoding.
-  ///
-  /// # Arguments
-  /// - `command` - Operation requesting this viewport.
-  /// - `size` - Destination width and height in physical pixels.
-  ///
-  /// # Returns
-  /// Success for an in-bounds viewport with ordered unit depths.
-  ///
-  /// # Errors
-  /// Reports invalid bounds or non-finite, reversed or out-of-range depths.
-  pub(super) fn validate(
-    &self,
-    command: &str,
-    size: [u32; 2],
-  ) -> Result<(), RenderPassError> {
-    ScissorRect::from(self).validate(command, size)?;
-    if !(0.0..=1.0).contains(&self.min_depth)
-      || !(self.min_depth..=1.0).contains(&self.max_depth)
-    {
-      return Err(RenderPassError::Validation(format!(
-        "{command}: {self:?} requires finite 0 <= min_depth <= max_depth <= 1 on {}x{}",
-        size[0], size[1]
-      )));
-    }
-    return Ok(());
-  }
-
   pub(crate) fn viewport_f32(&self) -> (f32, f32, f32, f32, f32, f32) {
     (
       self.x as f32,
@@ -153,19 +94,37 @@ impl<'a> Update<'a> {
     self,
     size: [u32; 2],
   ) -> Result<(Option<&'a Viewport>, Option<ScissorRect>), RenderPassError> {
-    let (command, viewport) = match self {
-      Self::Scissor(command, rect) => {
-        rect.validate(command, size)?;
-        return Ok((None, Some(rect)));
-      }
-      Self::Viewport(view) => ("SetViewport", view),
-      Self::Both(view) => ("SetViewportAndScissor", view),
-      Self::Reset(command, view) => (command, view),
-    };
-    viewport.validate(command, size)?;
+    #[cfg(test)]
+    CHECKS.set(CHECKS.get() + 1);
 
-    let clip = (!matches!(self, Self::Viewport(_))).then(|| viewport.into());
-    return Ok((Some(viewport), clip));
+    let (command, mapping, rect) = match self {
+      Self::Scissor(name, rect) => (name, None, rect),
+      Self::Viewport(view) => ("SetViewport", Some(view), view.into()),
+      Self::Both(view) => ("SetViewportAndScissor", Some(view), view.into()),
+      Self::Reset(name, view) => (name, Some(view), view.into()),
+    };
+    let [width, height] = size;
+    let fits = |origin: u32, length: u32, limit| {
+      return length > 0
+        && origin.checked_add(length).is_some_and(|end| end <= limit);
+    };
+    if !fits(rect.x, rect.width, width) || !fits(rect.y, rect.height, height) {
+      return Err(RenderPassError::Validation(format!(
+        "{command}: {rect:?} must have positive dimensions and fit inside {width}x{height}"
+      )));
+    }
+    if let Some(view) = mapping {
+      if !(0.0..=1.0).contains(&view.min_depth)
+        || !(view.min_depth..=1.0).contains(&view.max_depth)
+      {
+        return Err(RenderPassError::Validation(format!(
+          "{command}: {view:?} requires finite 0 <= min_depth <= max_depth <= 1 on {width}x{height}"
+        )));
+      }
+    }
+
+    let clip = (!matches!(self, Self::Viewport(_))).then_some(rect);
+    return Ok((mapping, clip));
   }
 }
 
@@ -239,8 +198,11 @@ mod tests {
       view.y = y;
       let clip = ScissorRect::from(&view);
 
-      assert_eq!(view.validate("viewport", [64, 32]).is_ok(), valid);
-      assert_eq!(clip.validate("clip", [64, 32]).is_ok(), valid);
+      assert_eq!(Update::Viewport(&view).checked([64, 32]).is_ok(), valid);
+      assert_eq!(
+        Update::Scissor("clip", clip).checked([64, 32]).is_ok(),
+        valid
+      );
     }
   }
 
@@ -264,8 +226,10 @@ mod tests {
     ] {
       view.min_depth = min;
       view.max_depth = max;
-      assert_eq!(view.validate("viewport", [1, 1]).is_ok(), valid);
-      assert!(ScissorRect::from(&view).validate("clip", [1, 1]).is_ok());
+      assert_eq!(Update::Viewport(&view).checked([1, 1]).is_ok(), valid);
+      assert!(Update::Scissor("clip", (&view).into())
+        .checked([1, 1])
+        .is_ok());
     }
   }
 
@@ -296,14 +260,7 @@ mod tests {
     };
 
     assert_eq!(viewport.viewport_f32(), (1.0, 2.0, 3.0, 4.0, 0.25, 0.75));
-    assert_eq!(
-      ScissorRect::from(&viewport),
-      ScissorRect {
-        x: 1,
-        y: 2,
-        width: 3,
-        height: 4
-      }
-    );
+    let rect = ScissorRect::from(&viewport);
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (1, 2, 3, 4));
   }
 }

@@ -24,6 +24,7 @@ use crate::render::{
   },
   viewport::{
     ScissorRect,
+    Update,
     Viewport,
   },
   RenderContext,
@@ -179,8 +180,8 @@ impl<'list> List<'list> {
               };
               let current =
                 self.begin(*render_pass, viewport, destination, &mut depth)?;
-              viewport
-                .validate(name, current.size)
+              Update::Reset(name, viewport)
+                .checked(current.size)
                 .map_err(|error| error.to_string())?;
               view = Some(current);
             }

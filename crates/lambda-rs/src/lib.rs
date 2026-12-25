@@ -17,6 +17,9 @@
 #[path = "../tests/support/fonts.rs"]
 mod font_fixtures;
 
+#[cfg(test)]
+mod allocation_audit;
+
 pub mod component;
 pub mod events;
 

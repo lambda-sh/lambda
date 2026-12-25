@@ -1332,6 +1332,71 @@ mod tests {
   /// plus validation branches for bind group dynamic offsets and index buffers.
   #[test]
   fn render_pass_encoder_encodes_commands_and_validates_index_buffers() {
+    exercise_triangle(|_| {});
+  }
+
+  /// Measures each update independently and varies only the draw count.
+  ///
+  /// # Panics
+  /// Fails on a broken control, allocation, extra check or rejected draw.
+  #[test]
+  fn viewport_validation_cost() {
+    use std::hint::black_box;
+
+    use crate::{
+      allocation_audit::OPERATIONS,
+      render::viewport::{
+        ViewportBuilder,
+        CHECKS,
+      },
+    };
+
+    OPERATIONS.set(Some(0));
+    let control = black_box(Box::new(black_box(1)));
+    assert_eq!(OPERATIONS.replace(None), Some(1));
+    drop(control);
+
+    exercise_triangle(|pass| {
+      let view = ViewportBuilder::new().build(4, 4);
+      for update in [
+        Update::Viewport(&view),
+        Update::Scissor("SetScissor", (&view).into()),
+        Update::Both(&view),
+      ] {
+        let updates = [update; 1000];
+        update.checked(pass.size).unwrap();
+
+        OPERATIONS.set(Some(0));
+        for item in &updates {
+          black_box(item).checked(pass.size).unwrap();
+        }
+        assert_eq!(OPERATIONS.replace(None), Some(0));
+
+        for draws in [1, 100] {
+          CHECKS.set(0);
+          for item in &updates {
+            pass.apply(*item).unwrap();
+            for _ in 0..draws {
+              pass.draw(0..3, 0..1).unwrap();
+            }
+          }
+          assert_eq!(CHECKS.get(), updates.len());
+        }
+      }
+      println!(
+        "verified 0 allocations and 1000 checks per kind at 1 and 100 draws"
+      );
+    });
+  }
+
+  /// Sets up a triangle pass and checks basic encoder invariants.
+  ///
+  /// # Arguments
+  /// - `probe` - Additional commands after binding the pipeline and index buffer.
+  ///
+  /// # Panics
+  /// Fails on unavailable required graphics resources or incorrect pass state.
+  fn exercise_triangle(probe: impl FnOnce(&mut RenderPassEncoder<'_>)) {
     let Some(gpu) = crate::render::gpu::create_test_gpu("lambda-encoder-test")
     else {
       return;
@@ -1492,6 +1557,7 @@ mod tests {
     }
     rp.draw_indexed(0..3, 0, 0..1)
       .expect("draw within index capacity");
+    probe(&mut rp);
 
     drop(rp);
     let cb = encoder.finish();
