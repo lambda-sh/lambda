@@ -303,7 +303,7 @@ pub(super) struct Run {
 /// Reusable list scratch and the context's persistent residency model.
 pub(in crate::render) struct Preparation {
   /// Maximum number of visible instances across all passes.
-  limit: u32,
+  pub(super) limit: u32,
   /// Persistent mappings plus the proposed reservations for this list.
   pub(super) atlas: Atlas,
   /// Sources in painter's order, discarded at the end of the list.

@@ -393,3 +393,34 @@ fn restores_scissor_and_resets_immediates_only_after_ink() {
     assert_eq!(colors[32 * 256 + column], expected);
   }
 }
+
+/// A growing label reuses storage and stops at a non-power-of-two budget.
+///
+/// # Panics
+/// Fails if a stream upload fails or a smaller submission shrinks capacity.
+#[test]
+fn grows_instance_capacity_geometrically_within_the_limit() {
+  let Some(graphics) = create_test_gpu("text-growth") else {
+    return;
+  };
+  let mut resources = Resources::new(&graphics).unwrap();
+  let instances = [[[0.0; 3]; 5]; 12];
+  for (count, capacity) in [
+    (1, 1),
+    (2, 2),
+    (3, 4),
+    (4, 4),
+    (5, 8),
+    (7, 8),
+    (9, 11),
+    (11, 11),
+    (2, 11),
+  ] {
+    resources
+      .stream(&graphics, &instances[..count], 11)
+      .unwrap();
+    let buffer = resources.instances.as_ref().unwrap();
+    assert_eq!(buffer.raw().size(), capacity * size_of::<Instance>() as u64);
+  }
+  assert!(resources.stream(&graphics, &instances, 11).is_err());
+}

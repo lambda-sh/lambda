@@ -17,13 +17,7 @@ use super::{
 };
 use crate::render::{
   bind::BindGroup,
-  buffer::{
-    Buffer,
-    BufferBuilder,
-    BufferType,
-    Properties,
-    Usage,
-  },
+  buffer::Buffer,
   encoder::{
     RenderPassEncoder,
     RenderPassError,
@@ -71,6 +65,7 @@ impl Resources {
   /// # Arguments
   /// - `graphics` - Device and queue that own the stream.
   /// - `instances` - Nonempty validated list in painter's order.
+  /// - `limit` - Maximum instance count validated for this device.
   ///
   /// # Returns
   /// Success after initializing or updating the stream.
@@ -81,23 +76,25 @@ impl Resources {
     &mut self,
     graphics: &Gpu,
     instances: &[Instance],
+    limit: u32,
   ) -> Result<(), String> {
-    let bytes = std::mem::size_of_val(instances) as u64;
-    if let Some(buffer) = &self.instances {
-      if buffer.raw().size() >= bytes {
-        buffer.write_slice(graphics, 0, instances)?;
-        return Ok(());
-      }
+    if instances.len() > limit as usize {
+      return Err("Text stream exceeds the configured instance limit.".into());
     }
-
-    self.instances = Some(
-      BufferBuilder::new()
-        .with_label("Lambda text instances")
-        .with_buffer_type(BufferType::Vertex)
-        .with_usage(Usage::VERTEX)
-        .with_properties(Properties::CPU_VISIBLE)
-        .build(graphics, instances.to_vec())?,
-    );
+    let bytes = std::mem::size_of_val(instances) as u64;
+    let buffer = match &self.instances {
+      Some(buffer) if buffer.raw().size() >= bytes => buffer,
+      _ => {
+        // A typewriter effect can reveal one more glyph every frame.
+        let capacity = instances.len().next_power_of_two().min(limit as usize);
+        self.instances.insert(Buffer::vertex_stream::<Instance>(
+          graphics,
+          "Lambda text instances",
+          capacity,
+        )?)
+      }
+    };
+    buffer.write_slice(graphics, 0, instances)?;
     return Ok(());
   }
 
@@ -322,7 +319,7 @@ impl Preparation {
     #[cfg(feature = "profiling-render")]
     let _transfer = crate::profiling::render::phase("render.text.transfer");
     resources
-      .stream(graphics, &self.instances)
+      .stream(graphics, &self.instances, self.limit)
       .map_err(|cause| format!("text command {command} instances: {cause}"))?;
     #[cfg(feature = "profiling-render")]
     {
