@@ -115,7 +115,7 @@ impl FontFace {
     buffer.set_invisible_glyph(Some(GlyphId::new(u32::from(INVISIBLE_GLYPH))));
     buffer.guess_segment_properties();
 
-    let font = ShaperFont::new(&self.shaping);
+    let font = ShaperFont::new(self.font());
     harfrust::shape(&font, &mut buffer, ShapeOptions::default())
       .map_err(|error| error.to_string())?;
     if !buffer.allocation_successful() {
@@ -129,8 +129,7 @@ impl FontFace {
       let index = u16::try_from(info.glyph_id)
         .map_err(|_| "glyph index exceeds the outline format")?;
       let start = info.cluster as usize;
-      if (index != INVISIBLE_GLYPH
-        && info.glyph_id >= self.shaping.num_glyphs())
+      if (index != INVISIBLE_GLYPH && info.glyph_id >= self.font().num_glyphs())
         || start >= run.text.len()
         || !run.text.is_char_boundary(start)
       {
@@ -176,7 +175,7 @@ impl FontFace {
   /// Design-unit positions from the glyph origin, or `None` for absent,
   /// invalid or unresolvable data. Layout can then subdivide the advance.
   pub fn ligature_carets(&self, glyph: u16) -> Option<Vec<i16>> {
-    let tables = self.shaping.tables();
+    let tables = self.font().tables();
     let definitions = tables.gdef().ok()?;
     let list = definitions.lig_caret_list()?.ok()?;
     let identifier = GlyphId::new(u32::from(glyph));

@@ -176,7 +176,7 @@ impl RasterGlyph<'_> {
       Self::Face { face, index } => {
         let mut commands = Vec::new();
         face
-          .outline(index, &mut commands)
+          .write_outline(index, &mut commands)
           .ok_or_else(|| format!("could not read glyph {index} outline"))?;
         let mut rasterizer = Rasterizer::new(width, height);
         let scale = f64::from(pixels_per_em) / f64::from(face.units_per_em());

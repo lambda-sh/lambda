@@ -88,6 +88,7 @@ fn preserves_quadratic_and_cubic_contours() {
     let glyph = face.glyph_index('S').unwrap();
     let bounds = face.outline(glyph, &mut commands).unwrap();
     assert_eq!(bounds, OutlineBounds { minimum, maximum });
+    assert_eq!(face.bounds(glyph), Some(bounds));
     assert!(matches!(commands.first(), Some(OutlineCommand::Move(_))));
     assert_eq!(commands.last(), Some(&OutlineCommand::Close));
     assert!(commands.iter().any(|command| match command {
@@ -98,8 +99,10 @@ fn preserves_quadratic_and_cubic_contours() {
 
     let space = face.glyph_index(' ').unwrap();
     assert!(face.advance(space).unwrap() > 0);
+    assert_eq!(face.bounds(space), None);
     assert_eq!(face.outline(space, &mut commands), None);
     assert!(commands.is_empty());
+    assert_eq!(face.bounds(u16::MAX), None);
     assert_eq!(face.outline(u16::MAX, &mut commands), None);
     assert_eq!(face.advance(u16::MAX), None);
   }
@@ -177,7 +180,7 @@ fn rejects_collections_bitmaps_and_malformed_faces() {
     let offset = u32::from_be_bytes(record[8..12].try_into().unwrap());
     record[8..12].copy_from_slice(&(offset + 16).to_be_bytes());
   }
-  assert!(owned_ttf_parser::Face::parse(&collection, 0).is_ok());
+  assert!(read_fonts::FontRef::from_index(&collection, 0).is_ok());
   let reason = FontFace::from_bytes(collection).unwrap_err();
   assert!(reason.contains("collections"));
 }
@@ -189,9 +192,13 @@ fn rejects_collections_bitmaps_and_malformed_faces() {
 #[test]
 fn rejects_missing_layout_tables() {
   for (tag, expected) in [
+    (b"head", "font header"),
+    (b"maxp", "glyph count"),
     (b"cmap", "character map"),
+    (b"hhea", "horizontal metrics"),
     (b"hmtx", "horizontal metrics"),
     (b"glyf", "outlines"),
+    (b"loca", "outlines"),
   ] {
     let mut bytes = VARIABLE.to_vec();
     let (records, _) = bytes[12..].as_chunks_mut::<16>();
@@ -200,6 +207,37 @@ fn rejects_missing_layout_tables() {
       .find(|record| record[..4] == *tag)
       .unwrap();
     record[..4].fill(0);
+
+    let reason = FontFace::from_bytes(bytes).unwrap_err();
+    assert!(reason.contains(expected), "{reason}");
+  }
+}
+
+/// Guards against silently substituting defaults for corrupt font metrics.
+///
+/// # Panics
+/// Panics if a required fixture field is absent or the face loads without
+/// a valid em size, glyph count or horizontal advance record.
+#[test]
+fn rejects_invalid_design_metrics_before_shaping() {
+  // Each offset names a big-endian 16-bit field within its OpenType table.
+  for (tag, offset, value, expected) in [
+    (b"head", 18, 0_u16, "units per em"),
+    (b"head", 18, 16_385, "units per em"),
+    (b"maxp", 4, 0, "glyph"),
+    (b"hhea", 34, 0, "horizontal metrics"),
+    (b"hhea", 34, u16::MAX, "horizontal metrics"),
+  ] {
+    let face = read_fonts::FontRef::new(VARIABLE).unwrap();
+    let record = face
+      .table_directory()
+      .table_records()
+      .iter()
+      .find(|record| record.tag() == read_fonts::types::Tag::new(tag))
+      .unwrap();
+    let start = record.offset() as usize + offset;
+    let mut bytes = VARIABLE.to_vec();
+    bytes[start..start + 2].copy_from_slice(&value.to_be_bytes());
 
     let reason = FontFace::from_bytes(bytes).unwrap_err();
     assert!(reason.contains(expected), "{reason}");

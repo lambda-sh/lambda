@@ -1,43 +1,22 @@
 //! Owned outline faces and measurements independent of a render device.
 
-use std::{
-  fmt,
-  sync::Arc,
-};
+use std::fmt;
 
-use harfrust::font::{
-  Blob,
+use read_fonts::TableProvider;
+use skrifa::{
+  DrawMemory,
   Font,
-};
-use owned_ttf_parser::{
-  AsFaceRef,
   GlyphId,
-  OutlineBuilder,
-  OwnedFace,
+  GlyphSourceOrder,
+  PathSink,
+  ScalerFont,
+  ScalerSource,
 };
-
-/// Shares a single allocation between the outline parser and shaping tables.
-struct FontData {
-  /// Parsed tables and their original immutable bytes.
-  face: OwnedFace,
-}
-
-impl AsRef<[u8]> for FontData {
-  /// Borrows the same byte buffer for shaping.
-  ///
-  /// # Returns
-  /// The entire standalone font file for the lifetime of the borrow.
-  fn as_ref(&self) -> &[u8] {
-    return self.face.as_slice();
-  }
-}
 
 /// A validated standalone font with immutable bytes and default variation axes.
 pub struct FontFace {
-  /// Owner of the shared storage and outline tables.
-  data: Arc<FontData>,
-  /// Cached shaping tables referencing the same bytes at the default axes.
-  pub(super) shaping: Font,
+  /// Owns the font shared by shaping and unhinted design-unit outlines.
+  scaler: ScalerFont,
 }
 
 impl fmt::Debug for FontFace {
@@ -94,13 +73,21 @@ pub enum OutlineCommand {
 }
 
 impl FontFace {
+  /// Borrows the scaler's font for layout and shaping.
+  ///
+  /// # Returns
+  /// The same default instance and cached tables used for drawing.
+  pub(super) fn font(&self) -> &Font {
+    return self.scaler.font();
+  }
+
   /// Reads the denominator for converting design units into physical pixels.
   ///
   /// # Returns
   /// The validated, nonzero number of design units per em.
   #[cfg(feature = "text-rasterization")]
   pub(super) fn units_per_em(&self) -> u16 {
-    return self.data.face.as_face_ref().units_per_em();
+    return self.font().units_per_em();
   }
 
   /// Parses a single face without copying its bytes or loading system fonts.
@@ -120,24 +107,40 @@ impl FontFace {
       return Err("font collections require a face index".into());
     }
 
-    let face = OwnedFace::from_vec(bytes, 0)
+    let font = Font::new(bytes, 0)
+      .ok_or_else(|| "cannot parse font header".to_owned())?;
+    // Check raw tables before the font model can supply fallback metrics.
+    let tables = font.tables();
+    let header = tables
+      .head()
       .map_err(|error| format!("cannot parse font header: {error}"))?;
-    let tables = face.as_face_ref().tables();
+    if !(16..=16_384).contains(&header.units_per_em()) {
+      return Err("font units per em must be between 16 and 16384".into());
+    }
+    let maximum = tables
+      .maxp()
+      .map_err(|error| format!("cannot parse glyph count: {error}"))?;
+    if maximum.num_glyphs() == 0 {
+      return Err("font must contain at least one glyph".into());
+    }
+    tables
+      .cmap()
+      .map_err(|error| format!("cannot parse character map: {error}"))?;
+    let metrics = tables
+      .hmtx()
+      .map_err(|error| format!("cannot parse horizontal metrics: {error}"))?;
+    if metrics.h_metrics().is_empty() {
+      return Err("missing or truncated horizontal metrics".into());
+    }
 
-    if tables.glyf.is_none() && tables.cff.is_none() && tables.cff2.is_none() {
+    // Use the same outline source for ink bounds and paths, even when a
+    // font also provides embedded color or bitmap strikes.
+    let source = ScalerSource::new(font, GlyphSourceOrder::OUTLINES);
+    let scaler = ScalerFont::unhinted(source, None);
+    if scaler.underlying_outline_source().is_none() {
       return Err("missing or invalid TrueType or CFF outlines".into());
     }
-    if tables.cmap.is_none() {
-      return Err("missing or invalid character map".into());
-    }
-    if tables.hmtx.is_none() {
-      return Err("missing or invalid horizontal metrics".into());
-    }
-
-    let data = Arc::new(FontData { face });
-    let shaping = Font::new(Blob::Shared(data.clone()), 0)
-      .ok_or_else(|| "cannot read shaping tables for this face".to_owned())?;
-    return Ok(Self { data, shaping });
+    return Ok(Self { scaler });
   }
 
   /// Scales the face metrics without rounding to integral pixels.
@@ -149,15 +152,15 @@ impl FontFace {
   /// The scaled metrics, or `None` for an invalid size or unrepresentable
   /// scale or line height.
   pub fn metrics(&self, size: f32) -> Option<FontMetrics> {
-    let face = self.data.face.as_face_ref();
-    let scale = size / f32::from(face.units_per_em());
+    let line = self.font().metrics().h_line()?;
+    let scale = size / f32::from(self.font().units_per_em());
     if !scale.is_finite() || scale <= 0.0 {
       return None;
     }
 
-    let ascent = f32::from(face.ascender()).max(0.0) * scale;
-    let descent = (-f32::from(face.descender())).max(0.0) * scale;
-    let line_gap = f32::from(face.line_gap()).max(0.0) * scale;
+    let ascent = line.ascender.to_f32().max(0.0) * scale;
+    let descent = (-line.descender.to_f32()).max(0.0) * scale;
+    let line_gap = line.line_gap.to_f32().max(0.0) * scale;
     if !(ascent + descent + line_gap).is_finite() {
       return None;
     }
@@ -178,9 +181,11 @@ impl FontFace {
   /// # Returns
   /// A face-local glyph index, or `None` for missing or invalid mappings.
   pub fn glyph_index(&self, character: char) -> Option<u16> {
-    let face = self.data.face.as_face_ref();
-    let index = face.glyph_index(character)?.0;
-    return (index != 0 && index < face.number_of_glyphs()).then_some(index);
+    let index = self.font().charmap().map_unicode(character)?.to_u32();
+    if index == 0 || index >= self.font().num_glyphs() {
+      return None;
+    }
+    return u16::try_from(index).ok();
   }
 
   /// Reads the horizontal pen advance before kerning or shaping.
@@ -191,12 +196,16 @@ impl FontFace {
   /// # Returns
   /// The advance in design units, or `None` for an invalid glyph or metric.
   pub fn advance(&self, glyph: u16) -> Option<u16> {
-    let face = self.data.face.as_face_ref();
-    if glyph >= face.number_of_glyphs() {
+    if u32::from(glyph) >= self.font().num_glyphs() {
       return None;
     }
 
-    return face.glyph_hor_advance(GlyphId(glyph));
+    return self
+      .font()
+      .tables()
+      .hmtx()
+      .ok()?
+      .advance(GlyphId::from(glyph));
   }
 
   /// Measures outline extents without retaining a path.
@@ -205,13 +214,37 @@ impl FontFace {
   /// - `glyph` - Glyph index in this face.
   ///
   /// # Returns
-  /// Design-unit extents, or `None` for an unavailable or empty outline.
+  /// Design-unit extents, or `None` for an unavailable, unrepresentable
+  /// or empty outline.
   pub fn bounds(&self, glyph: u16) -> Option<OutlineBounds> {
-    let face = self.data.face.as_face_ref();
-    let bounds = face.glyph_bounding_box(GlyphId(glyph))?;
+    if u32::from(glyph) >= self.font().num_glyphs() {
+      return None;
+    }
+    let bounds = self
+      .scaler
+      .linear_glyph_metrics()
+      .extents(GlyphId::from(glyph))?;
+    if bounds.width <= 0.0 || bounds.height <= 0.0 {
+      return None;
+    }
+
+    // Height extends down from the top bearing. Round fractional CFF
+    // extents outward so a mask includes the entire contour.
+    let left = bounds.x_bearing.floor();
+    let bottom = (bounds.y_bearing - bounds.height).floor();
+    let right = (bounds.x_bearing + bounds.width).ceil();
+    let top = bounds.y_bearing.ceil();
+    let range = f32::from(i16::MIN)..=f32::from(i16::MAX);
+    if ![left, bottom, right, top]
+      .iter()
+      .all(|value| range.contains(value))
+    {
+      return None;
+    }
+
     return Some(OutlineBounds {
-      minimum: [bounds.x_min, bounds.y_min],
-      maximum: [bounds.x_max, bounds.y_max],
+      minimum: [left as i16, bottom as i16],
+      maximum: [right as i16, top as i16],
     });
   }
 
@@ -228,23 +261,39 @@ impl FontFace {
     glyph: u16,
     output: &mut Vec<OutlineCommand>,
   ) -> Option<OutlineBounds> {
-    output.clear();
-    let face = self.data.face.as_face_ref();
-    if glyph >= face.number_of_glyphs() {
-      return None;
-    }
-
-    let Some(bounds) = face.outline_glyph(GlyphId(glyph), &mut Path(output))
-    else {
-      // A malformed contour may fail after emitting some segments.
+    let Some(bounds) = self.bounds(glyph) else {
       output.clear();
       return None;
     };
+    self.write_outline(glyph, output)?;
+    return Some(bounds);
+  }
 
-    return Some(OutlineBounds {
-      minimum: [bounds.x_min, bounds.y_min],
-      maximum: [bounds.x_max, bounds.y_max],
-    });
+  /// Emits an already measured outline without recomputing its extents.
+  ///
+  /// Measuring a CFF glyph can itself require walking the contour.
+  ///
+  /// # Arguments
+  /// - `glyph` - Glyph index with nonempty bounds in this face.
+  /// - `output` - Reusable contour storage. Empty on failure.
+  ///
+  /// # Returns
+  /// `Some(())` after a complete path, or `None` for missing or invalid ink.
+  pub(super) fn write_outline(
+    &self,
+    glyph: u16,
+    output: &mut Vec<OutlineCommand>,
+  ) -> Option<()> {
+    output.clear();
+    let outline = self.scaler.outline(GlyphId::from(glyph))?;
+    let result = outline.draw(DrawMemory::Scratch, &mut Path(output));
+    if result.is_err() || output.is_empty() {
+      // A malformed contour can fail after emitting some segments.
+      output.clear();
+      return None;
+    }
+
+    return Some(());
   }
 }
 
@@ -254,7 +303,7 @@ struct Path<'a>(
   &'a mut Vec<OutlineCommand>,
 );
 
-impl OutlineBuilder for Path<'_> {
+impl PathSink for Path<'_> {
   /// Starts a contour.
   ///
   /// # Arguments
