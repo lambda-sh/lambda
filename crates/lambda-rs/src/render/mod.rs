@@ -1204,22 +1204,17 @@ impl RenderContext {
             })?;
           rp_encoder.set_pipeline(pipeline_ref)?;
         }
-        RenderCommand::SetViewports { viewports, .. } => {
-          for vp in viewports {
-            rp_encoder.apply(viewport::Update::Reset("SetViewports", &vp))?;
+        #[allow(deprecated)]
+        RenderCommand::SetViewport { .. }
+        | RenderCommand::SetViewportAndScissor { .. }
+        | RenderCommand::SetScissor { .. }
+        | RenderCommand::SetViewports { .. }
+        | RenderCommand::SetScissors { .. } => {
+          if let Some(update) = cmd.rectangle_update(rp_encoder.size)? {
+            let _replacement = rp_encoder.apply(update)?;
             #[cfg(feature = "text-rendering")]
-            {
-              scissor = (&vp).into();
-            }
-          }
-        }
-        RenderCommand::SetScissors { viewports, .. } => {
-          for vp in viewports {
-            rp_encoder
-              .apply(viewport::Update::Scissor("SetScissors", (&vp).into()))?;
-            #[cfg(feature = "text-rendering")]
-            {
-              scissor = (&vp).into();
+            if let Some(clip) = _replacement {
+              scissor = clip;
             }
           }
         }
@@ -1621,13 +1616,11 @@ mod tests {
     let min_align = gpu.limit_min_uniform_buffer_offset_alignment();
 
     let commands = vec![
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![initial_viewport.clone()],
+      RenderCommand::SetScissor {
+        rect: (&initial_viewport).into(),
       },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![initial_viewport.clone()],
+      RenderCommand::SetViewport {
+        viewport: initial_viewport.clone(),
       },
       RenderCommand::SetPipeline { pipeline: 0 },
       RenderCommand::SetBindGroup {
@@ -1771,6 +1764,7 @@ mod tests {
   /// If playback fails or the recorded operation names, ordering or nesting are
   /// incorrect.
   #[cfg(feature = "profiling-render-detail")]
+  #[allow(deprecated)]
   fn check_render_detail(
     context: &mut RenderContext,
     commands: &[RenderCommand],
@@ -1803,6 +1797,15 @@ mod tests {
           pipeline,
           offset: 0,
           bytes: vec![0; 4],
+        },
+        RenderCommand::SetViewport {
+          viewport: viewport.clone(),
+        },
+        RenderCommand::SetScissor {
+          rect: (&viewport).into(),
+        },
+        RenderCommand::SetViewportAndScissor {
+          viewport: viewport.clone(),
         },
         RenderCommand::SetViewports {
           start_at: 0,
@@ -1892,6 +1895,9 @@ mod tests {
           "render.command.set_vertex_buffer",
           "render.command.set_index_buffer",
           "render.upload.immediates",
+          "render.command.set_viewport",
+          "render.command.set_scissor",
+          "render.command.set_viewport_and_scissor",
           "render.command.set_viewport",
           "render.command.set_scissor",
           "render.command.draw",
@@ -2315,13 +2321,11 @@ mod tests {
       CommandEncoder::new(&render_context, "lambda-e2e-encoder");
 
     let surface_pass_commands = vec![
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![viewport_small.clone(), viewport_offset.clone()],
+      RenderCommand::SetScissor {
+        rect: (&viewport_offset).into(),
       },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![viewport_small.clone(), viewport_offset.clone()],
+      RenderCommand::SetViewport {
+        viewport: viewport_small.clone(),
       },
       RenderCommand::SetStencilReference { reference: 1 },
       RenderCommand::SetPipeline {
@@ -2414,6 +2418,9 @@ mod tests {
     };
     let calls = encoder::SETTERS.take();
     assert_eq!(calls[..2], initial(&viewport));
+    assert_eq!(calls[2], (None, Some((&viewport_offset).into())));
+    assert_eq!(calls[3], (Some(viewport_small.clone()), None));
+    assert_eq!(calls.len(), 6);
     assert_eq!(calls[calls.len() - 2..], initial(&viewport_small));
 
     // A 17-pixel mapping and clip fit the surface but not the selected
@@ -2434,9 +2441,8 @@ mod tests {
         if !first {
           changes.insert(
             0,
-            RenderCommand::SetScissors {
-              start_at: 0,
-              viewports: vec![wide.clone()],
+            RenderCommand::SetScissor {
+              rect: (&wide).into(),
             },
           );
         }

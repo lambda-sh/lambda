@@ -328,7 +328,7 @@ pub struct RenderPassEncoder<'pass> {
   /// Sample count for MSAA validation.
   sample_count: u32,
   /// Physical bounds for every rectangle update in this pass.
-  size: [u32; 2],
+  pub(super) size: [u32; 2],
   /// Destination color format when the pass has color output.
   destination_color_format: Option<TextureFormat>,
   /// Destination depth format when a depth attachment is present.

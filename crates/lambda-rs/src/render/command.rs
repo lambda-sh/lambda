@@ -7,7 +7,14 @@
 
 use std::ops::Range;
 
-use super::viewport::Viewport;
+use super::{
+  encoder::RenderPassError,
+  viewport::{
+    ScissorRect,
+    Update,
+    Viewport,
+  },
+};
 
 /// Engine-level index format for indexed drawing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,14 +50,37 @@ pub enum RenderDestination {
 /// configuration errors.
 #[derive(Debug, Clone)]
 pub enum RenderCommand {
-  /// Set one or more viewports starting at `start_at` slot.
+  /// Change the pixel and depth mapping while preserving the clip.
+  SetViewport {
+    /// New mapping inside the active destination.
+    viewport: Viewport,
+  },
+  /// Replace the clip without moving the viewport.
+  SetScissor {
+    /// Absolute pixel bounds inside the active destination.
+    rect: ScissorRect,
+  },
+  /// Map draws and reset clipping to the same rectangle.
+  SetViewportAndScissor {
+    /// Mapping whose pixel bounds become the new clip.
+    viewport: Viewport,
+  },
+  /// Set both rectangles from one legacy viewport.
+  #[deprecated(
+    note = "Use SetViewportAndScissor, or SetViewport to preserve the clip"
+  )]
   SetViewports {
+    /// Only slot zero is supported.
     start_at: u32,
+    /// Exactly one viewport.
     viewports: Vec<Viewport>,
   },
-  /// Set one or more scissor rectangles matching the current viewports.
+  /// Replace only the clip, ignoring any supplied depths.
+  #[deprecated(note = "Use SetScissor with ScissorRect::from(&viewport)")]
   SetScissors {
+    /// Only slot zero is supported.
     start_at: u32,
+    /// Exactly one pixel rectangle.
     viewports: Vec<Viewport>,
   },
   /// Bind a previously attached graphics pipeline by id.
@@ -135,9 +165,103 @@ pub enum RenderCommand {
   },
 }
 
+impl RenderCommand {
+  /// Decodes the same state change for text preparation and encoding.
+  ///
+  /// # Arguments
+  /// - `size` - Physical destination dimensions for diagnostics.
+  ///
+  /// # Returns
+  /// A borrowed update, or `None` for other commands.
+  ///
+  /// # Errors
+  /// Rejects unsupported slots and counts before examining an entry.
+  #[allow(deprecated)]
+  pub(super) fn rectangle_update(
+    &self,
+    size: [u32; 2],
+  ) -> Result<Option<Update<'_>>, RenderPassError> {
+    let update = match self {
+      Self::SetViewport { viewport } => Update::Viewport(viewport),
+      Self::SetScissor { rect } => Update::Scissor("SetScissor", *rect),
+      Self::SetViewportAndScissor { viewport } => Update::Both(viewport),
+      Self::SetViewports {
+        start_at,
+        viewports,
+      }
+      | Self::SetScissors {
+        start_at,
+        viewports,
+      } => {
+        let paired = matches!(self, Self::SetViewports { .. });
+        let name = if paired {
+          "SetViewports"
+        } else {
+          "SetScissors"
+        };
+        let (0, [view]) = (*start_at, viewports.as_slice()) else {
+          return Err(RenderPassError::Validation(format!(
+            "{name}: slot {start_at}, count {} on {}x{} requires slot 0 and count 1",
+            viewports.len(), size[0], size[1]
+          )));
+        };
+        if paired {
+          Update::Reset(name, view)
+        } else {
+          Update::Scissor(name, view.into())
+        }
+      }
+      _ => return Ok(None),
+    };
+    return Ok(Some(update));
+  }
+}
+
 #[cfg(test)]
 mod tests {
-  use super::IndexFormat;
+  use super::*;
+
+  /// Checks shape precedence and legacy effects even with invalid depth.
+  ///
+  /// # Panics
+  /// Fails if legacy state, ignored depths or diagnostics change.
+  #[test]
+  #[allow(deprecated)]
+  fn legacy_slot_zero_only() {
+    let mut view = super::super::viewport::ViewportBuilder::new().build(8, 8);
+    for start_at in 0..=1 {
+      for count in 0..=2 {
+        let valid = start_at == 0 && count == 1;
+        for paired in [true, false] {
+          view.min_depth = if valid && paired { 0.0 } else { f32::NAN };
+          let viewports = vec![view.clone(); count];
+          let command = if paired {
+            RenderCommand::SetViewports {
+              start_at,
+              viewports,
+            }
+          } else {
+            RenderCommand::SetScissors {
+              start_at,
+              viewports,
+            }
+          };
+          let result = command.rectangle_update([8, 8]);
+          if valid {
+            let (mapping, clip) =
+              result.unwrap().unwrap().checked([8, 8]).unwrap();
+            assert_eq!(mapping, paired.then_some(&view));
+            assert_eq!(clip, Some((&view).into()));
+          } else {
+            let message = result.err().unwrap().to_string();
+            assert!(
+              message.contains(&format!("slot {start_at}, count {count}"))
+            );
+          }
+        }
+      }
+    }
+  }
 
   /// Ensures engine-facing index formats map to platform wgpu index formats.
   #[test]

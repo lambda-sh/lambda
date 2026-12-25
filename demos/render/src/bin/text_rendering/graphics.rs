@@ -213,16 +213,14 @@ impl Graphics {
     );
 
     commands.extend([
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![panel.map.clone()],
+      RenderCommand::SetViewportAndScissor {
+        viewport: panel.map.clone(),
       },
       RenderCommand::DrawText {
         batch: panel.map_labels(&camera),
       },
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![surface.clone()],
+      RenderCommand::SetViewportAndScissor {
+        viewport: surface.clone(),
       },
       RenderCommand::DrawText {
         batch: panel.labels.clone(),
@@ -293,9 +291,8 @@ impl Graphics {
           .with_coordinates(left as i32, top as i32)
           .build(right - left, bottom - top);
         commands.extend([
-          RenderCommand::SetScissors {
-            start_at: 0,
-            viewports: vec![bounds],
+          RenderCommand::SetScissor {
+            rect: (&bounds).into(),
           },
           RenderCommand::Immediates {
             pipeline: self.background,

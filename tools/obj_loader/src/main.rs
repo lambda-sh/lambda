@@ -254,22 +254,14 @@ impl Component<ComponentResult, String> for ObjLoader {
       .expect("No render pipeline actively set for rendering.");
 
     return vec![
-      RenderCommand::SetViewports {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
-      RenderCommand::SetScissors {
-        start_at: 0,
-        viewports: vec![viewport.clone()],
-      },
-      RenderCommand::SetPipeline {
-        pipeline: render_pipeline,
-      },
       RenderCommand::BeginRenderPass {
         render_pass: self
           .render_pass
           .expect("Cannot begin the render pass when it doesn't exist."),
-        viewport: viewport.clone(),
+        viewport,
+      },
+      RenderCommand::SetPipeline {
+        pipeline: render_pipeline,
       },
       RenderCommand::BindVertexBuffer {
         pipeline: render_pipeline,

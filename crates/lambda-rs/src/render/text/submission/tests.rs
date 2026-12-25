@@ -234,16 +234,14 @@ fn all_placements_and_overrides_match_their_reference_images() {
         );
         commands.insert(
           1,
-          RenderCommand::SetViewports {
-            start_at: 0,
-            viewports: vec![viewport.clone()],
+          RenderCommand::SetViewportAndScissor {
+            viewport: viewport.clone(),
           },
         );
         commands.insert(
           2,
-          RenderCommand::SetScissors {
-            start_at: 0,
-            viewports: vec![scissor.clone()],
+          RenderCommand::SetScissor {
+            rect: (&scissor).into(),
           },
         );
         assert!(!renderer.try_render(commands.clone()).unwrap());

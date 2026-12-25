@@ -22,7 +22,10 @@ use crate::render::{
     DepthFormat,
     TextureFormat,
   },
-  viewport::Viewport,
+  viewport::{
+    ScissorRect,
+    Viewport,
+  },
   RenderContext,
 };
 
@@ -39,8 +42,8 @@ struct View<'list> {
   depth: Option<DepthFormat>,
   /// Latest viewport, including the origin in target coordinates.
   viewport: &'list Viewport,
-  /// Latest scissor since the last viewport change.
-  scissor: &'list Viewport,
+  /// Absolute clip retained across viewport-only changes.
+  scissor: ScissorRect,
 }
 
 /// Read-only resources needed to replay the same traversal without allocation.
@@ -134,7 +137,7 @@ impl<'list> List<'list> {
       color,
       depth,
       viewport,
-      scissor: viewport,
+      scissor: viewport.into(),
     });
   }
 
@@ -168,31 +171,18 @@ impl<'list> List<'list> {
               if view.is_some() {
                 return Err("nested render pass".to_string());
               }
-              let destination = match item {
+              let (destination, name) = match item {
                 Some(RenderCommand::BeginRenderPassTo {
                   destination, ..
-                }) => *destination,
-                _ => RenderDestination::Surface,
+                }) => (*destination, "BeginRenderPassTo"),
+                _ => (RenderDestination::Surface, "BeginRenderPass"),
               };
-              view = Some(self.begin(
-                *render_pass,
-                viewport,
-                destination,
-                &mut depth,
-              )?);
-            }
-            Some(RenderCommand::SetViewports { viewports, .. }) => {
-              if let (Some(current), Some(last)) = (&mut view, viewports.last())
-              {
-                current.viewport = last;
-                current.scissor = last;
-              }
-            }
-            Some(RenderCommand::SetScissors { viewports, .. }) => {
-              if let (Some(current), Some(last)) = (&mut view, viewports.last())
-              {
-                current.scissor = last;
-              }
+              let current =
+                self.begin(*render_pass, viewport, destination, &mut depth)?;
+              viewport
+                .validate(name, current.size)
+                .map_err(|error| error.to_string())?;
+              view = Some(current);
             }
             Some(RenderCommand::EndRenderPass) => view = None,
             Some(RenderCommand::DrawText { batch }) => {
@@ -210,6 +200,20 @@ impl<'list> List<'list> {
                   scissor: current.scissor,
                 },
               }));
+            }
+            Some(other) => {
+              if let Some(current) = &mut view {
+                if let Some(update) = other
+                  .rectangle_update(current.size)
+                  .map_err(|error| error.to_string())?
+                {
+                  let (mapping, clip) = update
+                    .checked(current.size)
+                    .map_err(|error| error.to_string())?;
+                  current.viewport = mapping.unwrap_or(current.viewport);
+                  current.scissor = clip.unwrap_or(current.scissor);
+                }
+              }
             }
             None if view.is_some() => {
               return Err("missing EndRenderPass".into())
@@ -308,7 +312,7 @@ impl State {
     &self,
     encoder: &mut RenderPassEncoder<'_>,
     command: usize,
-    scissor: &crate::render::viewport::ScissorRect,
+    scissor: &ScissorRect,
   ) -> Result<(), RenderPassError> {
     let storage = self.storage.as_ref().ok_or_else(|| {
       RenderPassError::Validation("text draw without preparation".into())

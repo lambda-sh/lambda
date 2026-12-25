@@ -86,7 +86,7 @@ fn input<'list>(
     command,
     target: [256, 256],
     viewport,
-    scissor: viewport,
+    scissor: viewport.into(),
     batch,
   };
 }
@@ -356,7 +356,7 @@ fn restores_scissor_and_resets_immediates_only_after_ink() {
     .plan([
       input(2, &viewport, &empty),
       BatchInput {
-        scissor: &later,
+        scissor: (&later).into(),
         ..input(5, &viewport, &batch)
       },
     ])

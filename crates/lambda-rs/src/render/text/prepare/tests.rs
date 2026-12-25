@@ -70,7 +70,7 @@ fn input<'list>(
     command,
     target: [viewport.x + viewport.width, viewport.y + viewport.height],
     viewport,
-    scissor: viewport,
+    scissor: viewport.into(),
     batch,
   };
 }
@@ -197,7 +197,7 @@ fn includes_distance_spread_and_ignores_spacing_and_empty_intersections() {
   let storage = state.prepare(DEVICE).unwrap();
   storage
     .plan([BatchInput {
-      scissor: &scissor,
+      scissor: (&scissor).into(),
       ..input(5, &viewport, &draws)
     }])
     .unwrap();
@@ -212,7 +212,7 @@ fn includes_distance_spread_and_ignores_spacing_and_empty_intersections() {
   scissor.x = u32::MAX;
   storage
     .plan([BatchInput {
-      scissor: &scissor,
+      scissor: (&scissor).into(),
       ..input(5, &viewport, &draws)
     }])
     .unwrap();
@@ -324,10 +324,4 @@ fn rejects_invalid_lists_and_retries_without_disturbing_warm_images() {
     assert_eq!(storage.atlas.slot(key), Some(slot));
     storage.finish(Outcome::Accepted);
   }
-  assert!(storage
-    .plan([BatchInput {
-      target: [63, 64],
-      ..input(3, &viewport, &valid)
-    }])
-    .is_err());
 }

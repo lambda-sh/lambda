@@ -10,13 +10,17 @@ include!("example.rs");
 ///
 /// # Returns
 /// True for a text batch and false for every other command.
+#[allow(deprecated)]
 fn draws_text(command: &lambda::render::command::RenderCommand) -> bool {
   use lambda::render::command::RenderCommand::*;
 
   return match command {
     #[cfg(any(feature = "typed", feature = "complete", feature = "unified"))]
     DrawText { .. } => true,
-    SetViewports { .. }
+    SetViewport { .. }
+    | SetScissor { .. }
+    | SetViewportAndScissor { .. }
+    | SetViewports { .. }
     | SetScissors { .. }
     | SetPipeline { .. }
     | BeginRenderPass { .. }
