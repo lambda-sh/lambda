@@ -326,6 +326,9 @@ profiled detail=true overflow=true passes=2 draws=64 exhausted=4
 profiled detail=true overflow=false passes=2 draws=6 exhausted=0
 test result: ok. 1 passed; 0 failed"""
         self.assertEqual(len(profiler_cpu.check_recording(log, True)), 4)
+        serialized = f"test {profiler_cpu.ENGINE_PROBE} ... {log}"
+        self.assertEqual(profiler_cpu.check_recording(serialized, True),
+                         profiler_cpu.check_recording(log, True))
         with self.assertRaises(ValueError):
             profiler_cpu.check_recording(log.replace("draws=6", "draws=0"), True)
 
@@ -334,6 +337,11 @@ test result: ok. 1 passed; 0 failed"""
                "headless pixels=white ticks=[2, 3, 4]\n"
                "test result: ok. 1 passed; 0 failed\n")
         self.assertEqual(profiler_cpu.check_probe(log, True)["draw_ticks"], [2, 3, 4])
+        serialized = f"test {profiler_cpu.PLATFORM_PROBE} ... {log}"
+        self.assertEqual(profiler_cpu.check_probe(serialized, True),
+                         profiler_cpu.check_probe(log, True))
+        with self.assertRaises(ValueError):
+            profiler_cpu.check_probe(serialized.replace(profiler_cpu.PLATFORM_PROBE, "unrelated"), True)
         for before, after in [("1 passed", "0 passed"), ("2, 3, 4", "2, 3"),
                               ("2, 3, 4", "2, 0, 4"), ("white", "black")]:
             with self.subTest(change=after), self.assertRaises(ValueError):

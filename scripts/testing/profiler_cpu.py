@@ -11,10 +11,19 @@ import ci_features
 import profiler_overhead
 import run_benchmarks
 
+PLATFORM_PROBE = "wgpu::gpu::headless::headless_draw_clock"
+ENGINE_PROBE = "render::encoder::draw_tests::headless_profiler_draws"
+
+
+def probe_lines(log, test_name):
+    """Remove the expected test's inline libtest prefix when execution is serialized."""
+    prefix = f"test {test_name} ... "
+    return [line.removeprefix(prefix) for line in log.splitlines()]
+
 
 def check_probe(log, software):
     """Prevent empty selections and capability-only results from passing."""
-    lines = log.splitlines()
+    lines = probe_lines(log, PLATFORM_PROBE)
     if not any(line.startswith("test result: ok. 1 passed;") for line in lines):
         raise ValueError("expected exactly one passing device test")
     adapter, = [line for line in lines if line.startswith("adapter=")]
@@ -32,7 +41,7 @@ def check_probe(log, software):
 
 def check_recording(log, capable):
     """Require pass-only, detailed, deliberately exhausted and restarted sessions."""
-    lines = log.splitlines()
+    lines = probe_lines(log, ENGINE_PROBE)
     if not any(line.startswith("test result: ok. 1 passed;") for line in lines):
         raise ValueError("expected exactly one passing engine test")
     records = [line for line in lines if line.startswith("profiled ")]
@@ -56,7 +65,7 @@ def probe(root):
         ci_features.verify(inventory, scope, "full")
     command = [
         "cargo", "test", "--locked", "-p", "lambda-rs-platform", "--features",
-        ",".join(feature_sets["platform"]), "--lib", "wgpu::gpu::headless::headless_draw_clock",
+        ",".join(feature_sets["platform"]), "--lib", PLATFORM_PROBE,
         "--", "--exact", "--ignored", "--nocapture",
     ]
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -66,7 +75,7 @@ def probe(root):
     evidence = check_probe(result.stdout, software)
     command = [
         "cargo", "test", "--locked", "-p", "lambda-rs", "--features",
-        ",".join(feature_sets["engine"]), "--lib", "render::encoder::draw_tests::headless_profiler_draws",
+        ",".join(feature_sets["engine"]), "--lib", ENGINE_PROBE,
         "--", "--exact", "--ignored", "--nocapture",
     ]
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
