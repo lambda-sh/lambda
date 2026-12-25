@@ -395,6 +395,13 @@ fn run_child(case: &str) -> String {
 }
 
 /// Collect exactly one report per mask and reject a silently skipped child.
+///
+/// Accept the test name prefix that libtest writes before uncaptured output
+/// when tests are serialized.
+///
+/// # Panics
+/// If a child fails, emits a missing, duplicate or malformed report, or
+/// reports observations inconsistent with its selected mask.
 #[test]
 fn independent_memory_streams() {
   if let Ok(case) = std::env::var(CHILD) {
@@ -405,13 +412,25 @@ fn independent_memory_streams() {
     }
     return;
   }
+
+  let test_prefix =
+    concat!("test ", stringify!(independent_memory_streams), " ... ");
   let mut rows = Vec::new();
   for mask in 0..16 {
     let report = run_child(&mask.to_string());
-    let line = report
-      .lines()
-      .find_map(|line| line.strip_prefix("memory row "))
-      .unwrap();
+    let mut reported_rows = report.lines().filter_map(|line| {
+      line
+        .strip_prefix(test_prefix)
+        .unwrap_or(line)
+        .strip_prefix("memory row ")
+    });
+    let line = reported_rows.next().unwrap_or_else(|| {
+      panic!("missing memory row for mask {mask}: {report}")
+    });
+    assert!(
+      reported_rows.next().is_none(),
+      "multiple memory rows for mask {mask}: {report}"
+    );
     let row: Value = serde_json::from_str(line).unwrap();
     assert_eq!(row["mask"], mask);
     rows.push(row);
