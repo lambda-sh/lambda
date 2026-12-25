@@ -11,6 +11,7 @@ use lambda_platform::text::{
   shape::{
     writing_system,
     ShapeRun,
+    ShapedGlyph,
     WritingSystem,
   },
 };
@@ -124,26 +125,43 @@ impl LineShaper<'_> {
         groups.reverse();
       }
 
-      for (range, script, tab, style) in groups {
-        if tab {
-          output.push(Glyph {
-            #[cfg(feature = "text-rendering")]
-            outline: None,
-            source: GlyphSource::Tab,
-            bytes: clusters[range.start].bytes.clone(),
-            size: style.size,
-            advance: 0.0,
-            origin: [0.0; 2],
-            replaced: false,
-          });
+      // Only a change in actual face, size, script or direction should
+      // interrupt kerning. Resolve requested styles before joining them.
+      let mut resolved = Vec::new();
+      for sequence in groups.chunk_by(|left, right| {
+        !left.2 && !right.2 && left.1 == right.1 && left.3.size == right.3.size
+      }) {
+        let destination = if sequence.len() == 1 {
+          &mut output
         } else {
-          self.shape_group(
-            &clusters[range],
-            style,
-            script,
-            reversed,
-            &mut output,
-          )?;
+          &mut resolved
+        };
+        for (range, script, tab, style) in sequence {
+          if *tab {
+            destination.push(Glyph {
+              #[cfg(feature = "text-rendering")]
+              outline: None,
+              source: GlyphSource::Tab,
+              bytes: clusters[range.start].bytes.clone(),
+              size: style.size,
+              advance: 0.0,
+              origin: [0.0; 2],
+              replaced: false,
+            });
+          } else {
+            self.shape_group(
+              &clusters[range.clone()],
+              style,
+              *script,
+              reversed,
+              destination,
+            )?;
+          }
+        }
+
+        if sequence.len() > 1 {
+          self.join_faces(&resolved, sequence[0].1, reversed, &mut output)?;
+          resolved.clear();
         }
       }
     }
@@ -194,20 +212,7 @@ impl LineShaper<'_> {
       };
 
       let bytes = group[0].bytes.start..group[group.len() - 1].bytes.end;
-      let glyphs = font
-        .face
-        .shape(ShapeRun {
-          text: &self.text[bytes.clone()],
-          before: &self.text[self.bytes.start..bytes.start],
-          after: &self.text[bytes.end..self.bytes.end],
-          language: self.language,
-          script,
-          right_to_left: reversed,
-        })
-        .map_err(|reason| TextError::LayoutFailed {
-          bytes: bytes.clone(),
-          reason,
-        })?;
+      let glyphs = self.shape_face(font, bytes.clone(), script, reversed)?;
 
       if glyphs.iter().any(|glyph| glyph.index == 0) {
         let mut retry = vec![false; group.len()];
@@ -236,32 +241,137 @@ impl LineShaper<'_> {
         continue;
       }
 
-      let scale = font
-        .face
-        .metrics(style.size)
-        .ok_or_else(|| TextError::LayoutFailed {
-          bytes: bytes.clone(),
-          reason: "font scale exceeds layout precision".into(),
-        })?
-        .scale;
-      for glyph in glyphs {
-        let start = bytes.start + glyph.bytes.start;
-        let end = bytes.start + glyph.bytes.end;
-        output.push(Glyph {
-          #[cfg(feature = "text-rendering")]
-          outline: None,
-          source: GlyphSource::Face((*font).clone(), glyph.index),
-          bytes: start..end,
-          size: style.size,
-          advance: glyph.advance as f32 * scale,
-          origin: [
-            glyph.offset[0] as f32 * scale,
-            -((glyph.offset[1] as f32) * scale),
-          ],
-          replaced: false,
-        });
-      }
+      Self::append(output, font, style.size, bytes, glyphs)?;
     }
+    return Ok(());
+  }
+
+  /// Reshapes adjacent styled pieces that selected the same physical face.
+  ///
+  /// # Arguments
+  /// - `resolved` - Visual glyphs sharing a script, size and direction.
+  /// - `script` - Script selected for this sequence.
+  /// - `reversed` - True for right-to-left shaping.
+  /// - `output` - Destination for final glyphs in visual order.
+  ///
+  /// # Errors
+  /// Reports invalid shaping results or metrics for a joined run.
+  fn join_faces(
+    &self,
+    resolved: &[Glyph],
+    script: Option<WritingSystem>,
+    reversed: bool,
+    output: &mut Vec<Glyph>,
+  ) -> Result<(), TextError> {
+    for group in resolved.chunk_by(|left, right| {
+      !left.replaced
+        && !right.replaced
+        && matches!(
+          (&left.source, &right.source),
+          (GlyphSource::Face(first, _), GlyphSource::Face(second, _))
+            if first.identity == second.identity
+        )
+    }) {
+      let first = &group[0];
+      let last = &group[group.len() - 1];
+      let bytes = first.bytes.start.min(last.bytes.start)
+        ..first.bytes.end.max(last.bytes.end);
+      let style = self.styles.partition_point(|item| item.end <= bytes.start);
+      if bytes.end > self.styles[style].end {
+        if let GlyphSource::Face(font, _) = &first.source {
+          let joined =
+            self.shape_face(font, bytes.clone(), script, reversed)?;
+          if joined.iter().all(|glyph| glyph.index != 0) {
+            Self::append(output, font, first.size, bytes, joined)?;
+            continue;
+          }
+        }
+      }
+      output.extend_from_slice(group);
+    }
+    return Ok(());
+  }
+
+  /// Shapes one candidate face with context limited to this visual line.
+  ///
+  /// # Arguments
+  /// - `font` - Face selected for the range.
+  /// - `bytes` - Logical source range within the line.
+  /// - `script` - Resolved script if available.
+  /// - `reversed` - True for right-to-left shaping.
+  ///
+  /// # Returns
+  /// Glyphs with byte offsets relative to the requested range.
+  ///
+  /// # Errors
+  /// Reports shaping failures with their absolute source range.
+  fn shape_face(
+    &self,
+    font: &Font,
+    bytes: Range<usize>,
+    script: Option<WritingSystem>,
+    reversed: bool,
+  ) -> Result<Vec<ShapedGlyph>, TextError> {
+    return font
+      .face
+      .shape(ShapeRun {
+        text: &self.text[bytes.clone()],
+        before: &self.text[self.bytes.start..bytes.start],
+        after: &self.text[bytes.end..self.bytes.end],
+        language: self.language,
+        script,
+        right_to_left: reversed,
+      })
+      .map_err(|reason| TextError::LayoutFailed {
+        bytes: bytes.clone(),
+        reason,
+      });
+  }
+
+  /// Scales resolved glyphs and restores absolute source offsets.
+  ///
+  /// # Arguments
+  /// - `output` - Destination in visual order.
+  /// - `font` - Face retained by every glyph.
+  /// - `size` - Requested logical pixels per em.
+  /// - `bytes` - Absolute source range of the run.
+  /// - `glyphs` - Shaped glyphs in design units.
+  ///
+  /// # Errors
+  /// Reports unrepresentable scaling for the selected face.
+  fn append(
+    output: &mut Vec<Glyph>,
+    font: &Font,
+    size: f32,
+    bytes: Range<usize>,
+    glyphs: Vec<ShapedGlyph>,
+  ) -> Result<(), TextError> {
+    let scale = font
+      .face
+      .metrics(size)
+      .ok_or_else(|| TextError::LayoutFailed {
+        bytes: bytes.clone(),
+        reason: "font scale exceeds layout precision".into(),
+      })?
+      .scale;
+    for glyph in glyphs {
+      let start = bytes.start + glyph.bytes.start;
+      let end = bytes.start + glyph.bytes.end;
+      output.push(Glyph {
+        #[cfg(feature = "text-rendering")]
+        outline: None,
+        source: GlyphSource::Face(font.clone(), glyph.index),
+        bytes: start..end,
+        size,
+        advance: glyph.advance as f32 * scale,
+        origin: [
+          glyph.offset[0] as f32 * scale,
+          -((glyph.offset[1] as f32) * scale),
+        ],
+        replaced: false,
+      });
+    }
+
     return Ok(());
   }
 

@@ -248,3 +248,51 @@ fn rejects_invalid_colors_and_sizes_with_source_context() {
     ));
   }
 }
+
+/// A requested style can resolve to an existing face in any family.
+///
+/// # Panics
+/// Panics if a redundant style changes kerning, ligatures, or wrapping,
+/// or if a real bold fallback loses its own metrics.
+#[test]
+fn shapes_across_styles_that_resolve_to_the_same_face() {
+  let regular = FontFamily::new(&font("latin-variable.ttf"));
+  let arabic = FontFamily::new(&font("arabic.ttf"));
+  for builder in [
+    TextLayoutBuilder::new(&regular, 20.0),
+    TextLayoutBuilder::new(&regular, 20.0).with_fallback(&latin()),
+    TextLayoutBuilder::new(&arabic, 20.0).with_fallback(&regular),
+  ] {
+    for (first, last) in [("A", "V"), ("f", "fi")] {
+      let expected = builder.build(&format!("{first}{last}")).unwrap();
+      let actual = builder
+        .clone()
+        .with_width(expected.size()[0] + 0.1)
+        .build_spans(&[
+          TextSpan::new(first),
+          TextSpan::new(last).with_style(FaceStyle::Bold),
+        ])
+        .unwrap();
+      assert_eq!(actual.lines(), expected.lines());
+      assert_eq!(actual.ink_bounds(), expected.ink_bounds());
+    }
+  }
+
+  let bold = [
+    TextSpan::new("A"),
+    TextSpan::new("V").with_style(FaceStyle::Bold),
+  ];
+  let family = latin();
+  let expected = TextLayoutBuilder::new(&family, 20.0)
+    .build_spans(&bold)
+    .unwrap();
+  let actual = TextLayoutBuilder::new(&arabic, 20.0)
+    .with_fallback(&family)
+    .build_spans(&bold)
+    .unwrap();
+  // The base families contribute different minimum line heights.
+  let ink = actual.ink_bounds().unwrap().size;
+  assert_eq!(ink, expected.ink_bounds().unwrap().size);
+  let plain = TextLayoutBuilder::new(&regular, 20.0).build("AV").unwrap();
+  assert_ne!(ink, plain.ink_bounds().unwrap().size);
+}
