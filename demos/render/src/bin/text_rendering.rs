@@ -1,5 +1,5 @@
 //! Explore multilingual text and drag over the radio message in either view.
-//! Press F or the arrow keys to compare the demo's font subsets.
+//! Press F or the arrow keys to compare fonts and Geist Pixel shapes.
 
 #![allow(clippy::needless_return)]
 
@@ -77,7 +77,7 @@ const HEADER_HEIGHT: f32 = 106.0;
 /// Keep font identities stable for cached glyphs across window resizes.
 struct Families {
   /// Named Latin families in cycling order. The first is active.
-  latin: [(&'static str, FontFamily); 5],
+  latin: [(&'static str, FontFamily); 9],
   /// Primary family of the mixed-direction radio message.
   arabic: FontFamily,
 }
@@ -89,7 +89,7 @@ impl Families {
   /// demo's source directory when no adjacent font directory exists.
   ///
   /// # Returns
-  /// Five Latin families in cycling order and the Arabic family.
+  /// Nine Latin selections in cycling order and the Arabic family.
   ///
   /// # Errors
   /// Propagates the failing file path and the read or parse error.
@@ -107,7 +107,7 @@ impl Families {
   /// Registers real bold faces where the demo includes a second weight.
   ///
   /// # Arguments
-  /// - `directory` - Root of the demo font assets, including shared fixtures.
+  /// - `directory` - Directory containing the original TrueType files.
   ///
   /// # Returns
   /// A retained set of families ready for layout and font switching.
@@ -127,10 +127,7 @@ impl Families {
     let latin = [
       (
         "Noto Sans",
-        family(
-          "fixtures/latin-variable.ttf",
-          Some("fixtures/latin-bold.ttf"),
-        )?,
+        family("NotoSans-Regular.ttf", Some("NotoSans-Bold.ttf"))?,
       ),
       (
         "OpenMono",
@@ -138,12 +135,23 @@ impl Families {
       ),
       (
         "Gohufont",
-        family("Gohufont-Regular.ttf", Some("Gohufont-Bold.ttf"))?,
+        family(
+          "gohufont-regular-14px-square.ttf",
+          Some("gohufont-bold-14px-square.ttf"),
+        )?,
       ),
-      ("Geist Pixel", family("GeistPixel-Regular.ttf", None)?),
-      ("Datatype", family("Datatype-Regular.ttf", None)?),
+      // Vercel publishes each pixel shape as a separate regular face.
+      ("Geist Pixel Square", family("GeistPixel-Square.ttf", None)?),
+      ("Geist Pixel Grid", family("GeistPixel-Grid.ttf", None)?),
+      ("Geist Pixel Circle", family("GeistPixel-Circle.ttf", None)?),
+      (
+        "Geist Pixel Triangle",
+        family("GeistPixel-Triangle.ttf", None)?,
+      ),
+      ("Geist Pixel Line", family("GeistPixel-Line.ttf", None)?),
+      ("Datatype", family("Datatype[wdth,wght].ttf", None)?),
     ];
-    let arabic = family("fixtures/arabic.ttf", None)?;
+    let arabic = family("NotoSansArabic-Regular.ttf", None)?;
     return Ok(Self { latin, arabic });
   }
 }
@@ -200,15 +208,15 @@ impl Panel {
     let title = TextLayoutBuilder::new(family, 24.0)
       .build_markup("[b]Hello World[/b]")?;
     // Both spans share the font's baseline, including at mixed sizes.
-    let control = |hint| {
+    let control = |hint, size| {
       return small.build_spans(&[
         TextSpan::new(hint).with_color(MUTED),
-        TextSpan::new(name).with_size(16.0).with_color(GOLD),
+        TextSpan::new(name).with_size(size).with_color(GOLD),
       ]);
     };
-    let mut selector = control("F  Next font    ")?;
+    let mut selector = control("F  Next font    ", 16.0)?;
     if selector.size()[0] > width {
-      selector = control("[F]  ")?;
+      selector = control("[F]  ", 12.0)?;
     }
     let mut rows = [
       (small.build("LAMBDA    /    TEXT RENDERING")?, 0.0),
@@ -229,6 +237,41 @@ impl Panel {
       }
     }
     return Ok(rows);
+  }
+
+  /// Shows the selected face at a size that reveals individual pixel shapes.
+  ///
+  /// # Arguments
+  /// - `family` - Current Latin family.
+  /// - `rows` - Header labels to keep clear of the sample.
+  /// - `width` - Available logical width inside the sidebar margins.
+  ///
+  /// # Returns
+  /// The right-aligned sample and its origin relative to the header, or
+  /// `None` when the ink would crowd a label or cross the divider.
+  ///
+  /// # Errors
+  /// Propagates layout errors for the sample.
+  fn specimen(
+    family: &FontFamily,
+    rows: &[(TextLayout, f32)],
+    width: f32,
+  ) -> Result<Option<(TextLayout, [f32; 2])>, TextError> {
+    let edge = rows
+      .iter()
+      .filter_map(|(layout, _)| layout.ink_bounds())
+      .map(|ink| ink.origin[0] + ink.size[0])
+      .fold(0.0, f32::max);
+    let sample = TextLayoutBuilder::new(family, 72.0).build("Aa")?;
+    let Some(ink) = sample.ink_bounds() else {
+      return Ok(None);
+    };
+    let left = width - ink.size[0];
+    let top = (HEADER_HEIGHT - ink.size[1]) / 2.0;
+    if left < edge + 16.0 || top < 8.0 {
+      return Ok(None);
+    }
+    return Ok(Some((sample, [left - ink.origin[0], top - ink.origin[1]])));
   }
 
   /// Compares literal tags with identical styles from spans and markup.
@@ -323,8 +366,12 @@ impl Panel {
       );
     };
     let width = clip.width as f32 / scale;
+    let rows = Self::header(latin, font_name, width)?;
+    if let Some((sample, [left, top])) = Self::specimen(latin, &rows, width)? {
+      label(sample, MARGIN + left, top, MINT);
+    }
     let [(heading, heading_top), (title, title_top), (selector, selector_top)] =
-      Self::header(latin, font_name, width)?;
+      rows;
     label(heading, MARGIN, heading_top, MINT);
     label(title, MARGIN, title_top, [1.0; 4]);
     label(selector, MARGIN, selector_top, [1.0; 4]);

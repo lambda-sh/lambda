@@ -1,8 +1,9 @@
-Shared demo and test fonts
+Test and benchmark fonts
 
-These are renamed, reduced fixtures for tests and demos. OFL.txt contains
-the copyright notices and SIL Open Font License 1.1 for these fonts. The
-license also applies to the modified fixtures. Verify the binaries with
+These renamed, reduced fixtures pin text metrics for verification.
+OFL.txt contains the copyright notices and SIL Open Font License 1.1
+for these fonts. The license also applies to the modified fixtures.
+Verify the binaries with
 shasum -a 256 -c SHA256SUMS in this directory. coverage.txt lists the
 actual Unicode character maps. Shaping can also produce unencoded glyphs.
 

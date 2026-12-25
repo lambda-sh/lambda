@@ -1,67 +1,62 @@
 North Harbor demo fonts
 
-North Harbor reads nine files from this directory tree at startup.
-Keep the license and copyright notices with the corresponding files.
+The demo uses the 13 original TrueType files listed in SHA256SUMS.
+Lambda reads them as distributed, without subsetting, renaming internal
+families, tracing bitmaps, or converting variable fonts to static faces.
+Keep the notices and licenses below with the files. Run
+shasum -a 256 -c SHA256SUMS in this directory to verify the downloads.
 
-  Noto Sans and Noto Sans Arabic, SIL Open Font License 1.1
-    fixtures/latin-variable.ttf, fixtures/latin-bold.ttf, fixtures/arabic.ttf
-    See fixtures/OFL.txt for the notices and license, fixtures/SOURCES.txt
-    for the upstream versions and modifications, and fixtures/coverage.txt
-    for character coverage. Other files in fixtures are for verification.
+The fixtures subdirectory contains reduced fonts for tests and benchmarks.
+North Harbor and the text overlay example do not use those files.
 
-The six comparison files listed below are modified TrueType subsets.
-Each covers printable ASCII (U+0020 through U+007E) and é (U+00E9).
-The adjacent licenses apply to the modified files. Verify each set
-with shasum -a 256 -c SHA256SUMS here and again inside fixtures.
+Noto Sans and Noto Sans Arabic
+  https://github.com/notofonts/noto-fonts/tree/main/hinted/ttf
+  NotoSans/NotoSans-Regular.ttf
+    Git blob d55220958aa51eeeb85048d746eabe43d2cd9f14
+  NotoSans/NotoSans-Bold.ttf
+    Git blob 27131f8f479947ef1b6c1d0bc9ad5ab3d30bd831
+  NotoSansArabic/NotoSansArabic-Regular.ttf
+    Git blob ce21d4f5ac8765b51b9eedb1bb5c0069ee8115a4
+  Copyright 2015-2021 Google LLC. All Rights Reserved.
+  SIL Open Font License 1.1, Noto-OFL.txt
 
-OpenMono-Regular.ttf and OpenMono-Bold.ttf
-  OpenMono 1.001, SIL Open Font License 1.1
-  https://github.com/anomalyco/openmono/blob/v1.001/fonts/OpenMono/ttf/OpenMono-Regular.ttf
-  Git blob 0f65b1c9852e32506331502dd783431a7cd27685
-  https://github.com/anomalyco/openmono/blob/v1.001/fonts/OpenMono/ttf/OpenMono-Bold.ttf
-  Git blob 903b7f41a6b875e97e17141839e0a0ca876a9dbe
-  OpenMono-OFL.txt
+OpenMono
+  https://github.com/anomalyco/openmono/tree/v1.001/fonts/OpenMono/ttf
+  OpenMono-Regular.ttf
+    Git blob 0f65b1c9852e32506331502dd783431a7cd27685
+  OpenMono-Bold.ttf
+    Git blob 903b7f41a6b875e97e17141839e0a0ca876a9dbe
+  SIL Open Font License 1.1, OpenMono-OFL.txt
 
-Gohufont-Regular.ttf and Gohufont-Bold.ttf
-  Gohufont 14, WTFPL version 2
-  Copyright 2010 by Hugo Chargois (https://font.gohu.org/)
-  TrueType conversion by Guilherme Maeda
-  https://github.com/koemaeda/gohufont-ttf/blob/master/gohufont-14.ttf
-  Git blob 310b6f7a0474a1c67d0d0042bfdeed875d131f49
-  Bold bitmap by Hugo Chargois
-  https://github.com/hchargois/gohufont/blob/master/gohufont-14b.bdf
-  Git blob 632f4d866a5d5479827e0e6fc50ad63061898712
-  Gohufont-WTFPL.txt
+Gohufont
+  Copyright 2015 by Hugo Chargois (https://font.gohu.org/)
+  https://github.com/hchargois/gohufont
+  FontPixel distributes matching square outline versions of the 14 px
+  bitmap faces. Lambda needs outlines for both coverage masks and SDFs.
+  https://fontpixel.com/en/fonts/gohufont/
+  https://fontpixel.com/downloads/gohufont-regular-14px-square.ttf
+  https://fontpixel.com/downloads/gohufont-bold-14px-square.ttf
+  WTFPL version 2, Gohufont-WTFPL.txt
 
-GeistPixel-Regular.ttf
-  Geist Pixel Regular 1.000, SIL Open Font License 1.1
-  https://github.com/google/fonts/blob/main/ofl/geistpixel/GeistPixel%5BELSH%5D.ttf
-  Git blob dee1baceebd60ebb15f6b9909d43cad4dc48024d
-  GeistPixel-OFL.txt
+Geist Pixel
+  https://github.com/vercel/geist-font/tree/main/fonts/GeistPixel/ttf
+  GeistPixel-Square.ttf
+    Git blob 8ad54b9edd494702a4c4b72a0630de6ac67afdd8
+  GeistPixel-Grid.ttf
+    Git blob 00e04bf822da9f670caa7514aa3d3d43a3577fec
+  GeistPixel-Circle.ttf
+    Git blob d8e64440e532aca663005259795a4634811907c0
+  GeistPixel-Triangle.ttf
+    Git blob 87fe122172e1bc9ef65548dd53b9b2b2198dc1f0
+  GeistPixel-Line.ttf
+    Git blob 086d4603de7dc493127c7b41de435926a5847d54
+  Copyright 2026 The Geist Pixel Project Authors
+  (https://github.com/vercel/geistpixel-font.git)
+  SIL Open Font License 1.1, GeistPixel-OFL.txt
 
-Datatype-Regular.ttf
-  Datatype Regular 1.202, SIL Open Font License 1.1
+Datatype
   https://github.com/google/fonts/blob/main/ofl/datatype/Datatype%5Bwdth%2Cwght%5D.ttf
-  Git blob 2c9a8d09c96fe275c9f234acdcc9484ab4197ff9
-  Datatype-OFL.txt
-
-Preparation
-
-Use FontTools 4.69.1 without timestamp recalculation. Subset to the
-code points above, preserving the missing-glyph outline, all name IDs
-and kern, mark, mkmk, liga and clig features. Drop hinting, embedded
-bitmap strikes and STAT. Instantiate variable fonts at the default axes.
-Geist Pixel uses ELSH = 0 (Regular). The original ELSH axis selects
-pixel shapes. It has no weight, italic or slant axis. Datatype uses
-its default width and weight. Weights 400 and 700 give identical
-outlines for these characters.
-
-For Gohufont Bold use the regular subset's metrics and replace the glyphs
-with outlines from the original bold bitmap. Trace each contiguous run
-of lit pixels in a row as a clockwise rectangle. For each grid corner
-(column, row) in the 8 by 14 bitmap, use x = round(column * 2048 / 14)
-and y = 1610 - round(row * 2048 / 14). Keep the 1170-unit advance and
-use the left edge of the outline as the side bearing.
-
-Set the weight to 400 or 700 and set the corresponding style flags.
-Prefix internal family names with Lambda Demo to identify modified files.
+  Datatype[wdth,wght].ttf
+    Git blob 2c9a8d09c96fe275c9f234acdcc9484ab4197ff9
+  Lambda uses the default instance of the variable font.
+  SIL Open Font License 1.1, Datatype-OFL.txt

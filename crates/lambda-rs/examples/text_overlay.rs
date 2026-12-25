@@ -84,7 +84,7 @@ fn present(context: &mut RenderContext) -> Result<(), String> {
     .map(std::path::PathBuf::from)
     .unwrap_or_else(|| {
       std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../demos/render/assets/fonts/fixtures/latin-variable.ttf")
+        .join("../../demos/render/assets/fonts/NotoSans-Regular.ttf")
     });
   let font = Font::from_file(&path).map_err(|error| error.to_string())?;
   let label = TextLayoutBuilder::new(&FontFamily::new(&font), 24.0)

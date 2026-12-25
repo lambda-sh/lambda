@@ -12,7 +12,7 @@ fn missing_font_reports_the_selected_asset_path() {
   assert!(matches!(
     Families::from_directory(&directory),
     Err(TextError::FontIo {path, ..})
-      if path == directory.join("fixtures/latin-variable.ttf")
+      if path == directory.join("NotoSans-Regular.ttf")
   ));
 }
 
@@ -246,10 +246,19 @@ fn switching_fonts_reflows_all_labels_and_preserves_selection() {
   for (key, expected) in [
     (VirtualKey::KeyF, "OpenMono"),
     (VirtualKey::ArrowRight, "Gohufont"),
-    (VirtualKey::KeyF, "Geist Pixel"),
+    (VirtualKey::KeyF, "Geist Pixel Square"),
+    (VirtualKey::ArrowRight, "Geist Pixel Grid"),
+    (VirtualKey::KeyF, "Geist Pixel Circle"),
+    (VirtualKey::ArrowRight, "Geist Pixel Triangle"),
+    (VirtualKey::KeyF, "Geist Pixel Line"),
     (VirtualKey::KeyF, "Datatype"),
     (VirtualKey::KeyF, "Noto Sans"),
     (VirtualKey::ArrowLeft, "Datatype"),
+    (VirtualKey::ArrowLeft, "Geist Pixel Line"),
+    (VirtualKey::ArrowLeft, "Geist Pixel Triangle"),
+    (VirtualKey::ArrowLeft, "Geist Pixel Circle"),
+    (VirtualKey::ArrowLeft, "Geist Pixel Grid"),
+    (VirtualKey::ArrowLeft, "Geist Pixel Square"),
   ] {
     demo
       .on_keyboard_event(&Key::Pressed {
@@ -290,7 +299,7 @@ fn switching_fonts_reflows_all_labels_and_preserves_selection() {
   }
 }
 
-/// Verifies the actual demo inputs across all five Latin families.
+/// Verifies the actual demo inputs across all nine Latin selections.
 ///
 /// # Panics
 /// Panics if a face lacks demo characters, the markup prints literally,
@@ -320,7 +329,7 @@ fn every_face_shows_the_rich_text_example() {
 /// # Panics
 /// Panics if a demo font loses its bold face or a single-weight family
 /// gains a synthetic weight. The letter A changes its ink bounds in all
-/// three bold fixtures even when the advance stays fixed.
+/// three bold faces even when the advance stays fixed.
 #[test]
 fn bold_markup_selects_the_registered_weight() {
   for (name, family) in Families::load().unwrap().latin {
@@ -330,23 +339,37 @@ fn bold_markup_selects_the_registered_weight() {
     assert_eq!(bold.text(), regular.text());
     assert!(bold.missing_ranges().is_empty());
     assert_eq!(
-      bold.ink_bounds() == regular.ink_bounds(),
-      matches!(name, "Geist Pixel" | "Datatype"),
+      bold.ink_bounds() != regular.ink_bounds(),
+      matches!(name, "Noto Sans" | "OpenMono" | "Gohufont"),
       "{name}"
     );
   }
 }
 
-/// Keeps the selector and title clear of each other and the first rule.
+/// Keeps the selector, title and large sample clear of the first rule.
 ///
 /// # Panics
-/// Panics if ink crosses another row, a compact hint loses the name,
-/// or rounding to physical pixels consumes the divider clearance.
+/// Panics if ink crosses another row, the sample crowds a label, a compact
+/// hint loses the name, or rounding consumes the divider clearance.
 #[test]
 fn header_fits_each_face_at_all_display_scales() {
   for (name, family) in Families::load().unwrap().latin {
     for width in [164.0, 397.0] {
       let rows = Panel::header(&family, name, width).unwrap();
+      let specimen = Panel::specimen(&family, &rows, width).unwrap();
+      assert_eq!(specimen.is_some(), width == 397.0, "{name}");
+      if let Some((sample, [left, top])) = specimen {
+        assert!(sample.missing_ranges().is_empty());
+        let bounds = sample.ink_bounds().unwrap();
+        let start = left + bounds.origin[0];
+        assert!((start + bounds.size[0] - width).abs() < 0.01, "{name}");
+        assert!(top + bounds.origin[1] >= 8.0, "{name}");
+        assert!(top + bounds.origin[1] + bounds.size[1] <= HEADER_HEIGHT - 8.0);
+        for (layout, _) in &rows {
+          let ink = layout.ink_bounds().unwrap();
+          assert!(ink.origin[0] + ink.size[0] + 16.0 <= start, "{name}");
+        }
+      }
       let selector = &rows[2].0;
       assert!(selector.text().ends_with(name));
       assert!(selector.size()[0] <= width, "{name}");

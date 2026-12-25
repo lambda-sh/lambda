@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-25T20:34:26Z"
-version: "0.4.9"
+last_updated: "2026-12-25T20:56:17Z"
+version: "0.4.10"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "7a4b530565d45718e01dcef1dc0193889a2c4d40"
+repo_commit: "4036bb2050584dbf46b25a0c174b9a603a2cb3d7"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -235,20 +235,22 @@ inset maps back into the offscreen image before hit testing. See the
 [rendering guide](../docs/rendering.md#placement-and-picking) to apply
 the same convention to your own layouts.
 
-Run `git lfs pull` in a source checkout to fetch the comparison fonts.
+Run `git lfs pull` in a source checkout to fetch the original font files.
 North Harbor first looks for `assets/fonts` beside its executable. If
 that directory is absent, it uses [the demo assets](render/assets/fonts)
-in the checkout. To distribute a standalone copy, place that directory
-at `assets/fonts` beside the binary, including its license notices and
-`fixtures` subdirectory. The [font inventory](render/assets/fonts/SOURCES.txt)
-lists the nine files the demo reads and the modifications to each family.
+in the checkout. For a standalone copy, place the 13 TrueType files,
+notices, licenses and checksums from that directory in `assets/fonts`
+beside the binary. The [font inventory](render/assets/fonts/SOURCES.txt)
+lists the sources. Only tests and benchmarks use the reduced fonts in
+`fixtures`.
 
-- Press `F` or Right Arrow to cycle from the Noto Sans demo subset through
-  OpenMono, Gohufont, Geist Pixel and Datatype. Left Arrow goes back.
-  The active face appears below Hello World.
+- Press `F` or Right Arrow to cycle through Noto Sans, OpenMono, Gohufont,
+  Geist Pixel Square, Grid, Circle, Triangle, Line, and Datatype. Left
+  Arrow steps back. Both directions wrap around. The header names the
+  active face and shows a large `Aa` when space permits.
 - Compare Hello World in the bold faces of Noto Sans, OpenMono and
-  Gohufont. Geist Pixel and Datatype use regular for these letters.
-  The Arabic text keeps its Noto Sans Arabic subset.
+  Gohufont. The five Geist Pixel shapes use separate regular faces.
+  Datatype uses its default weight. Arabic stays in Noto Sans Arabic.
 - Drag across the Arabic and Latin radio message in either view. Both
   copies show the same caret and selection. Narrow the window to wrap
   the message. The panel clips any lines that no longer fit.
@@ -381,6 +383,7 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.10 (2026-12-25) — Use full font files and cycle all five Geist Pixel shapes.
 - 0.4.9 (2026-12-25) — Document external font loading and demo distribution.
 - 0.4.8 (2026-12-25) — Describe the demo subsets, weights and markup sample.
 - 0.4.7 (2026-12-25) — Document the North Harbor font controls and fallback.
