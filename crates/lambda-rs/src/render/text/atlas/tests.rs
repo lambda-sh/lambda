@@ -297,3 +297,50 @@ fn keeps_unwritten_neighbors_on_a_partially_updated_page() {
   assert_eq!(atlas.misses()[1].instance, 1);
   atlas.finish(Outcome::Accepted);
 }
+
+/// Times failed reservations on checkerboards of increasing density.
+///
+/// Every other slot stays pinned. The request needs two adjacent slots,
+/// so every unpinned slot must be considered before rejection. Run with
+/// `--release -- --nocapture` for local comparisons on the same machine.
+///
+/// # Panics
+/// Fails if the allocator moves a pin, accepts a noncontiguous area,
+/// or changes the accepted page after a rejected reservation.
+#[test]
+fn benchmarks_fragmented_page_rejection() {
+  for edge in [32, 16, 8] {
+    let mut atlas = Atlas::new(1);
+    let side = EDGE / edge;
+    let count = side * side;
+    let square = [edge - 2; 2];
+    atlas
+      .plan((0..count).map(|index| (key(u64::from(index)), square)))
+      .unwrap();
+    atlas.finish(Outcome::Accepted);
+    let pinned: Vec<_> = atlas
+      .resident
+      .iter()
+      .filter_map(|(identity, item)| {
+        let [left, top] = item.slot.origin();
+        return ((left / edge + top / edge) % 2 == 0)
+          .then_some((*identity, square));
+      })
+      .collect();
+    assert_eq!(pinned.len(), count as usize / 2);
+    let before = atlas.resident.clone();
+    let wide = (key(u64::from(count)), [2 * edge - 2, edge - 2]);
+    let mut samples = [std::time::Duration::ZERO; 5];
+    for elapsed in &mut samples {
+      let start = std::time::Instant::now();
+      assert!(atlas.plan(pinned.iter().copied().chain([wide])).is_err());
+      *elapsed = start.elapsed();
+      assert_eq!(atlas.resident, before);
+    }
+    samples.sort_unstable();
+    eprintln!(
+      "{count} fragmented slots, median rejection {:?}",
+      samples[2]
+    );
+  }
+}

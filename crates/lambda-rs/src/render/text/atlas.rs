@@ -366,8 +366,7 @@ impl Atlas {
       self.evicted.push(key);
       let page = item.slot.page;
       let allocator = &mut self.proposed[page];
-      allocator.release(item.slot.area);
-      if let Some(area) = allocator.reserve(size) {
+      if let Some(area) = allocator.reclaim(item.slot.area, size) {
         return Some(Slot { page, area });
       }
     }

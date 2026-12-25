@@ -1,5 +1,7 @@
 //! Stable, nonoverlapping rectangles on one atlas page.
 
+use std::collections::HashMap;
+
 use lambda_platform::text::bitmap::MAX_IMAGE_EDGE;
 
 /// Page width and height, including the outermost gutters.
@@ -15,6 +17,14 @@ pub(super) struct Rectangle {
 }
 
 impl Rectangle {
+  /// Finds the exclusive bottom-right corner.
+  ///
+  /// # Returns
+  /// Coordinates in page texels, bounded by the page edge.
+  fn end(self) -> [u32; 2] {
+    return [self.origin[0] + self.size[0], self.origin[1] + self.size[1]];
+  }
+
   /// Joins two free rectangles that share an entire edge.
   ///
   /// # Arguments
@@ -49,6 +59,10 @@ impl Rectangle {
 pub(super) struct Page {
   /// Free space is split along the edges of each new image.
   free: Vec<Rectangle>,
+  /// Disjoint regions have unique top-left and bottom-right corners.
+  starts: HashMap<[u32; 2], usize>,
+  /// Bottom-right coordinates mapped to the same dense free list.
+  ends: HashMap<[u32; 2], usize>,
   /// Live slots, used to restore a completely empty page in one operation.
   occupied: usize,
 }
@@ -60,7 +74,9 @@ impl Page {
   /// Payload capacity in bytes, excluding allocator metadata.
   #[cfg(feature = "profiling-render")]
   pub(super) fn scratch_bytes(&self) -> usize {
-    return self.free.capacity() * size_of::<Rectangle>();
+    return self.free.capacity() * size_of::<Rectangle>()
+      + (self.starts.capacity() + self.ends.capacity())
+        * size_of::<([u32; 2], usize)>();
   }
 
   /// Creates a page whose entire area is available for reservations.
@@ -73,6 +89,8 @@ impl Page {
         origin: [0; 2],
         size: [EDGE; 2],
       }],
+      starts: HashMap::from([([0; 2], 0)]),
+      ends: HashMap::from([([EDGE; 2], 0)]),
       occupied: 0,
     };
   }
@@ -94,7 +112,48 @@ impl Page {
       .min_by_key(|(_, area)| {
         return (area.size[0] * area.size[1], area.origin[1], area.origin[0]);
       })?;
+    return Some(self.occupy(index, size));
+  }
+
+  /// Adds one disjoint region to both corner indices.
+  ///
+  /// # Arguments
+  /// - `area` - Newly available page texels.
+  fn insert(&mut self, area: Rectangle) {
+    self.starts.insert(area.origin, self.free.len());
+    self.ends.insert(area.end(), self.free.len());
+    self.free.push(area);
+  }
+
+  /// Removes a free region and updates the index of the last region.
+  ///
+  /// # Arguments
+  /// - `index` - Current position in the dense free list.
+  ///
+  /// # Returns
+  /// The region available for splitting or coalescing.
+  fn remove(&mut self, index: usize) -> Rectangle {
     let area = self.free.swap_remove(index);
+    self.starts.remove(&area.origin);
+    self.ends.remove(&area.end());
+    if let Some(moved) = self.free.get(index) {
+      self.starts.insert(moved.origin, index);
+      self.ends.insert(moved.end(), index);
+    }
+    return area;
+  }
+
+  /// Splits a known fit into the image slot and up to two remainders.
+  ///
+  /// # Arguments
+  /// - `index` - Free region that contains the requested dimensions.
+  /// - `size` - Padded extent in texels.
+  ///
+  /// # Returns
+  /// The new occupied slot at the selected origin.
+  fn occupy(&mut self, index: usize, size: [u32; 2]) -> Rectangle {
+    let [width, height] = size;
+    let area = self.remove(index);
     let [left, top] = area.origin;
     let remaining_width = area.size[0] - width;
     let remaining_height = area.size[1] - height;
@@ -102,7 +161,7 @@ impl Page {
     // keep the bottom strip intact, filling a row of square images first.
     let full_right = remaining_width > remaining_height;
     if remaining_width > 0 {
-      self.free.push(Rectangle {
+      self.insert(Rectangle {
         origin: [left + width, top],
         size: [
           remaining_width,
@@ -111,7 +170,7 @@ impl Page {
       });
     }
     if remaining_height > 0 {
-      self.free.push(Rectangle {
+      self.insert(Rectangle {
         origin: [left, top + height],
         size: [
           if full_right { width } else { area.size[0] },
@@ -120,10 +179,33 @@ impl Page {
       });
     }
     self.occupied += 1;
-    return Some(Rectangle {
+    return Rectangle {
       origin: area.origin,
       size,
-    });
+    };
+  }
+
+  /// Finds a neighbor sharing a complete edge using four corner lookups.
+  ///
+  /// # Arguments
+  /// - `area` - Newly freed rectangle before insertion.
+  ///
+  /// # Returns
+  /// The neighbor index and exact union, or `None` when no edge matches.
+  fn neighbor(&self, area: Rectangle) -> Option<(usize, Rectangle)> {
+    let [left, top] = area.origin;
+    let [right, bottom] = area.end();
+    for corner in [[right, top], [left, bottom]] {
+      for &index in [self.starts.get(&corner), self.ends.get(&corner)]
+        .into_iter()
+        .flatten()
+      {
+        if let Some(joined) = area.joined(self.free[index]) {
+          return Some((index, joined));
+        }
+      }
+    }
+    return None;
   }
 
   /// Restores an occupied rectangle and coalesces neighboring free regions.
@@ -134,20 +216,75 @@ impl Page {
     self.occupied -= 1;
     if self.occupied == 0 {
       self.free.clear();
-      self.free.push(Rectangle {
+      self.starts.clear();
+      self.ends.clear();
+      area = Rectangle {
         origin: [0; 2],
         size: [EDGE; 2],
-      });
-      return;
+      };
+    } else {
+      while let Some((index, combined)) = self.neighbor(area) {
+        self.remove(index);
+        area = combined;
+      }
     }
-    while let Some((index, combined)) =
-      self.free.iter().enumerate().find_map(|(index, other)| {
-        area.joined(*other).map(|joined| (index, joined))
-      })
-    {
-      self.free.swap_remove(index);
-      area = combined;
-    }
-    self.free.push(area);
+    self.insert(area);
   }
+
+  /// Tries the only region that grew after an unsuccessful page search.
+  ///
+  /// # Arguments
+  /// - `area` - Live slot selected for eviction.
+  /// - `size` - Padded extent that previously failed to fit.
+  ///
+  /// # Returns
+  /// The replacement slot or `None` if more evictions are needed.
+  pub fn reclaim(
+    &mut self,
+    area: Rectangle,
+    size: [u32; 2],
+  ) -> Option<Rectangle> {
+    self.release(area);
+    let index = self.free.len() - 1;
+    let available = self.free[index].size;
+    return (available[0] >= size[0] && available[1] >= size[1])
+      .then(|| self.occupy(index, size));
+  }
+}
+
+/// Exercises both corner indices after splits, swaps and merges.
+///
+/// # Panics
+/// Fails on stale indices, overlapping slots or lost free texels.
+#[test]
+fn reclaims_fragmented_space_in_different_orders() {
+  let mut page = Page::new();
+  let mut occupied = Vec::new();
+  for step in 0..512 {
+    let size = [11 + step * 67 % 159, 7 + step * 13 % 107];
+    if let Some(slot) = page.reserve(size) {
+      occupied.push(slot);
+    } else {
+      let removed = occupied.swap_remove(step as usize % occupied.len());
+      if let Some(slot) = page.reclaim(removed, size) {
+        occupied.push(slot);
+      }
+    }
+    assert_eq!(page.starts.len(), page.free.len());
+    assert_eq!(page.ends.len(), page.free.len());
+    for (index, area) in page.free.iter().enumerate() {
+      assert_eq!(page.starts[&area.origin], index);
+      assert_eq!(page.ends[&area.end()], index);
+    }
+    let total: u32 = occupied
+      .iter()
+      .chain(&page.free)
+      .map(|area| area.size[0] * area.size[1])
+      .sum();
+    assert_eq!(total, EDGE * EDGE);
+  }
+  for slot in occupied {
+    page.release(slot);
+  }
+  assert_eq!(page, Page::new());
 }
