@@ -736,6 +736,7 @@ pub(super) fn run(mut arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     &results.intervals,
     directory.as_deref(),
     settings.pages,
+    settings.warmup,
   )?;
   output["distributions_ns"] = super::comparison::distributions(
     output["samples"]

@@ -47,6 +47,27 @@ fn observe(row: &mut Value, name: &str, value: u64) -> Result<(), String> {
   return Ok(());
 }
 
+/// Predicts a miss using the last two distinct successful page requests.
+///
+/// # Arguments
+/// - `warmup` - Frames priming the two-page cache before numbering restarts.
+/// - `index` - Measured frame, starting at zero.
+///
+/// # Returns
+/// One when the requested size requires replacement, zero for a hit.
+/// The rejected request leaves the order unchanged and retries the prior size.
+fn pressure_miss(warmup: usize, index: usize) -> u64 {
+  let requested = |frame: usize| {
+    let retry = frame % 32 == 3;
+    return (frame - usize::from(retry)) % 3;
+  };
+  let mut history = (0..index).rev().chain((0..warmup).rev()).map(requested);
+  let recent = history.next();
+  let older = history.find(|size| Some(*size) != recent);
+  let current = Some(requested(index));
+  return u64::from(current != recent && current != older);
+}
+
 /// Checks a measured frame against the work done by its pinned fixture.
 ///
 /// # Arguments
@@ -54,6 +75,7 @@ fn observe(row: &mut Value, name: &str, value: u64) -> Result<(), String> {
 /// - `workload`: Selected text operation.
 /// - `index`: Zero-based measured frame index.
 /// - `pages`: Shared atlas limit in MiB.
+/// - `warmup`: Number of priming frames before measurement.
 ///
 /// # Returns
 /// Success when the expected visible work and cache behavior agree.
@@ -65,6 +87,7 @@ pub(super) fn verify(
   workload: Workload,
   index: usize,
   pages: u64,
+  warmup: usize,
 ) -> Result<(), String> {
   return verify_recording(
     row,
@@ -72,6 +95,7 @@ pub(super) fn verify(
     index,
     pages,
     cfg!(feature = "profiling-runtime"),
+    warmup,
   );
 }
 
@@ -83,6 +107,7 @@ pub(super) fn verify(
 /// - `index`: Zero-based position in the measured run.
 /// - `pages`: Limit in one-MiB pages.
 /// - `runtime`: True when the original build recorded presentations.
+/// - `warmup`: Number of priming frames in the saved run.
 ///
 /// # Returns
 /// Success if the frame reached the expected presentation and work counts.
@@ -95,6 +120,7 @@ pub(super) fn verify_recording(
   index: usize,
   pages: u64,
   runtime: bool,
+  warmup: usize,
 ) -> Result<(), String> {
   let check = |name: &str, expected: u64| {
     if row[name].as_u64() != Some(expected) {
@@ -170,10 +196,9 @@ pub(super) fn verify_recording(
     }
     Workload::Pressure => {
       check("render.text.atlas_bytes", 2 * 1024 * 1024)?;
-      check("render.text.evictions", misses)?;
-      if (rejected && misses != 0) || misses > 1 {
-        return Err(format!("frame {index} lost a resident glyph on retry"));
-      }
+      let expected = pressure_miss(warmup, index);
+      check("render.text.misses", expected)?;
+      check("render.text.evictions", expected)?;
     }
     _ => {
       check(
@@ -283,6 +308,7 @@ fn extract(trace: &Value, rows: &mut [Value]) -> Result<(), String> {
 /// - `intervals`: Independent start-to-start times in nanoseconds.
 /// - `directory`: Manual session root or `None` for the compiled-out control.
 /// - `pages`: Maximum number of atlas pages.
+/// - `warmup`: Number of priming frames actually rendered.
 ///
 /// # Returns
 /// A report containing measured frames only.
@@ -295,6 +321,7 @@ pub(super) fn samples(
   intervals: &[u128],
   directory: Option<&Path>,
   pages: u64,
+  warmup: usize,
 ) -> Result<Value, Box<dyn Error>> {
   if timings.is_empty() || timings.len() != intervals.len() {
     return Err("incomplete independent timings".into());
@@ -322,7 +349,7 @@ pub(super) fn samples(
     ))?;
     extract(&trace, &mut rows)?;
     for (index, row) in rows.iter().enumerate() {
-      verify(row, workload, index, pages)?;
+      verify(row, workload, index, pages, warmup)?;
     }
   } else if cfg!(feature = "profiling-render") {
     return Err("manual recording unavailable".into());
@@ -354,4 +381,20 @@ fn dropped_or_incomplete_events_are_rejected() {
     cfg!(feature = "profiling-gpu")
   );
   assert_eq!(rows[0]["render.text.prepare_ns"], 7);
+}
+
+/// Checks both standard schedules and the reset after a custom warmup.
+///
+/// # Panics
+/// Fails if retries or warmup frames shift any expected eviction.
+#[test]
+fn models_two_page_pressure_across_the_warmup_boundary() {
+  for (warmup, frames, expected) in [(32, 256, 230), (256, 10_000, 9_060)] {
+    let misses: u64 =
+      (0..frames).map(|index| pressure_miss(warmup, index)).sum();
+    assert_eq!(misses, expected);
+  }
+  assert_eq!(pressure_miss(12, 0), 1);
+  assert_eq!(pressure_miss(32, 0), 0);
+  assert_eq!(pressure_miss(32, 3), 0);
 }

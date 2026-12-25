@@ -83,7 +83,24 @@ fn missing_glyphs_rejected_draws_and_uploads_fail_the_gate() {
     "render.text.fields": 0,
     "render.text.evictions": 0
   });
-  assert!(report::verify(&warm, Workload::Redraw, 0, 16).is_ok());
+  assert!(report::verify(&warm, Workload::Redraw, 0, 16, 32).is_ok());
+  // After 32 warmup frames the first two sizes are resident. The third
+  // requires exactly one eviction, even if all other counters agree.
+  let mut pressure = warm.clone();
+  pressure["render.encoded_instances"] = json!(1);
+  pressure["render.instances"] = json!(1);
+  pressure["render.text.instance_bytes"] = json!(60);
+  pressure["render.text.atlas_bytes"] = json!(2_097_152);
+  assert!(report::verify(&pressure, Workload::Pressure, 0, 2, 32).is_ok());
+  assert!(report::verify(&pressure, Workload::Pressure, 2, 2, 32).is_err());
+  pressure["render.text.misses"] = json!(1);
+  pressure["render.text.rasterizations"] = json!(1);
+  pressure["render.text.rasterize_ns"] = json!(500);
+  pressure["render.text.glyph_bytes"] = json!(400_000);
+  pressure["render.text.evictions"] = json!(1);
+  assert!(report::verify(&pressure, Workload::Pressure, 2, 2, 32).is_ok());
+  assert!(report::verify(&pressure, Workload::Pressure, 0, 2, 32).is_err());
+
   for (field, value) in [
     ("render.encoded_instances", 9_999),
     ("render.encoded_draws", 2),
@@ -98,7 +115,7 @@ fn missing_glyphs_rejected_draws_and_uploads_fail_the_gate() {
     let mut wrong = warm.clone();
     wrong[field] = json!(value);
     assert!(
-      report::verify(&wrong, Workload::Redraw, 0, 16).is_err(),
+      report::verify(&wrong, Workload::Redraw, 0, 16, 32).is_err(),
       "{field}"
     );
   }

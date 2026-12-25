@@ -172,7 +172,9 @@ pub(super) fn measurement(
     let runtime = settings["probes"]["runtime"] == true;
     let pages = settings["pages"].as_u64().ok_or("missing pages")?;
     for (index, row) in rows.iter().enumerate() {
-      super::report::verify_recording(row, workload, index, pages, runtime)?;
+      super::report::verify_recording(
+        row, workload, index, pages, runtime, warmup,
+      )?;
     }
   }
   if metric == "gpu_ns"
