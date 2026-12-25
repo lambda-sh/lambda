@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-25T00:27:49Z"
-version: "0.1.82"
+last_updated: "2026-12-25T20:02:32Z"
+version: "0.1.83"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "6c6d5cda1358287711f8b828de6b19a34c10ac08"
+repo_commit: "4c50798efdc6b8b0c26886a3eab2718682102e4d"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -184,6 +184,9 @@ All `lambda-rs` text features default to **off in debug and release**.
 - `text` (umbrella) enables `text-layout`, `text-rendering` and
   `text-markup`. Its cost comes from those members.
 - `text-layout` enables `lambda::text` and platform `text-shaping`.
+  [Bundled fonts](rendering.md#text-in-a-color-pass) are available as
+  byte constants. Applications choose which faces to embed and load.
+  Each load copies the bytes and creates a distinct font identity.
   Applications can group font styles, shape literal text or typed spans
   with fallback, set the language and direction, wrap at word or
   grapheme boundaries and align text within a box without a graphics
@@ -1122,6 +1125,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.83 (2026-12-25) — Document bundled font access with `text-layout`.
 - 0.1.82 (2026-12-25) — Clarify how unified text features affect command
   matches and link the application guide.
 - 0.1.81 (2026-12-24) — Describe text profiling phases, work counts and peak storage.

@@ -3,13 +3,13 @@ title: "Lambda RS Rendering Guide"
 document_id: "rendering-guide-2025-09-24"
 status: "living"
 created: "2025-09-24T00:00:00Z"
-last_updated: "2026-12-25T00:27:49Z"
-version: "0.3.1"
+last_updated: "2026-12-25T20:02:32Z"
+version: "0.3.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "6c6d5cda1358287711f8b828de6b19a34c10ac08"
+repo_commit: "4c50798efdc6b8b0c26886a3eab2718682102e4d"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "rendering", "wgpu", "shaders", "pipelines"]
@@ -310,6 +310,24 @@ Add `text-markup` for trusted style tags, or use `text` for all three.
 The [overlay example](../crates/lambda-rs/examples/text_overlay.rs)
 shows how to draw a label and scene in one submission.
 
+Lambda has no global default font. Choose a family for each layout.
+The `lambda::text::bundled` module provides `OPEN_MONO`, `GOHUFONT`,
+`GEIST_PIXEL` and `DATATYPE` as embedded TrueType bytes. For example,
+load OpenMono once and reuse it across labels.
+
+```rust
+use lambda::text::{bundled, Font, FontFamily, TextLayoutBuilder};
+
+let font = Font::from_bytes(bundled::OPEN_MONO)?;
+let family = FontFamily::new(&font);
+let score = TextLayoutBuilder::new(&family, 16.0).build("Score 42")?;
+```
+
+These faces use their regular style. Supply additional styles or fallback
+families as needed. Run `git lfs pull` in a source checkout to fetch the
+font files. Distribute the matching [notices and licenses](../crates/lambda-rs/assets/fonts/bundled/SOURCES.txt)
+with the fonts you use.
+
 1. Load each font once with `Font::from_bytes` or `Font::from_file`.
    Use `FontFamily` to associate the regular face with bold and italic
    faces. Add fallback families in priority order. Use `build` for
@@ -381,6 +399,7 @@ distinct so applications can handle them separately.
 
 ## Changelog
 
+- 2026-12-25 (v0.3.2) — Explain how to load the four bundled fonts.
 - 2026-12-25 (v0.3.1) — Explain text layout, placement, picking, cache
   sizing, command state and retries.
 - 2026-12-22 (v0.3.0) — Document the active window lifecycle, graphics

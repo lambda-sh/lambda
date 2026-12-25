@@ -1,5 +1,7 @@
 Lambda test fonts
 
+For application-ready faces and their licenses, see bundled/SOURCES.txt.
+
 These are renamed, reduced fixtures for tests and demos. OFL.txt contains
 the copyright notices and SIL Open Font License 1.1 for these fonts. The
 license also applies to the modified fixtures. Verify the binaries with

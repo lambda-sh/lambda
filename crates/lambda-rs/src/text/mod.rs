@@ -1,7 +1,7 @@
 //! Load and retain fonts for text layout without creating a window or GPU.
 //!
-//! Use [`Font::from_file`] or [`Font::from_bytes`] for each standalone
-//! face. Build a [`FontFamily`] from its regular face and any styled faces.
+//! Choose a [bundled] face or supply your own with [`Font::from_file`] or
+//! [`Font::from_bytes`]. Each layout takes an explicit [`FontFamily`].
 //!
 //! With `text-layout`, a chat panel can measure a message before choosing
 //! a position. The builder shapes the entire paragraph. The sender's name
@@ -43,6 +43,7 @@
 //! # Ok::<(), TextError>(())
 //! ```
 
+pub mod bundled;
 mod error;
 mod font;
 mod geometry;
