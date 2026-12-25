@@ -66,6 +66,36 @@ pub(super) fn verify(
   index: usize,
   pages: u64,
 ) -> Result<(), String> {
+  return verify_recording(
+    row,
+    workload,
+    index,
+    pages,
+    cfg!(feature = "profiling-runtime"),
+  );
+}
+
+/// Interprets a saved frame using its own probe selection.
+///
+/// # Arguments
+/// - `row`: Per-frame observations.
+/// - `workload`: Fixture that produced the observations.
+/// - `index`: Zero-based position in the measured run.
+/// - `pages`: Limit in one-MiB pages.
+/// - `runtime`: True when the original build recorded presentations.
+///
+/// # Returns
+/// Success if the frame reached the expected presentation and work counts.
+///
+/// # Errors
+/// Reports missing observations or violated work limits.
+pub(super) fn verify_recording(
+  row: &Value,
+  workload: Workload,
+  index: usize,
+  pages: u64,
+  runtime: bool,
+) -> Result<(), String> {
   let check = |name: &str, expected: u64| {
     if row[name].as_u64() != Some(expected) {
       return Err(format!(
@@ -91,7 +121,7 @@ pub(super) fn verify(
   ] {
     check(name, expected)?;
   }
-  if cfg!(feature = "profiling-runtime") {
+  if runtime {
     check("runtime.presentations", 1)?;
   }
   if row["render.text.layouts"].as_u64().unwrap_or(0)
@@ -297,7 +327,7 @@ pub(super) fn samples(
   } else if cfg!(feature = "profiling-render") {
     return Err("manual recording unavailable".into());
   }
-  return Ok(json!({"samples":rows}));
+  return Ok(json!({"samples": rows, "complete": true}));
 }
 
 /// A gap, truncated duration or unpaired GPU sample prevents comparison.

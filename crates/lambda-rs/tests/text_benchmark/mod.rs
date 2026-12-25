@@ -2,6 +2,11 @@
 
 use lambda as engine;
 
+#[cfg(feature = "profiling-allocation-scopes")]
+#[path = "../../benches/text_rendering/allocation.rs"]
+mod allocation;
+#[path = "../../benches/text_rendering/comparison.rs"]
+mod comparison;
 #[path = "../../benches/text_rendering/driver.rs"]
 mod driver;
 #[path = "../../benches/text_rendering/report.rs"]
@@ -107,3 +112,5 @@ fn missing_glyphs_rejected_draws_and_uploads_fail_the_gate() {
 fn invalid_run_is_rejected_before_window_creation() {
   assert!(driver::run(vec!["--bad".into(), "value".into()]).is_err());
 }
+
+mod comparisons;

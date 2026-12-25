@@ -132,8 +132,13 @@ impl Settings {
       pages: 16,
       ..Self::default()
     };
+    let mut check_allocations = false;
     let mut arguments = arguments.iter().map(String::as_str);
     while let Some(key) = arguments.next() {
+      if key == "--check-allocations" {
+        check_allocations = true;
+        continue;
+      }
       if key == "--bench" {
         continue;
       }
@@ -179,6 +184,21 @@ impl Settings {
         "use 1..10000 intervals, 10..256 warmup frames and 8, 16 or 32 pages"
           .into(),
       );
+    }
+    if check_allocations {
+      if !cfg!(all(
+        feature = "profiling-render",
+        feature = "profiling-allocation-scopes"
+      )) || options
+        .workload
+        .is_some_and(|case| case != Workload::Redraw)
+      {
+        return Err(
+          "use redraw with profiling-render,profiling-allocation-scopes".into(),
+        );
+      }
+      options.workload = Some(Workload::Redraw);
+      options.name = "redraw".into();
     }
     if options.workload == Some(Workload::Subtitle) {
       options.frames = 1;
@@ -558,7 +578,13 @@ fn identify(program: &str, arguments: &[&str]) -> Option<String> {
 ///
 /// # Panics
 /// Native event loop creation requires the application's main thread.
-pub(super) fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
+pub(super) fn run(mut arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
+  arguments.retain(|value| value != "--bench");
+  if let [key, path] = arguments.as_slice() {
+    if key == "--compare" {
+      return super::comparison::check(std::path::Path::new(path));
+    }
+  }
   let mut options = Settings::parse(&arguments)?;
   Logger::global().set_level(LogLevel::ERROR);
   let calibration = options.display.is_none();
@@ -568,10 +594,19 @@ pub(super) fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
   }
   let revision = identify("git", &["rev-parse", "HEAD"]);
   let compiler = identify("rustc", &["-Vv"]);
+  #[cfg(feature = "profiling-allocation-scopes")]
+  let control = if calibration {
+    None
+  } else {
+    Some(super::allocation::control()?)
+  };
   let mut session = None;
   if let Some(display) = &options.display {
     if cfg!(feature = "profiling-render") {
       let mut streams = vec![ProfileStream::Render];
+      if cfg!(feature = "profiling-allocation-scopes") {
+        streams.push(ProfileStream::AllocationScopes);
+      }
       if cfg!(feature = "profiling-runtime") {
         streams.push(ProfileStream::Runtime);
       }
@@ -673,12 +708,26 @@ pub(super) fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     directory.as_deref(),
     settings.pages,
   )?;
+  output["distributions_ns"] = super::comparison::distributions(
+    output["samples"]
+      .as_array()
+      .ok_or("missing measured frames")?,
+  );
   use lambda_platform::text::analysis::{
     DIRECTION_VERSION,
     GRAPHEME_VERSION,
     SEGMENTATION_DATA_VERSION,
   };
   let display = settings.display.as_ref().ok_or("no resolution")?;
+  #[cfg(feature = "profiling-allocation-scopes")]
+  {
+    output["allocations"] = super::allocation::measure(
+      directory.as_deref().ok_or("allocation session missing")?,
+      control.as_deref().ok_or("allocation control missing")?,
+      workload,
+      &results.timings,
+    )?;
+  }
   output["metadata"] = json!({
     "workload": settings.name,
     "revision": revision,
@@ -714,6 +763,7 @@ pub(super) fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
       "runtime": cfg!(feature = "profiling-runtime"),
       "render": cfg!(feature = "profiling-render"),
       "gpu": cfg!(feature = "profiling-gpu"),
+      "allocations": cfg!(feature = "profiling-allocation-scopes"),
     },
     "session": directory.map(|path| path.canonicalize()).transpose()?,
   });
