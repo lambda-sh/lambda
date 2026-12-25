@@ -1,0 +1,7 @@
+# Require maintainer review for the CI configuration and scripts it executes.
+/.github/CODEOWNERS @vmarcella
+/.github/workflows/ @vmarcella
+/.github/actions/ @vmarcella
+/scripts/ @vmarcella
+/lambda-sh/ @vmarcella
+/.gitmodules @vmarcella
