@@ -84,7 +84,7 @@ class FeatureResolutionTests(unittest.TestCase):
         )
         selection = "profiling-audio,profiling-physics"
         matrix.check_graph(matrix.ENGINE, selection, tree)
-        for library in ["rapier2d", "cpal", "symphonia"]:
+        for library in ["rapier2d", "cpal", "symphonia", "harfrust", "skrifa"]:
             with self.subTest(library=library), self.assertRaisesRegex(ValueError, library):
                 matrix.check_graph(matrix.ENGINE, selection, tree + f"\n{library} v1|")
 

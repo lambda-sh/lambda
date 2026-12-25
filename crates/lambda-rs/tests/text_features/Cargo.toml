@@ -1,0 +1,27 @@
+[package]
+name = "text-consumer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[[bin]]
+name = "consumer"
+path = "consumer.rs"
+
+[[bin]]
+name = "unavailable"
+path = "unavailable.rs"
+
+[dependencies]
+lambda-rs = { path = "../..", default-features = false }
+overlay = { path = "overlay", optional = true }
+
+[features]
+layout = ["lambda-rs/text-layout"]
+typed = ["lambda-rs/text-rendering"]
+complete = ["lambda-rs/text"]
+# Only the overlay asks for the draw API in this configuration.
+unified = ["lambda-rs/text-markup", "dep:overlay"]

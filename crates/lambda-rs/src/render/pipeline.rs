@@ -168,9 +168,13 @@ impl BlendMode {
   }
 }
 
+/// One vertex input slot and its optional persistent buffer.
 struct BufferBinding {
-  buffer: Rc<Buffer>,
+  /// Streamed slots bind the current allocation explicitly at draw time.
+  buffer: Option<Rc<Buffer>>,
+  /// Byte stride and frequency for the entire slot.
   layout: VertexBufferLayout,
+  /// Shader locations and byte offsets within one element.
   attributes: Vec<VertexAttribute>,
 }
 
@@ -380,7 +384,7 @@ impl RenderPipelineBuilder {
       step_mode,
     };
     self.bindings.push(BufferBinding {
-      buffer: Rc::new(buffer),
+      buffer: Some(Rc::new(buffer)),
       layout,
       attributes,
     });
@@ -398,6 +402,31 @@ impl RenderPipelineBuilder {
       attributes,
       VertexStepMode::PerInstance,
     );
+  }
+
+  /// Declares a replaceable instance stream without retaining its storage.
+  ///
+  /// # Arguments
+  /// - `stride` - Byte size of each instance.
+  /// - `attributes` - Shader inputs in one instance.
+  ///
+  /// # Returns
+  /// A builder for an internal pipeline with an explicitly bound stream.
+  #[cfg(feature = "text-rendering")]
+  pub(super) fn with_streamed_instances(
+    mut self,
+    stride: u64,
+    attributes: Vec<VertexAttribute>,
+  ) -> Self {
+    self.bindings.push(BufferBinding {
+      buffer: None,
+      layout: VertexBufferLayout {
+        stride,
+        step_mode: VertexStepMode::PerInstance,
+      },
+      attributes,
+    });
+    return self;
   }
 
   /// Declare an immediate data byte range size.
@@ -631,7 +660,9 @@ impl RenderPipelineBuilder {
         to_platform_step_mode(binding.layout.step_mode),
         attributes,
       );
-      buffers.push(binding.buffer.clone());
+      if let Some(buffer) = &binding.buffer {
+        buffers.push(buffer.clone());
+      }
       per_instance_slots.push(matches!(
         binding.layout.step_mode,
         VertexStepMode::PerInstance

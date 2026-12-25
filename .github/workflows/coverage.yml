@@ -41,7 +41,7 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov@0.9.4
 
       - name: Install Linux deps for winit/wgpu
         run: |
@@ -63,40 +63,32 @@ jobs:
           vulkaninfo --summary || true
           echo "XDG_RUNTIME_DIR=$(mktemp -d)" >> "$GITHUB_ENV"
 
-      - name: Select full engine features
+      - name: Select full engine and platform features
         id: features
         run: |
-          arguments=$(python3 -B scripts/testing/ci_features.py --scope engine --configuration full --verify)
-          printf 'arguments=%s\n' "$arguments" >> "$GITHUB_OUTPUT"
+          engine=$(python3 -B scripts/testing/ci_features.py --scope engine --configuration full --verify)
+          platform=$(python3 -B scripts/testing/ci_features.py --scope platform --configuration full --verify)
+          printf 'arguments=%s %s\n' "$engine" "$platform" >> "$GITHUB_OUTPUT"
 
       - name: Generate full coverage JSON
         env:
-          ENGINE_ARGUMENTS: ${{ steps.features.outputs.arguments }}
+          COVERAGE_ARGUMENTS: ${{ steps.features.outputs.arguments }}
         run: |
-          read -r -a engine_arguments <<< "$ENGINE_ARGUMENTS"
-          cargo llvm-cov --workspace \
+          read -r -a coverage_arguments <<< "$COVERAGE_ARGUMENTS"
+          cargo llvm-cov --locked --workspace \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
             --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
-            "${engine_arguments[@]}" \
+            "${coverage_arguments[@]}" \
             --json \
             --output-path coverage.json
+          jq -e '.data[0].totals.lines.count > 0' coverage.json
 
       - name: Generate HTML coverage report
-        env:
-          ENGINE_ARGUMENTS: ${{ steps.features.outputs.arguments }}
         run: |
-          read -r -a engine_arguments <<< "$ENGINE_ARGUMENTS"
-          cargo llvm-cov --workspace \
-            --exclude lambda-demos-audio \
-            --exclude lambda-demos-minimal \
-            --exclude lambda-demos-profiler \
-            --exclude lambda-demos-render \
-            "${engine_arguments[@]}" \
-            --html \
-            --output-dir coverage-html \
-            --no-run
+          cargo llvm-cov report --workspace --html --output-dir coverage-html
+          test -s coverage-html/html/index.html
 
       - name: Get changed files in PR
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository

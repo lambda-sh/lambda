@@ -117,7 +117,7 @@ def verify(inventory, scope, configuration, system=None, target=None):
                 continue
             if resolved.get(package) != expected:
                 raise ValueError(f"{package}: expected {expected}, resolved {resolved.get(package)}")
-        for package in ("rapier2d", "cpal", "symphonia"):
+        for package in ("rapier2d", "cpal", "symphonia", "harfrust", "skrifa"):
             if package in resolved:
                 raise ValueError(f"Default build unexpectedly includes {package}")
         if resolved.get("lambda-rs-profiler", set()) - {"default"}:

@@ -481,6 +481,18 @@ impl Gpu {
     };
   }
 
+  /// Reports the allocation ceilings for a text page and instance buffer.
+  ///
+  /// # Returns
+  /// Maximum two-dimensional texture edge in texels and buffer size in bytes.
+  #[cfg(feature = "text-rasterization")]
+  pub fn text_limits(&self) -> (u32, u64) {
+    return (
+      self.limits.max_texture_dimension_2d,
+      self.limits.max_buffer_size,
+    );
+  }
+
   /// Mark a completed queue write that needs a future submission.
   pub(super) fn mark_upload(&self) {
     self.pending_uploads.store(true, Ordering::Release);

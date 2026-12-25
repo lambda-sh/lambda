@@ -140,6 +140,50 @@ pub(super) type Storage =
   crate::profiling::resources::Backing<platform_buffer::Buffer>;
 
 impl Buffer {
+  /// Reserves a typed stream for repeated vertex uploads.
+  ///
+  /// # Arguments
+  /// - `graphics` - Device owning this stream.
+  /// - `label` - Diagnostic allocation name.
+  /// - `capacity` - Maximum number of elements before replacement.
+  ///
+  /// # Returns
+  /// A writable buffer charged for the entire reserved capacity.
+  ///
+  /// # Errors
+  /// Reports empty, overflowing or device-incompatible allocations.
+  #[cfg(feature = "text-rendering")]
+  pub(super) fn vertex_stream<Element: PlainOldData>(
+    graphics: &Gpu,
+    label: &str,
+    capacity: usize,
+  ) -> Result<Self, &'static str> {
+    let stride = size_of::<Element>();
+    let bytes = checked_byte_len(stride, capacity)? as u64;
+    let buffer = platform_buffer::Buffer::vertex_stream(
+      graphics.platform(),
+      label,
+      bytes,
+    )?;
+    #[cfg(feature = "profiling-resources")]
+    let buffer = {
+      use crate::profiling::resources::{
+        Charge,
+        Kind,
+      };
+      Storage {
+        value: buffer,
+        charge: Charge::new(Kind::Buffer, || Some(bytes)),
+      }
+    };
+    return Ok(Self {
+      buffer: Rc::new(buffer),
+      stride: stride as u64,
+      buffer_type: BufferType::Vertex,
+      cpu_visible: true,
+    });
+  }
+
   /// Destroy the buffer and all its resources with the render context that
   /// created it. Dropping the buffer will release GPU resources.
   pub fn destroy(self, _render_context: &RenderContext) {}

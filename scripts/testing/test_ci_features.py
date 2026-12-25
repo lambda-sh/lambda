@@ -38,10 +38,13 @@ class FeatureSelectionTests(unittest.TestCase):
                 self.assertTrue(set(features.selection(self.inventory, "engine", "full", system))
                                 <= selected)
                 self.assertTrue({"lambda-demos-render/input-mapping",
+                                 "lambda-demos-render/text",
                                  "lambda-demos-physics/physics-2d",
                                  "lambda-demos-audio/audio",
                                  "lambda-rs-profiler/record-all",
-                                 "lambda-rs-platform/profile-probes"} <= selected)
+                                 "lambda-rs-platform/profile-probes",
+                                 "lambda-rs-platform/text",
+                                 "lambda-rs/text"} <= selected)
                 platform_flags = {flag.split("/", 1)[1] for flag in selected
                                   if flag.startswith("lambda-rs-platform/wgpu-with-")}
                 expected = {"linux": {"wgpu-with-vulkan", "wgpu-with-gl"},
@@ -80,7 +83,8 @@ class FeatureSelectionTests(unittest.TestCase):
                 "lambda-rs-platform v1|default,shader-backend-naga,wgpu\n\n")
         with patch.object(features.subprocess, "check_output", return_value=tree):
             features.verify(self.inventory, "engine", "default", "linux")
-        for extra in ("lambda-rs v1|physics-2d\n", "rapier2d v1|\n", "lambda-rs-profiler v1|\n"):
+        for extra in ("lambda-rs v1|physics-2d\n", "rapier2d v1|\n", "harfrust v1|\n",
+                      "skrifa v1|\n", "lambda-rs-profiler v1|\n"):
             with self.subTest(extra=extra), patch.object(features.subprocess, "check_output", return_value=tree + extra):
                 with self.assertRaises(ValueError):
                     features.verify(self.inventory, "engine", "default", "linux")

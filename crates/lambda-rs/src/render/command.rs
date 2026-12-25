@@ -100,6 +100,15 @@ pub enum RenderCommand {
     /// Index format for this buffer.
     format: IndexFormat,
   },
+  /// Draws an ordered text snapshot inside the active color pass.
+  ///
+  /// After visible ink, rebind the ordinary pipeline, buffers, groups and
+  /// immediates before drawing other geometry. Empty batches preserve state.
+  #[cfg(feature = "text-rendering")]
+  DrawText {
+    /// Retained layouts and placement snapshots in painter's order.
+    batch: super::text::TextBatch,
+  },
   /// Issue a non‑indexed draw for the provided vertex range.
   Draw {
     vertices: Range<u32>,

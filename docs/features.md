@@ -3,16 +3,16 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-22T21:46:00Z"
-version: "0.1.63"
+last_updated: "2026-12-25T20:22:35Z"
+version: "0.1.84"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "c65ec6aac41ba32aae2e43a0377c62886a910a65"
+repo_commit: "601104b8d0ae266a8a8a923559fc36e62847d18e"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
-tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling"]
+tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
 ---
 
 ## Overview
@@ -24,8 +24,10 @@ runtime costs.
 - [Overview](#overview)
 - [Defaults](#defaults)
 - [lambda-rs](#lambda-rs)
+  - [Text features](#text-features)
   - [Profiling](#profiling)
 - [lambda-rs-platform](#lambda-rs-platform)
+  - [Text backend](#text-backend)
   - [Profiling probes](#profiling-probes)
 - [lambda-rs-profiler](#lambda-rs-profiler)
 - [Changelog](#changelog)
@@ -174,6 +176,72 @@ Usage examples
   - `cargo test -p lambda-rs --features render-validation-all`
 - Enable only MSAA validation in release:
   - `cargo test -p lambda-rs --features render-validation-msaa`
+
+### Text features
+
+All `lambda-rs` text features default to **off in debug and release**.
+
+- `text` (umbrella) enables `text-layout`, `text-rendering` and
+  `text-markup`. Its cost comes from those members.
+- `text-layout` enables `lambda::text` and platform `text-shaping`.
+  Applications [supply their own fonts](rendering.md#text-in-a-color-pass).
+  The engine's text features do not compile in the demo's typefaces.
+  Applications can group font styles, shape literal text or typed spans
+  with fallback, set the language and direction, wrap at word or
+  grapheme boundaries and align text within a box without a graphics
+  context. Line, baseline and ink measurements include alignment.
+  Width constraints may require reshaping at breaks.
+  Layout construction uses CPU time and stores the visible string,
+  lines, positioned glyphs, retained fonts and indexed caret stops.
+  Picking and selection use these indices without reshaping text.
+  Clones share the layout, paint and original font storage. Recoloring
+  a nonempty range copies only the per-glyph paint.
+- `text-rendering` enables `text-layout` and platform `text-rasterization`.
+  `lambda::render::text` places layouts on screen, at a world anchor or
+  in a 2D scene. Draws retain layouts and snapshot camera values. Batches
+  share storage until modified. Coordinate queries use CPU transforms.
+  Layouts retain glyph bounds to avoid decoding outlines during redraws.
+  `RenderContextBuilder::with_text_limits` sets the per-context atlas
+  budget and the visible glyph limit across all passes. The defaults
+  are 16 MiB and 65,536 instances. Preparation culls against the target,
+  viewport, scissor and draw clip before reserving atlas space. Each
+  visible glyph uses 60 bytes of instance data plus planning scratch.
+  `RenderCommand::DrawText` draws a batch inside a surface or offscreen
+  color pass. The device creates pipelines and atlas pages on demand.
+  A miss costs image generation and a padded region upload. Each
+  visible run with the same page, technique and clip costs one draw.
+  Rebind ordinary graphics state after visible text. Exhaustive command
+  matches must cover the new variant even when a different dependency
+  enables this feature through Cargo feature unification.
+- `text-markup` enables `text-layout` and adds `build_markup`. Parsing
+  styled strings takes CPU time and temporary span storage on request.
+  Ordinary strings and typed spans bypass the parser.
+
+Automatic selection uses bitmaps for screen and anchored text and signed
+distance fields (SDFs) for 2D world text. Bitmap rounding affects
+rasterization and caching only. The [rendering guide](rendering.md#text-in-a-color-pass)
+explains display scale, picking, atlas budgets and error recovery.
+The [text overlay example](../crates/lambda-rs/examples/text_overlay.rs)
+submits a scene and label together. The [GPU text specification](specs/rendering/text-rendering.md)
+defines the layout and rendering contract.
+
+Text features leave profiling disabled. Combine `text-rendering` with
+`profiling-render` and select the render stream to time `text.layout`
+and `render.text.prepare`. Preparation includes `render.text.place`
+for atlas reservations. Device setup, mask generation, distance conversion
+and transfers have separate `render.text.resources`, `render.text.rasterize`,
+`render.text.distance` and `render.text.transfer` scopes. Recording adds
+per-phase clock reads and event writes.
+
+The `render.text.` counters report completed `layouts` at their call
+sites, unique `misses`, `rasterizations` including masks used by distance
+fields, completed `fields` and actual `evictions`. Sum `glyph_bytes`
+including gutters and `instance_bytes` independently. These counters
+include work performed before a failed submission. Only accepted lists
+contribute to `render.draws` and `render.instances`. Use the maximum
+`render.text.atlas_bytes` to track peak allocated page storage. Select
+`profiling-allocation-scopes` with an installed `ProfilingAllocator`
+to measure allocations inside preparation and its nested scopes.
 
 ### Profiling
 
@@ -926,6 +994,38 @@ Physics
   backend (currently backed by `rapier2d`). Applications MUST NOT depend on
   `rapier2d` directly via this crate.
 
+### Text backend
+
+The following internal `lambda-rs-platform` features default to **off in
+debug and release**.
+
+- `text` (umbrella) enables `text-shaping` and `text-rasterization`.
+  Its cost comes from those members.
+- `text-shaping` loads standalone outline fonts, reads glyph paths and
+  scaled metrics, and analyzes UTF-8 text. It retains font bytes and
+  parsed tables. Analysis uses CPU time and temporary storage for
+  grapheme boundaries, break opportunities and directional runs.
+  Contextual shaping adds font table caches and CPU work for glyph
+  selection, advances, positioning and ligature carets.
+- `text-rasterization` enables `text-shaping` and `wgpu`. It converts
+  shaped glyph outlines into linear coverage masks or signed distance
+  fields. Rasterization uses CPU time and temporary outline and pixel
+  storage on demand. A distance field also needs a temporary distance
+  per texel. Its generation cost is independent of display scale.
+  Each allocated atlas page uses 1 MiB of linear texture storage.
+  Updating a region stages one byte per texel, including gutters.
+
+The platform pins `icu_segmenter` and `icu_segmenter_data` 2.4.0
+for Unicode 18.0 graphemes, the stable Unicode 15.1 line rules and
+the compiled Thai dictionary. The data uses Common Locale Data
+Repository (CLDR) 49.0. `unicode-bidi` 0.3.18 provides Unicode 16.0
+directional classes. `language-tags` 0.3.2 parses language tags.
+`harfrust` 0.16.2 shapes each run. `read-fonts` 0.47.0 provides
+access to ligature carets. The engine requires no installed language
+packs.
+
+`ab_glyph_rasterizer` 0.1.10 draws quadratic and cubic outlines.
+
 ### Profiling probes
 
 The internal `profile-gpu-timestamps` feature enables `wgpu` and lets the
@@ -1024,6 +1124,32 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.84 (2026-12-25) — Clarify that the demo owns its comparison fonts.
+- 0.1.83 (2026-12-25) — Document bundled font access with `text-layout`.
+- 0.1.82 (2026-12-25) — Clarify how unified text features affect command
+  matches and link the application guide.
+- 0.1.81 (2026-12-24) — Describe text profiling phases, work counts and peak storage.
+- 0.1.80 (2026-12-24) — Document text command submission and device costs.
+- 0.1.79 (2026-12-24) — Document text limits, visible instances and retained bounds.
+- 0.1.78 (2026-12-23) — Document text placement, picking and shared batches.
+- 0.1.77 (2026-12-23) — Record single-channel atlas storage and upload costs.
+- 0.1.76 (2026-12-23) — Describe distance field generation and temporary storage.
+- 0.1.75 (2026-12-23) — Document optional rasterization and mask storage.
+- 0.1.74 (2026-12-23) — Document the optional text markup parser.
+- 0.1.73 (2026-12-23) — Describe typed spans and the cost of recoloring a layout.
+- 0.1.72 (2026-12-23) — Document retained caret and selection geometry.
+- 0.1.71 (2026-12-23) — Describe text alignment and ink measurements.
+- 0.1.70 (2026-12-23) — Document language, direction and wrapping controls.
+- 0.1.69 (2026-12-23) — Describe contextual shaping and retained layout costs.
+- 0.1.68 (2026-12-23) — Record the platform's text analysis data and costs.
+- 0.1.67 (2026-12-23) — Link the proposed text features to the draft
+  specification and distinguish their costs from available features.
+- 0.1.66 (2026-12-23) — Document retained fonts and style variants
+  under the engine text features.
+- 0.1.65 (2026-12-23) — Document opt-in platform font loading,
+  outline decoding and measurement.
+- 0.1.64 (2026-12-23) — Catalog proposed text layout, rendering, markup,
+  and platform features and their expected costs.
 - 0.1.63 (2026-12-22) — Clarify backend selection, OpenGL verification
   and the DirectX 11 compatibility alias.
 

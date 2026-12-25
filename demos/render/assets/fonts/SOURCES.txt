@@ -1,0 +1,62 @@
+North Harbor demo fonts
+
+The demo uses the 13 original TrueType files listed in SHA256SUMS.
+Lambda reads them as distributed, without subsetting, renaming internal
+families, tracing bitmaps, or converting variable fonts to static faces.
+Keep the notices and licenses below with the files. Run
+shasum -a 256 -c SHA256SUMS in this directory to verify the downloads.
+
+The fixtures subdirectory contains reduced fonts for tests and benchmarks.
+North Harbor and the text overlay example do not use those files.
+
+Noto Sans and Noto Sans Arabic
+  https://github.com/notofonts/noto-fonts/tree/main/hinted/ttf
+  NotoSans/NotoSans-Regular.ttf
+    Git blob d55220958aa51eeeb85048d746eabe43d2cd9f14
+  NotoSans/NotoSans-Bold.ttf
+    Git blob 27131f8f479947ef1b6c1d0bc9ad5ab3d30bd831
+  NotoSansArabic/NotoSansArabic-Regular.ttf
+    Git blob ce21d4f5ac8765b51b9eedb1bb5c0069ee8115a4
+  Copyright 2015-2021 Google LLC. All Rights Reserved.
+  SIL Open Font License 1.1, Noto-OFL.txt
+
+OpenMono
+  https://github.com/anomalyco/openmono/tree/v1.001/fonts/OpenMono/ttf
+  OpenMono-Regular.ttf
+    Git blob 0f65b1c9852e32506331502dd783431a7cd27685
+  OpenMono-Bold.ttf
+    Git blob 903b7f41a6b875e97e17141839e0a0ca876a9dbe
+  SIL Open Font License 1.1, OpenMono-OFL.txt
+
+Gohufont
+  Copyright 2015 by Hugo Chargois (https://font.gohu.org/)
+  https://github.com/hchargois/gohufont
+  FontPixel distributes matching square outline versions of the 14 px
+  bitmap faces. Lambda needs outlines for both coverage masks and SDFs.
+  https://fontpixel.com/en/fonts/gohufont/
+  https://fontpixel.com/downloads/gohufont-regular-14px-square.ttf
+  https://fontpixel.com/downloads/gohufont-bold-14px-square.ttf
+  WTFPL version 2, Gohufont-WTFPL.txt
+
+Geist Pixel
+  https://github.com/vercel/geist-font/tree/main/fonts/GeistPixel/ttf
+  GeistPixel-Square.ttf
+    Git blob 8ad54b9edd494702a4c4b72a0630de6ac67afdd8
+  GeistPixel-Grid.ttf
+    Git blob 00e04bf822da9f670caa7514aa3d3d43a3577fec
+  GeistPixel-Circle.ttf
+    Git blob d8e64440e532aca663005259795a4634811907c0
+  GeistPixel-Triangle.ttf
+    Git blob 87fe122172e1bc9ef65548dd53b9b2b2198dc1f0
+  GeistPixel-Line.ttf
+    Git blob 086d4603de7dc493127c7b41de435926a5847d54
+  Copyright 2026 The Geist Pixel Project Authors
+  (https://github.com/vercel/geistpixel-font.git)
+  SIL Open Font License 1.1, GeistPixel-OFL.txt
+
+Datatype
+  https://github.com/google/fonts/blob/main/ofl/datatype/Datatype%5Bwdth%2Cwght%5D.ttf
+  Datatype[wdth,wght].ttf
+    Git blob 2c9a8d09c96fe275c9f234acdcc9484ab4197ff9
+  Lambda uses the default instance of the variable font.
+  SIL Open Font License 1.1, Datatype-OFL.txt

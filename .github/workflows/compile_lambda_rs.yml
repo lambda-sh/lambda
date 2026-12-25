@@ -30,6 +30,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       LAMBDA_TEST_EXPECT_PROFILING: ${{ matrix.configuration == 'full' && 'enabled' || 'disabled' }}
+      LAMBDA_REQUIRE_GPU_ADAPTER: ${{ (matrix.configuration == 'full' || matrix.os == 'ubuntu-latest') && '1' || '0' }}
 
     steps:
       - name: Checkout Repository
@@ -93,6 +94,14 @@ jobs:
           workspace=$(python -B scripts/testing/ci_features.py --scope workspace --configuration "$CONFIGURATION" --verify)
           python -B scripts/testing/ci_features.py --scope engine --configuration "$CONFIGURATION" --verify > /dev/null
           printf 'workspace=%s\n' "$workspace" >> "$GITHUB_OUTPUT"
+
+      - name: Verify demo and test fonts
+        if: runner.os == 'Linux' && matrix.configuration == 'full'
+        working-directory: demos/render/assets/fonts
+        run: |
+          sha256sum -c SHA256SUMS
+          cd fixtures
+          sha256sum -c SHA256SUMS
 
       - name: Build and test workspace
         env:

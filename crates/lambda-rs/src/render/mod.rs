@@ -38,6 +38,8 @@ pub mod render_pass;
 pub mod scene_math;
 pub mod shader;
 pub mod targets;
+#[cfg(feature = "text-rendering")]
+pub mod text;
 pub mod texture;
 pub mod validation;
 pub mod vertex;
@@ -108,6 +110,9 @@ impl Default for PresentMode {
 /// to that window.
 pub struct RenderContextBuilder {
   name: String,
+  /// Per-context text budgets validated lazily against the chosen device.
+  #[cfg(feature = "text-rendering")]
+  text: text::State,
   /// Reserved for future timeout handling during rendering (nanoseconds).
   /// Not currently enforced; kept for forward compatibility with runtime controls.
   _render_timeout: u64,
@@ -125,6 +130,8 @@ impl RenderContextBuilder {
   pub fn new(name: &str) -> Self {
     Self {
       name: name.to_string(),
+      #[cfg(feature = "text-rendering")]
+      text: text::State::default(),
       _render_timeout: 1_000_000_000,
       present_mode: None,
       #[cfg(feature = "profiling-gpu")]
@@ -132,6 +139,29 @@ impl RenderContextBuilder {
       #[cfg(feature = "profiling-gpu-detail")]
       draw_timestamps: false,
     }
+  }
+
+  /// Sets the atlas budget and visible glyph limit for a whole submission.
+  ///
+  /// These replace the defaults of 16 MiB and 65,536 visible instances.
+  /// The first text submission checks the limits against the device.
+  ///
+  /// # Arguments
+  /// - `atlas_bytes` - Storage in bytes, rounded down to whole 1 MiB pages.
+  ///   At least one page is required.
+  /// - `max_instances` - Positive number of visible glyphs across all passes.
+  ///
+  /// # Returns
+  /// The updated builder with no text resources allocated.
+  #[cfg(feature = "text-rendering")]
+  #[must_use]
+  pub fn with_text_limits(
+    mut self,
+    atlas_bytes: u64,
+    max_instances: u32,
+  ) -> Self {
+    self.text = text::State::new(atlas_bytes, max_instances);
+    return self;
   }
 
   /// Prepare optional pass queries before creating the runtime device.
@@ -272,6 +302,8 @@ impl RenderContextBuilder {
 
     let mut render_context = RenderContext {
       label: name,
+      #[cfg(feature = "text-rendering")]
+      text: self.text,
       instance,
       surface: Some(surface),
       gpu,
@@ -340,6 +372,9 @@ fn resolve_surface_present_mode(
 ///   reconfiguration with preserved present mode and usage.
 pub struct RenderContext {
   label: String,
+  /// Limits and lazily initialized text storage for this device only.
+  #[cfg(feature = "text-rendering")]
+  text: text::State,
   #[allow(dead_code)]
   instance: instance::Instance,
   surface: Option<targets::surface::WindowSurface>,
@@ -359,6 +394,21 @@ pub struct RenderContext {
   bind_groups: Vec<bind::BindGroup>,
   buffers: Vec<Rc<buffer::Buffer>>,
   seen_error_messages: HashSet<String>,
+}
+
+/// Immutable bindings available to both surface and offscreen passes.
+struct PassResources<'context> {
+  /// Caller-attached graphics pipelines.
+  render_pipelines: &'context [RenderPipeline],
+  /// Caller-attached resource groups.
+  bind_groups: &'context [bind::BindGroup],
+  /// Index buffers referenced by public handles.
+  buffers: &'context [Rc<buffer::Buffer>],
+  /// Device alignment for dynamic uniform offsets, in bytes.
+  alignment: u32,
+  /// Complete list prepared before encoding the first pass.
+  #[cfg(feature = "text-rendering")]
+  text: &'context text::State,
 }
 
 /// Opaque handle used to refer to resources attached to a `RenderContext`.
@@ -666,7 +716,10 @@ impl RenderContext {
       self.flush_uploads()?;
       return Ok(false);
     }
-    return self.submit_commands(commands).inspect_err(|_| {
+    let result = self.submit_commands(commands);
+    #[cfg(feature = "text-rendering")]
+    self.text.submitted(result.is_ok());
+    return result.inspect_err(|_| {
       self.gpu.platform().flush_pending_uploads();
     });
   }
@@ -704,6 +757,12 @@ impl RenderContext {
       #[cfg(feature = "profiling-render")]
       let _acquire = crate::profiling::render::phase("render.acquire");
       Some(acquire_frame(|retry| {
+        #[cfg(all(test, lambda_text_fixtures, feature = "text-rendering"))]
+        if text::recovery::take(text::recovery::Fault::Acquisition) {
+          return Err(RenderError::Surface(
+            targets::surface::SurfaceError::Timeout,
+          ));
+        }
         if retry {
           self.reconfigure_surface(self.size)?;
         }
@@ -719,6 +778,14 @@ impl RenderContext {
     } else {
       None
     };
+
+    #[cfg(feature = "text-rendering")]
+    if let Err(cause) = self.prepare_text(&commands) {
+      // Preflight ended before the encoder could account for this list.
+      #[cfg(feature = "profiling-render")]
+      drop(crate::profiling::render::Batch::begin());
+      return Err(RenderError::Configuration(cause));
+    }
 
     #[cfg(feature = "profiling-render")]
     let encoding = crate::profiling::render::CheckedPhase::begin(
@@ -828,6 +895,21 @@ impl RenderContext {
     return Ok(encoder.prepare());
   }
 
+  /// Borrows the ordinary and prepared text resources for one pass.
+  ///
+  /// # Returns
+  /// Handles valid until the context is next mutated.
+  fn pass_resources(&self) -> PassResources<'_> {
+    return PassResources {
+      render_pipelines: &self.render_pipelines,
+      bind_groups: &self.bind_groups,
+      buffers: &self.buffers,
+      alignment: self.limit_min_uniform_buffer_offset_alignment(),
+      #[cfg(feature = "text-rendering")]
+      text: &self.text,
+    };
+  }
+
   fn encode_surface_render_pass<'view>(
     &mut self,
     encoder: &mut CommandEncoder,
@@ -919,11 +1001,7 @@ impl RenderContext {
       None
     };
 
-    let min_uniform_buffer_offset_alignment =
-      self.limit_min_uniform_buffer_offset_alignment();
-    let render_pipelines = &self.render_pipelines;
-    let bind_groups = &self.bind_groups;
-    let buffers = &self.buffers;
+    let resources = self.pass_resources();
 
     encoder.with_render_pass(
       &pass,
@@ -946,10 +1024,7 @@ impl RenderContext {
           command_iter,
           rp_encoder,
           &viewport,
-          render_pipelines,
-          bind_groups,
-          buffers,
-          min_uniform_buffer_offset_alignment,
+          resources,
         );
       },
     )?;
@@ -1025,11 +1100,7 @@ impl RenderContext {
       None
     };
 
-    let min_uniform_buffer_offset_alignment =
-      self.limit_min_uniform_buffer_offset_alignment();
-    let render_pipelines = &self.render_pipelines;
-    let bind_groups = &self.bind_groups;
-    let buffers = &self.buffers;
+    let resources = self.pass_resources();
 
     encoder.with_render_pass(
       &pass,
@@ -1052,10 +1123,7 @@ impl RenderContext {
           command_iter,
           rp_encoder,
           &viewport,
-          render_pipelines,
-          bind_groups,
-          buffers,
-          min_uniform_buffer_offset_alignment,
+          resources,
         );
       },
     )?;
@@ -1075,18 +1143,44 @@ impl RenderContext {
     return Ok(());
   }
 
+  /// Consumes one pass through its end marker in submission order.
+  ///
+  /// # Arguments
+  /// - `command_iter` - Remaining commands after the pass begin.
+  /// - `rp_encoder` - Active encoder with matching attachments.
+  /// - `initial_viewport` - Initial physical viewport and scissor.
+  /// - `resources` - Borrowed resources and prepared text for this list.
+  ///
+  /// # Returns
+  /// Success after encoding the commands up to the matching end.
+  ///
+  /// # Errors
+  /// Reports invalid handles, invalid pass structure or failed draws.
   fn encode_active_render_pass_commands(
     command_iter: &mut std::vec::IntoIter<RenderCommand>,
     rp_encoder: &mut encoder::RenderPassEncoder<'_>,
     initial_viewport: &viewport::Viewport,
-    render_pipelines: &[RenderPipeline],
-    bind_groups: &[bind::BindGroup],
-    buffers: &[Rc<buffer::Buffer>],
-    min_uniform_buffer_offset_alignment: u32,
+    resources: PassResources<'_>,
   ) -> Result<(), RenderPassError> {
+    let PassResources {
+      render_pipelines,
+      bind_groups,
+      buffers,
+      alignment: min_uniform_buffer_offset_alignment,
+      #[cfg(feature = "text-rendering")]
+      text,
+    } = resources;
     rp_encoder.set_viewport(initial_viewport);
+    #[cfg(feature = "text-rendering")]
+    let mut scissor = initial_viewport.clone();
+    #[cfg(feature = "text-rendering")]
+    let first = text.first_command(command_iter.len());
 
-    for cmd in command_iter.by_ref() {
+    #[cfg(feature = "text-rendering")]
+    let command_iter = command_iter.enumerate();
+    for cmd in command_iter {
+      #[cfg(feature = "text-rendering")]
+      let (offset, cmd) = cmd;
       match cmd {
         RenderCommand::EndRenderPass => return Ok(()),
         RenderCommand::SetStencilReference { reference } => {
@@ -1104,11 +1198,19 @@ impl RenderContext {
         RenderCommand::SetViewports { viewports, .. } => {
           for vp in viewports {
             rp_encoder.set_viewport(&vp);
+            #[cfg(feature = "text-rendering")]
+            {
+              scissor = vp;
+            }
           }
         }
         RenderCommand::SetScissors { viewports, .. } => {
           for vp in viewports {
             rp_encoder.set_scissor(&vp);
+            #[cfg(feature = "text-rendering")]
+            {
+              scissor = vp;
+            }
           }
         }
         RenderCommand::SetBindGroup {
@@ -1165,6 +1267,10 @@ impl RenderContext {
             )
           };
           rp_encoder.set_immediates(offset, byte_slice);
+        }
+        #[cfg(feature = "text-rendering")]
+        RenderCommand::DrawText { .. } => {
+          text.draw(rp_encoder, first + offset, &scissor)?;
         }
         RenderCommand::Draw {
           vertices,
@@ -1539,10 +1645,14 @@ mod tests {
       &mut iter,
       &mut rp_encoder,
       &initial_viewport,
-      &render_pipelines,
-      &bind_groups,
-      &buffers,
-      min_align,
+      PassResources {
+        render_pipelines: &render_pipelines,
+        bind_groups: &bind_groups,
+        buffers: &buffers,
+        alignment: min_align,
+        #[cfg(feature = "text-rendering")]
+        text: &Default::default(),
+      },
     )
     .expect("encode commands");
 
@@ -1620,10 +1730,14 @@ mod tests {
       &mut iter,
       &mut rp_encoder,
       &initial_viewport,
-      &[],
-      &[],
-      &[],
-      gpu.limit_min_uniform_buffer_offset_alignment(),
+      PassResources {
+        render_pipelines: &[],
+        bind_groups: &[],
+        buffers: &[],
+        alignment: gpu.limit_min_uniform_buffer_offset_alignment(),
+        #[cfg(feature = "text-rendering")]
+        text: &Default::default(),
+      },
     )
     .expect_err("must require EndRenderPass");
 
@@ -2002,6 +2116,8 @@ mod tests {
 
     let mut render_context = RenderContext {
       label: "lambda-render-context-e2e".to_string(),
+      #[cfg(feature = "text-rendering")]
+      text: Default::default(),
       instance,
       surface: None,
       gpu,
@@ -2023,6 +2139,11 @@ mod tests {
     };
 
     assert_eq!(render_context.label(), "lambda-render-context-e2e");
+    #[cfg(feature = "text-rendering")]
+    assert!(render_context
+      .text
+      .prepare(render_context.gpu.platform().text_limits())
+      .is_ok());
     assert_eq!(render_context.surface_size(), (64, 64));
     assert_eq!(render_context.surface_format(), TextureFormat::Rgba8Unorm);
 

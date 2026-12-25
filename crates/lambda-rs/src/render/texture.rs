@@ -349,6 +349,32 @@ pub struct Texture {
 }
 
 impl Texture {
+  /// Allocates one private single-channel page for shaped glyphs.
+  ///
+  /// # Arguments
+  /// - `graphics` - Device that owns the atlas.
+  ///
+  /// # Returns
+  /// A shared texture with one charge for the full page, including gutters.
+  ///
+  /// # Errors
+  /// Reports incompatible device limits or a platform allocation error.
+  #[cfg(feature = "text-rendering")]
+  pub(super) fn text_atlas_page(graphics: &Gpu) -> Result<Self, String> {
+    let texture = platform::Texture::text_atlas_page(graphics.platform())?;
+    #[cfg(feature = "profiling-resources")]
+    let texture = Backing {
+      value: texture,
+      charge: Charge::new(Kind::Texture, || {
+        let edge = lambda_platform::text::bitmap::MAX_IMAGE_EDGE + 2;
+        return Some(u64::from(edge).pow(2));
+      }),
+    };
+    return Ok(Self {
+      inner: Rc::new(texture),
+    });
+  }
+
   /// Retain texture storage for a platform binding.
   ///
   /// # Returns

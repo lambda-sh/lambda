@@ -70,6 +70,43 @@ pub struct Buffer {
 }
 
 impl Buffer {
+  /// Reserves writable vertex storage without uploading unused capacity.
+  ///
+  /// # Arguments
+  /// - `graphics` - Device owning the buffer and subsequent queue writes.
+  /// - `label` - Diagnostic name for this allocation.
+  /// - `size` - Reserved byte count, including space for future instances.
+  ///
+  /// # Returns
+  /// A vertex buffer ready for writes through the device queue.
+  ///
+  /// # Errors
+  /// Rejects zero capacity or a size above the device limit.
+  #[cfg(feature = "text-rasterization")]
+  pub fn vertex_stream(
+    graphics: &Gpu,
+    label: &str,
+    size: u64,
+  ) -> Result<Self, &'static str> {
+    let device = graphics.device();
+    if size == 0 || size > device.limits().max_buffer_size {
+      return Err("Vertex stream size outside device limits.");
+    }
+    let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+    let raw = device.create_buffer(&wgpu::BufferDescriptor {
+      label: Some(label),
+      size,
+      usage,
+      mapped_at_creation: false,
+    });
+    return Ok(Self {
+      raw,
+      label: Some(label.into()),
+      size,
+      usage,
+    });
+  }
+
   /// Borrow the underlying `wgpu::Buffer`.
   pub(crate) fn raw(&self) -> &wgpu::Buffer {
     return &self.raw;

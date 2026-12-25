@@ -3,13 +3,13 @@ title: "Lambda RS Rendering Guide"
 document_id: "rendering-guide-2025-09-24"
 status: "living"
 created: "2025-09-24T00:00:00Z"
-last_updated: "2026-12-22T21:46:00Z"
-version: "0.3.0"
+last_updated: "2026-12-25T20:34:26Z"
+version: "0.3.4"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "c65ec6aac41ba32aae2e43a0377c62886a910a65"
+repo_commit: "7a4b530565d45718e01dcef1dc0193889a2c4d40"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "rendering", "wgpu", "shaders", "pipelines"]
@@ -302,6 +302,93 @@ lists and offscreen-only passes return `false`. An offscreen-only list
 skips surface acquisition and presentation. The [multipass demo][offscreen]
 samples the offscreen texture in a subsequent surface pass.
 
+## Text in a color pass
+
+Enable [`text-layout`](features.md#text-features) to measure text before
+creating a window. Enable `text-rendering` for typed spans and drawing.
+Add `text-markup` for trusted style tags, or use `text` for all three.
+The [overlay example](../crates/lambda-rs/examples/text_overlay.rs)
+shows how to draw a label and scene in one submission. It accepts a
+font path as its first argument and defaults to a demo face in a source
+checkout.
+
+The `lambda-rs` package contains no font files. Choose a family for each
+layout. [North Harbor](../demos/README.md#gpu-text-and-picking) loads
+its own fonts from disk once and reuses them when the window resizes.
+Applications that previously used `lambda::text::bundled` can supply
+their own assets to `Font::from_bytes` or load them with `Font::from_file`.
+For example, embed the two weights used by a score label.
+
+```rust
+use lambda::text::{FaceStyle, Font, FontFamily, TextLayoutBuilder};
+
+let regular = Font::from_bytes(include_bytes!("../assets/Regular.ttf"))?;
+let bold = Font::from_bytes(include_bytes!("../assets/Bold.ttf"))?;
+let family = FontFamily::new(&regular).with_face(FaceStyle::Bold, &bold);
+let score = TextLayoutBuilder::new(&family, 16.0)
+  .build_markup("Score [b]42[/b]")?;
+```
+
+This example requires `text-markup`. Both `[b]` and a typed bold span
+select the family's bold face. If the requested weight is missing, Lambda
+tries the regular face. Size and color tags work with a single face.
+
+1. Load each font once with `Font::from_bytes` or `Font::from_file`.
+   Use `FontFamily` to associate the regular face with bold and italic
+   faces. Add fallback families in priority order. Use `build` for
+   literal player input and `build_spans` for styled runs. Retain the
+   layout until the content, fonts or layout constraints change.
+   `missing_ranges()` identifies visible UTF-8 ranges that needed a
+   replacement. Add a covering font and rebuild to resolve them.
+2. Position the layout with `TextDraw`. Add draws to a `TextBatch` in
+   paint order. Insert `RenderCommand::DrawText { batch }` between the
+   start and end of a surface or offscreen color pass. Before drawing
+   more geometry, rebind the pipeline, vertex and index buffers, bind
+   groups and immediates used by that geometry.
+3. Handle `RenderCommand::DrawText { batch }` in exhaustive matches.
+   Cargo can enable the variant through another dependency. Check the
+   resolved features with `cargo tree -e features -i lambda-rs`. The
+   [consumer example](../crates/lambda-rs/tests/text_features/consumer.rs)
+   covers an application that enables markup while an overlay enables
+   rendering.
+
+### Placement and picking
+
+The application chooses the number of physical pixels per layout pixel.
+For example, at a scale of 1.5, a logical margin of 8 becomes a physical
+origin of 12. Pass `[12.0, 12.0]` to `TextDraw::screen` and `1.5` to
+`with_scale`. An anchored label uses the same scale but takes its origin
+in world coordinates. A world label takes world units per layout pixel
+and turns and zooms with the camera. Recreate draws when their scale or
+camera changes. Match the camera viewport to the active pass.
+
+Pointer events and clip rectangles already use physical target pixels.
+For an inset, first map the pointer into the source texture. Check the
+clip before starting a drag, then pass `draw.to_local(pointer)?` to
+`layout.hit_test`. Use the resulting position with `layout.caret`.
+Selections and colors refer to visible byte ranges on grapheme boundaries.
+The [specification example](specs/rendering/text-rendering.md#example)
+combines multilingual spans with all three placements.
+
+### Sizing the cache and recovering from errors
+
+The default context allocates 1 MiB atlas pages on demand up to 16 MiB
+and accepts 65,536 visible glyph instances across all passes in one list.
+Size the atlas for distinct glyph images visible together. Repeating a
+letter at one bitmap size reuses its image but still needs one instance
+per visible occurrence. World text uses distance fields by default so
+zooming can reuse the same images. Use `with_text_limits` on the context
+builder to set a byte budget and instance limit. Only full pages count.
+
+Handle `TextError` when loading fonts, building layouts and querying
+positions. Use `try_render` to distinguish a surface error from
+`RenderError::Configuration`. If a list exceeds capacity, submit fewer
+visible glyphs or rebuild the context with suitable limits. A glyph
+larger than a single 1,024 × 1,024 page including padding requires a
+smaller bitmap or a different technique. A rejected preflight preserves
+the cache. After an interrupted upload, retry the corrected list and
+let Lambda regenerate affected images. Retained layouts remain valid.
+
 ## Resizing
 
 `Window::dimensions()` reports the original logical request. Use
@@ -317,6 +404,11 @@ distinct so applications can handle them separately.
 
 ## Changelog
 
+- 2026-12-25 (v0.3.4) — Explain font ownership and the overlay font argument.
+- 2026-12-25 (v0.3.3) — Show how to supply font assets and register bold.
+- 2026-12-25 (v0.3.2) — Explain how to load the four bundled fonts.
+- 2026-12-25 (v0.3.1) — Explain text layout, placement, picking, cache
+  sizing, command state and retries.
 - 2026-12-22 (v0.3.0) — Document the active window lifecycle, graphics
   and shader upgrades, caller changes and tested examples.
 - 2026-12-21 (v0.2.1) — Update the compiler prerequisite and link the

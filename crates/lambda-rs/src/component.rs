@@ -65,6 +65,26 @@ where
     return Ok(());
   }
 
+  /// Receives window system occlusion reports after presentation state changes.
+  ///
+  /// Subscribe to [`EventMask::WINDOW`] to receive these notifications.
+  /// Surface acquisition failures do not generate this callback.
+  ///
+  /// # Arguments
+  /// - `occluded`: True when the system reports the window hidden, false
+  ///   when that condition clears.
+  ///
+  /// # Returns
+  /// Success when handled or ignored by the default implementation.
+  ///
+  /// # Errors
+  /// Handler failures follow the window event error path. Other listeners
+  /// still receive the notification.
+  fn on_window_occlusion_changed(&mut self, occluded: bool) -> Result<(), E> {
+    let _ = occluded;
+    return Ok(());
+  }
+
   /// Called when a keyboard event is received.
   fn on_keyboard_event(&mut self, _event: &Key) -> Result<(), E> {
     return Ok(());

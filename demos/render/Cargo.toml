@@ -13,6 +13,7 @@ lambda-rs-logging = { path = "../../crates/lambda-rs-logging" }
 default = []
 
 input-mapping = ["lambda-rs/input-mapping"]
+text = ["lambda-rs/text"]
 
 validation = ["lambda-rs/render-validation"]
 validation-strict = ["lambda-rs/render-validation-strict"]
@@ -21,3 +22,7 @@ validation-all = ["lambda-rs/render-validation-all"]
 [[bin]]
 name = "input_mapping"
 required-features = ["input-mapping"]
+
+[[bin]]
+name = "text_rendering"
+required-features = ["text"]
