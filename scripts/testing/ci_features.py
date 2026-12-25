@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 
@@ -33,6 +34,25 @@ def cargo_inventory():
     )
     return {package["name"]: set(package["features"])
             for package in json.loads(metadata)["packages"]}
+
+
+def resolve_target(system=None, target=None):
+    """Determine the backend platform from the explicit or configured Cargo target."""
+    target = target or os.environ.get("CARGO_BUILD_TARGET") or None
+    if target is None:
+        return system or sys.platform, None
+
+    configuration = subprocess.check_output(
+        ["rustc", "--print", "cfg", "--target", target], encoding="utf-8",
+    )
+    target_os = next((line.removeprefix('target_os="').removesuffix('"')
+                      for line in configuration.splitlines() if line.startswith('target_os="')), None)
+    target_system = {"linux": "linux", "macos": "darwin", "windows": "win32"}.get(target_os)
+    if target_system is None:
+        raise ValueError(f"Unsupported operating system {target_os!r} for Cargo target {target}")
+    if system is not None and system != target_system:
+        raise ValueError(f"Cargo target {target} requires --system {target_system}, got {system}")
+    return target_system, target
 
 
 def supported_features(package, available, system):
@@ -96,8 +116,10 @@ def resolved_features(listing):
 
 
 def verify(inventory, scope, configuration, system=None, target=None):
-    """Check the resolved graph for missing features and unintended feature unification."""
-    system = system or sys.platform
+    """Verify the resolved graph and return the exact feature and target arguments."""
+    system, target = resolve_target(system, target)
+    if target is None and system != sys.platform:
+        raise ValueError(f"Verifying --system {system} requires an explicit --target")
     packages = ["--workspace"] if scope == "workspace" else ["-p", SCOPES[scope]]
     arguments = cargo_arguments(scope, configuration, inventory, system)
     if target:
@@ -124,7 +146,7 @@ def verify(inventory, scope, configuration, system=None, target=None):
             raise ValueError("Default build unexpectedly enables recording")
         if scope == "engine" and "lambda-rs-profiler" in resolved:
             raise ValueError("Default engine unexpectedly includes the profiler")
-        return
+        return arguments
 
     for feature in selection(inventory, scope, configuration, system):
         package, flag = feature.split("/", 1)
@@ -138,6 +160,7 @@ def verify(inventory, scope, configuration, system=None, target=None):
         if (any(flag.startswith("profiling") for flag in resolved.get(ENGINE, set()))
                 or "lambda-rs-profiler" in resolved):
             raise ValueError("Benchmark control unexpectedly includes profiling")
+    return arguments
 
 
 def main():
@@ -145,14 +168,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scope", choices=SCOPES, required=True)
     parser.add_argument("--configuration", choices=("default", "full", "control"), required=True)
-    parser.add_argument("--system", choices=BACKENDS[ENGINE], default=sys.platform)
-    parser.add_argument("--target", help="Cargo target triple for graph verification")
+    parser.add_argument("--system", choices=BACKENDS[ENGINE],
+                        help="Select a platform or confirm the platform of a Cargo target")
+    parser.add_argument("--target", help="Cargo target triple for feature selection and graph verification")
     parser.add_argument("--verify", action="store_true")
     options = parser.parse_args()
     inventory = cargo_inventory()
-    if options.verify:
-        verify(inventory, options.scope, options.configuration, options.system, options.target)
-    arguments = cargo_arguments(options.scope, options.configuration, inventory, options.system)
+    try:
+        if options.verify:
+            arguments = verify(inventory, options.scope, options.configuration, options.system, options.target)
+        else:
+            system, target = resolve_target(options.system, options.target)
+            arguments = cargo_arguments(options.scope, options.configuration, inventory, system)
+            if target:
+                arguments.extend(["--target", target])
+    except (ValueError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
     print(" ".join(arguments), end="")
 
 

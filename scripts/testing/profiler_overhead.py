@@ -386,7 +386,7 @@ def main():
     with run_benchmarks.exclusive_run():
         binaries = {}
         for name, configuration in configurations.items():
-            ci_features.verify(inventory, "engine", configuration)
+            ci_features.verify(inventory, "engine", configuration, system=sys.platform)
             binaries[name] = build(root, name, feature_sets[name])
         if not options.control_only and binaries["off"] == binaries["standard"]:
             raise ValueError("expected separate compiled-out and standard builds")

@@ -1,5 +1,7 @@
 """Verify the shared feature selection against the workspace manifests."""
 
+import contextlib
+import io
 import unittest
 from unittest.mock import patch
 
@@ -78,17 +80,77 @@ class FeatureSelectionTests(unittest.TestCase):
             with self.subTest(package=package), self.assertRaisesRegex(ValueError, flag):
                 features.supported_features(package, self.inventory[package] | {flag}, "linux")
 
+    def test_cross_target_cli_selects_target_features(self):
+        """A macOS host must select Windows features when the Cargo target is Windows."""
+        target = "x86_64-pc-windows-msvc"
+        selected = features.selection(self.inventory, "engine", "full", "win32")
+        expected = ["--features", ",".join(selected), "--target", target]
+        flags = [feature.split("/", 1)[1] for feature in selected]
+        tree = (f"lambda-rs v1|{','.join(flags)}\n"
+                "lambda-rs-platform v1|wgpu-with-dx12,wgpu-with-gl,wgpu-with-vulkan\n")
+
+        for source, verify_graph in (("argument", True), ("environment", True), ("argument", False)):
+            arguments = ["ci_features.py", "--scope", "engine", "--configuration", "full"]
+            if source == "argument":
+                arguments.extend(["--target", target])
+            responses = ['target_os="windows"\n']
+            if verify_graph:
+                arguments.append("--verify")
+                responses.append(tree)
+            environment_target = target if source == "environment" else ""
+
+            with (self.subTest(source=source, verify=verify_graph),
+                  patch.object(features.sys, "platform", "darwin"),
+                  patch.object(features.sys, "argv", arguments),
+                  patch.dict(features.os.environ, {"CARGO_BUILD_TARGET": environment_target}),
+                  patch.object(features, "cargo_inventory", return_value=self.inventory),
+                  patch.object(features.subprocess, "check_output",
+                               side_effect=responses) as commands,
+                  contextlib.redirect_stdout(io.StringIO()) as output):
+                features.main()
+
+                self.assertEqual(output.getvalue(), " ".join(expected))
+                self.assertEqual(commands.call_args_list[0].args[0],
+                                 ["rustc", "--print", "cfg", "--target", target])
+                self.assertEqual(commands.call_count, len(responses))
+                if verify_graph:
+                    tree_command = commands.call_args_list[1].args[0]
+                    self.assertEqual(tree_command[5:5 + len(expected)], expected)
+
+    def test_target_rejects_conflicting_platform(self):
+        """Explicit OS selection must agree with the resolved Cargo target."""
+        target = "x86_64-pc-windows-msvc"
+        with patch.object(features.subprocess, "check_output", return_value='target_os="windows"\n') as command:
+            self.assertEqual(features.resolve_target("win32", target), ("win32", target))
+            with self.assertRaisesRegex(ValueError, "requires --system win32"):
+                features.verify(self.inventory, "engine", "full", "darwin", target)
+            self.assertEqual(command.call_count, 2)
+
+        with (patch.object(features.sys, "platform", "darwin"),
+              patch.dict(features.os.environ, {"CARGO_BUILD_TARGET": ""}),
+              patch.object(features.subprocess, "check_output") as command):
+            with self.assertRaisesRegex(ValueError, "requires an explicit --target"):
+                features.verify(self.inventory, "engine", "full", "win32")
+            command.assert_not_called()
+
+    def test_target_rejects_unsupported_operating_system(self):
+        """Do not mistake Android triples containing linux for desktop Linux targets."""
+        with patch.object(features.subprocess, "check_output", return_value='target_os="android"\n'):
+            with self.assertRaisesRegex(ValueError, "Unsupported operating system 'android'"):
+                features.resolve_target(target="aarch64-linux-android")
+
     def test_default_graph_rejects_optional_dependencies(self):
         """A successful Cargo resolution must still fail if defaults activate optional features."""
         tree = ("lambda-rs v1|default,with-wgpu\n"
                 "lambda-rs-platform v1|default,shader-backend-naga,wgpu\n\n")
-        with patch.object(features.subprocess, "check_output", return_value=tree):
-            features.verify(self.inventory, "engine", "default", "linux")
-        for extra in ("lambda-rs v1|physics-2d\n", "rapier2d v1|\n", "harfrust v1|\n",
-                      "skrifa v1|\n", "lambda-rs-profiler v1|\n"):
-            with self.subTest(extra=extra), patch.object(features.subprocess, "check_output", return_value=tree + extra):
-                with self.assertRaises(ValueError):
-                    features.verify(self.inventory, "engine", "default", "linux")
+        with patch.dict(features.os.environ, {"CARGO_BUILD_TARGET": ""}):
+            with patch.object(features.subprocess, "check_output", return_value=tree):
+                features.verify(self.inventory, "engine", "default")
+            for extra in ("lambda-rs v1|physics-2d\n", "rapier2d v1|\n", "harfrust v1|\n",
+                          "skrifa v1|\n", "lambda-rs-profiler v1|\n"):
+                with self.subTest(extra=extra), patch.object(features.subprocess, "check_output", return_value=tree + extra):
+                    with self.assertRaises(ValueError):
+                        features.verify(self.inventory, "engine", "default")
 
 
 if __name__ == "__main__":

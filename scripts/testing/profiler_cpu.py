@@ -62,7 +62,7 @@ def probe(root):
     feature_sets = {scope: ci_features.selection(inventory, scope, "full")
                     for scope in ("platform", "engine")}
     for scope in feature_sets:
-        ci_features.verify(inventory, scope, "full")
+        ci_features.verify(inventory, scope, "full", system=sys.platform)
     command = [
         "cargo", "test", "--locked", "-p", "lambda-rs-platform", "--features",
         ",".join(feature_sets["platform"]), "--lib", PLATFORM_PROBE,
