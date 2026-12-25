@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-24T19:35:07Z"
-version: "0.4.5"
+last_updated: "2026-12-25T00:27:49Z"
+version: "0.4.6"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "2138ffacde20d4a434f79c0be7de6c27565fc871"
+repo_commit: "6c6d5cda1358287711f8b828de6b19a34c10ac08"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -229,6 +229,11 @@ The `lambda-demos-render` alias `text` forwards `lambda-rs/text` and
 enables this binary. It defaults to off in debug and release. The demo
 embeds font subsets, retains layouts, and allocates glyph pages on demand.
 It renders one full-size offscreen image and samples it for both views.
+The demo chooses its own display scale. Each screen label uses physical
+pixels for its origin and the selected scale for its size. A click in the
+inset maps back into the offscreen image before hit testing. See the
+[rendering guide](../docs/rendering.md#placement-and-picking) to apply
+the same convention to your own layouts.
 
 - Drag across the Arabic and Latin radio message in either view. Both
   copies show the same caret and selection. Narrow the window to wrap
@@ -361,6 +366,8 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.6 (2026-12-25) — Explain how North Harbor maps display and inset
+  coordinates for picking.
 - 0.4.5 (2026-12-24) — Document the text demo, controls and inset picking.
 - 0.4.4 (2026-12-22) — Document the partial attachment check and link
   the window lifecycle guide.

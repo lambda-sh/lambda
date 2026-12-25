@@ -2,6 +2,46 @@
 //!
 //! A draw captures its camera at construction. Rebuild the placement when
 //! the view changes and retain the layout while content and constraints match.
+//!
+//! Enable `text-rendering` to record a [`TextBatch`] inside a color pass.
+//! This example builds the command without submitting it. Use an attached
+//! pass and its active viewport when rendering. Rebind the pipeline,
+//! buffers, bind groups and immediates before drawing other geometry.
+//!
+//! ```
+//! use lambda::{
+//!   render::{
+//!     camera::Camera2DBuilder, command::RenderCommand,
+//!     text::{TextBatch, TextDraw, TextTechnique}, viewport::ViewportBuilder,
+//!   },
+//!   text::{Font, FontFamily, TextLayoutBuilder},
+//! };
+//!
+//! let font = Font::from_bytes(
+//!   include_bytes!(concat!(
+//!     env!("CARGO_MANIFEST_DIR"), "/assets/fonts/latin-variable.ttf"
+//!   )),
+//! )?;
+//! let label = TextLayoutBuilder::new(&FontFamily::new(&font), 16.0)
+//!   .build("Alex")?;
+//! let viewport = ViewportBuilder::new().build(800, 600);
+//! let camera = Camera2DBuilder::new().build(&viewport)?;
+//! let screen = TextDraw::screen(&label, [12.0, 24.0]).with_scale(1.5);
+//! let pointer = [15.0, 24.0];
+//! let caret = label.caret(label.hit_test(screen.to_local(pointer)?)?)?;
+//! assert_eq!(caret.size[0], 0.0);
+//!
+//! let mut batch = TextBatch::new();
+//! batch.push(screen);
+//! batch.push(TextDraw::anchored(&label, &camera, [2.0, 4.0]));
+//! batch.push(
+//!   TextDraw::world(&label, &camera, [0.0, 0.0])
+//!     .with_scale(0.05)
+//!     .with_technique(TextTechnique::Sdf),
+//! );
+//! let command = RenderCommand::DrawText { batch };
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 mod atlas;
 mod batch;

@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-24T19:27:50Z"
-version: "0.1.81"
+last_updated: "2026-12-25T00:27:49Z"
+version: "0.1.82"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "d8ea7a6e8a9295c337d62545dd9a23a3f003e69d"
+repo_commit: "6c6d5cda1358287711f8b828de6b19a34c10ac08"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -209,14 +209,17 @@ All `lambda-rs` text features default to **off in debug and release**.
   A miss costs image generation and a padded region upload. Each
   visible run with the same page, technique and clip costs one draw.
   Rebind ordinary graphics state after visible text. Exhaustive command
-  matches must cover the new variant when this feature is enabled.
+  matches must cover the new variant even when a different dependency
+  enables this feature through Cargo feature unification.
 - `text-markup` enables `text-layout` and adds `build_markup`. Parsing
   styled strings takes CPU time and temporary span storage on request.
   Ordinary strings and typed spans bypass the parser.
 
 Automatic selection uses bitmaps for screen and anchored text and signed
 distance fields (SDFs) for 2D world text. Bitmap rounding affects
-rasterization and caching only. The [text overlay example](../crates/lambda-rs/examples/text_overlay.rs)
+rasterization and caching only. The [rendering guide](rendering.md#text-in-a-color-pass)
+explains display scale, picking, atlas budgets and error recovery.
+The [text overlay example](../crates/lambda-rs/examples/text_overlay.rs)
 submits a scene and label together. The [GPU text specification](specs/rendering/text-rendering.md)
 defines the layout and rendering contract.
 
@@ -1119,6 +1122,8 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.82 (2026-12-25) — Clarify how unified text features affect command
+  matches and link the application guide.
 - 0.1.81 (2026-12-24) — Describe text profiling phases, work counts and peak storage.
 - 0.1.80 (2026-12-24) — Document text command submission and device costs.
 - 0.1.79 (2026-12-24) — Document text limits, visible instances and retained bounds.

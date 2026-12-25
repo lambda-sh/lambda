@@ -52,6 +52,34 @@ impl TextLayoutBuilder {
   /// Returns [`TextError::InvalidMarkup`] with the original bracket offset
   /// for invalid tags. Propagates style, boundary and shaping errors from
   /// the typed layout path.
+  ///
+  /// # Examples
+  ///
+  /// ```
+  /// use lambda::text::{
+  ///   FaceStyle, Font, FontFamily, TextError, TextLayoutBuilder,
+  /// };
+  ///
+  /// let regular = Font::from_bytes(
+  ///   include_bytes!(concat!(
+  ///     env!("CARGO_MANIFEST_DIR"), "/assets/fonts/latin-variable.ttf"
+  ///   )),
+  /// )?;
+  /// let bold = Font::from_bytes(
+  ///   include_bytes!(concat!(
+  ///     env!("CARGO_MANIFEST_DIR"), "/assets/fonts/latin-bold.ttf"
+  ///   )),
+  /// )?;
+  /// let family = FontFamily::new(&regular).with_face(FaceStyle::Bold, &bold);
+  /// let builder = TextLayoutBuilder::new(&family, 16.0).with_width(240.0);
+  /// let label = builder.build_markup(
+  ///   "[b]Alex[/b] earned [color=#FFFF00]42[/color] points",
+  /// )?;
+  ///
+  /// assert_eq!(&label.text()[0..4], "Alex");
+  /// assert_eq!(builder.build("[b]Alex[/b]")?.text(), "[b]Alex[/b]");
+  /// # Ok::<(), TextError>(())
+  /// ```
   pub fn build_markup(&self, source: &str) -> Result<TextLayout, TextError> {
     let mut stack: Vec<Opening> = Vec::new();
     let mut spans = Vec::new();

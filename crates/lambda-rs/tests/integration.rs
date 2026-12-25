@@ -24,3 +24,6 @@ mod text_public;
 
 #[cfg(all(feature = "text-rendering", feature = "text-markup"))]
 mod text_benchmark;
+
+#[cfg(all(feature = "text-rendering", feature = "text-markup"))]
+mod text_features;
