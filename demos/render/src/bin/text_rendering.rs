@@ -580,8 +580,10 @@ struct Selection {
 /// Runs the harbor scene through normal application callbacks.
 #[derive(Default)]
 struct Harbor {
-  /// Embedded faces retained even while the surface is suspended.
+  /// Loaded faces retained even while the surface is suspended.
   families: Option<Families>,
+  /// Scale and technique of the last successful layout, even when suspended.
+  display: Option<(f32, TextTechnique)>,
   /// Current retained labels, absent while the window is minimized.
   panel: Option<Panel>,
   /// Attached resources shared by both passes.
@@ -619,27 +621,29 @@ impl Harbor {
     if let Some(selection) = &mut self.selection {
       selection.drag = None;
     }
-    self.panel = if width < 2 || height == 0 {
-      None
-    } else {
-      let families = match &self.families {
-        Some(families) => families,
-        None => self
-          .families
-          .insert(Families::load().map_err(|error| error.to_string())?),
-      };
-      Some(
-        Panel::new(
-          families,
-          width,
-          height,
-          scale,
-          technique,
-          self.elapsed.as_secs(),
-        )
-        .map_err(|error| error.to_string())?,
-      )
+    if width < 2 || height == 0 {
+      self.panel = None;
+      return Ok(());
+    }
+
+    let families = match &self.families {
+      Some(families) => families,
+      None => self
+        .families
+        .insert(Families::load().map_err(|error| error.to_string())?),
     };
+    let panel = Panel::new(
+      families,
+      width,
+      height,
+      scale,
+      technique,
+      self.elapsed.as_secs(),
+    )
+    .map_err(|error| error.to_string())?;
+
+    self.panel = Some(panel);
+    self.display = Some((scale, technique));
     return Ok(());
   }
 }
@@ -703,19 +707,13 @@ impl Component<ComponentResult, String> for Harbor {
   /// Reports font or layout failures.
   fn on_window_event(&mut self, event: &WindowEvent) -> Result<(), String> {
     if let WindowEvent::Resize { width, height } = *event {
-      let (scale, technique) = self.panel.as_ref().map_or_else(
-        || {
-          (
-            if width >= 1800 && height >= 1180 {
-              2.0
-            } else {
-              1.0
-            },
-            TextTechnique::Auto,
-          )
-        },
-        |panel| (panel.scale, panel.technique),
-      );
+      let initial_scale = if width >= 1800 && height >= 1180 {
+        2.0
+      } else {
+        1.0
+      };
+      let (scale, technique) =
+        self.display.unwrap_or((initial_scale, TextTechnique::Auto));
       return self.rebuild(width, height, scale, technique);
     }
     return Ok(());

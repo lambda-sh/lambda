@@ -155,6 +155,50 @@ fn resizing_reflows_and_suspends_picking_until_restore() {
   assert_eq!(demo.panel.as_ref().unwrap().surface.width, 1080);
 }
 
+/// Initial sizing waits for a drawable surface. Later restores keep the
+/// user's display choices even across repeated suspension notifications.
+///
+/// # Panics
+/// Panics if resizing or input fails, or the restored settings change.
+#[test]
+fn restoring_keeps_the_selected_scale_and_technique() {
+  let mut demo = Harbor::default();
+  let suspended = WindowEvent::Resize {
+    width: 0,
+    height: 0,
+  };
+  demo.on_window_event(&suspended).unwrap();
+  demo
+    .on_window_event(&WindowEvent::Resize {
+      width: 2160,
+      height: 1380,
+    })
+    .unwrap();
+  assert_eq!(demo.panel.as_ref().unwrap().scale, 2.0);
+
+  for key in [VirtualKey::Digit3, VirtualKey::KeyS, VirtualKey::KeyS] {
+    demo
+      .on_keyboard_event(&Key::Pressed {
+        scan_code: 0,
+        virtual_key: Some(key),
+      })
+      .unwrap();
+  }
+
+  demo.on_window_event(&suspended).unwrap();
+  demo.on_window_event(&suspended).unwrap();
+  assert!(demo.panel.is_none());
+  demo
+    .on_window_event(&WindowEvent::Resize {
+      width: 1080,
+      height: 690,
+    })
+    .unwrap();
+  let restored = demo.panel.as_ref().unwrap();
+  assert_eq!(restored.scale, 1.5);
+  assert_eq!(restored.technique, TextTechnique::Sdf);
+}
+
 /// Only the counter changes storage when another whole second passes.
 ///
 /// # Panics
