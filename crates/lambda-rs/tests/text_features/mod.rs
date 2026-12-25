@@ -36,11 +36,13 @@ fn cargo(directory: &Path, feature: &str, arguments: &[&str]) -> Output {
   return command.output().expect("start the consumer build");
 }
 
-/// Verifies both usable and excluded APIs under independent Cargo resolution.
+/// Verifies public feature boundaries with the workspace's cached versions.
 ///
 /// Stage the sample beside the crate's build outputs to avoid writing into
 /// the test sources. Keep the same relative dependency and font paths.
-/// Seed Cargo with the pinned versions, letting it resolve the new graph.
+/// Seed the offline builds from the workspace lockfile. CI separately
+/// regenerates the staged consumer's lockfile against the registry to
+/// detect yanked versions that a new application cannot resolve.
 ///
 /// # Panics
 /// Fails if staging, resolution or execution fails, if profiling is enabled,

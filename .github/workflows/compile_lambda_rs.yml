@@ -121,6 +121,15 @@ jobs:
           cargo test --locked -p lambda-demos-render --bin text_rendering \
             --features text,${{ matrix.features }}
 
+      # The offline feature test stages this standalone app with the
+      # workspace lockfile. Resolve again so yanked pins fail for CI too.
+      - name: Verify a fresh text consumer against crates.io
+        if: ${{ !contains(matrix.features, 'lambda-rs/audio-output-device') }}
+        working-directory: crates/lambda-rs/target/text_features
+        run: |
+          cargo generate-lockfile
+          cargo run --locked --bin consumer --features complete
+
   notify-build:
     name: Notify build status
     needs: build_and_test
