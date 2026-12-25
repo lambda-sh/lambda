@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       LAMBDA_REQUIRE_GPU_ADAPTER: "1"
+      COVERAGE_FEATURES: lambda-rs/with-vulkan,lambda-rs/audio-output-device,lambda-rs/text,lambda-rs-platform/text
 
     steps:
       - name: Checkout Repository
@@ -41,7 +42,7 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov@0.9.4
 
       - name: Install Linux deps for winit/wgpu
         run: |
@@ -62,28 +63,36 @@ jobs:
           python3 -B scripts/configure_vulkan_ci.py
           vulkaninfo --summary || true
 
-      - name: Generate full coverage JSON
+      - name: Record engine coverage with text disabled
         run: |
-          cargo llvm-cov --workspace \
+          # Start with fresh profiles before combining the two builds.
+          cargo llvm-cov --locked -p lambda-rs -p lambda-rs-platform \
+            --features lambda-rs/with-vulkan
+
+      - name: Include text readback and generate combined coverage JSON
+        run: |
+          bash scripts/test_text.sh cargo llvm-cov --locked --workspace --no-clean \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
             --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
-            --features lambda-rs/with-vulkan,lambda-rs/audio-output-device \
+            --features "$COVERAGE_FEATURES" \
             --json \
             --output-path coverage.json
+          # Check the exported data as well as the test runner's output.
+          for source in lambda-rs/src/text/layout.rs \
+                        lambda-rs/src/render/text/prepare.rs \
+                        lambda-rs-platform/src/text/bitmap.rs; do
+            jq -e --arg source "crates/$source" '
+              any(.data[0].files[];
+                (.filename | endswith($source)) and .summary.lines.covered > 0)
+            ' coverage.json || { echo "Missing coverage for $source"; exit 1; }
+          done
 
       - name: Generate HTML coverage report
         run: |
-          cargo llvm-cov --workspace \
-            --exclude lambda-demos-audio \
-            --exclude lambda-demos-minimal \
-            --exclude lambda-demos-profiler \
-            --exclude lambda-demos-render \
-            --features lambda-rs/with-vulkan,lambda-rs/audio-output-device \
-            --html \
-            --output-dir coverage-html \
-            --no-run
+          cargo llvm-cov report --workspace --html --output-dir coverage-html
+          test -s coverage-html/html/index.html
 
       - name: Get changed files in PR
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository

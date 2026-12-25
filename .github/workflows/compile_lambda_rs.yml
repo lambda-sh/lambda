@@ -110,6 +110,17 @@ jobs:
             --exclude lambda-demos-audio \
             --features ${{ matrix.features }}
 
+      # Keep the builds above text-free. Exercise each backend once,
+      # independently of the audio matrix and native timing benchmarks.
+      - name: Test text layout and GPU readback
+        if: ${{ !contains(matrix.features, 'lambda-rs/audio-output-device') }}
+        run: |
+          bash scripts/test_text.sh cargo test --locked \
+            -p lambda-rs -p lambda-rs-platform \
+            --features ${{ matrix.features }},lambda-rs/text,lambda-rs-platform/text
+          cargo test --locked -p lambda-demos-render --bin text_rendering \
+            --features text,${{ matrix.features }}
+
   notify-build:
     name: Notify build status
     needs: build_and_test
