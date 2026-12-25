@@ -3,13 +3,13 @@ title: "GPU Text Rendering and Layout"
 document_id: "rendering-text-2026-12-22"
 status: "draft"
 created: "2026-12-22T21:12:12Z"
-last_updated: "2026-12-25T02:31:30Z"
-version: "0.1.7"
+last_updated: "2026-12-25T19:04:16Z"
+version: "0.1.8"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "b9d41aa7bc02548a32d548febba0e90006469c36"
+repo_commit: "a9439b816030bf510b655e220f3c0188abf781af"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "text", "ui"]
@@ -55,13 +55,12 @@ explain controls, subtitles carry dialogue, and labels identify players
 in the world. A renderer must keep those labels legible as the camera
 moves and update a score without rebuilding the rest of the display.
 
-Lambda's [input demo](../../../demos/render/src/bin/input_mapping/display.rs)
-draws each digit of its counter from rectangles. With the proposed text
-API, developers could use their game's fonts to display scores, wrap
-translated subtitles to fit the screen and keep player names readable
-as the camera zooms. They could also make names in chat clickable. The
-same layout that displays a message maps a click back to the text, so
-the game can identify the selected name even after the message wraps.
+With [Lambda's text API](../../rendering.md#text-in-a-color-pass),
+developers can use their game's fonts to display scores, wrap translated
+subtitles to fit the screen and keep player names readable as the camera
+zooms. They can also make names in chat clickable. The same layout that
+displays a message maps a click back to the text, so the game can identify
+the selected name even after the message wraps.
 
 ## Scope
 
@@ -155,7 +154,7 @@ engine's scene model or markup syntax.
 
 ### API Surface
 
-The signatures below describe proposed public items. Fields are private
+The signatures below summarize the public API. Fields are private
 unless shown. Builder setters consume and return `Self`. Repeated scalar
 settings replace earlier values. Inputs passed by reference are copied or
 retained through shared ownership before the call returns.
@@ -249,9 +248,10 @@ impl TextLayout {
 ```
 
 **Drawing** lives in `lambda::render::text` under `text-rendering`.
-`Camera2D` and `Viewport` come from the existing `camera` and `viewport`
-modules. Add the indicated members to `RenderContextBuilder` and
-[`RenderCommand`](../../../crates/lambda-rs/src/render/command.rs).
+`Camera2D` and `Viewport` come from the `camera` and `viewport` modules.
+`RenderContextBuilder` sets storage limits and
+[`RenderCommand::DrawText`](../../../crates/lambda-rs/src/render/command.rs)
+submits a batch inside a color pass.
 
 ```rust
 pub enum TextTechnique { Auto, Bitmap, Sdf }
@@ -290,7 +290,7 @@ impl RenderContextBuilder {
   ) -> Self;
 }
 
-// New variant of lambda::render::command::RenderCommand
+// Variant of lambda::render::command::RenderCommand
 DrawText { batch: TextBatch },
 ```
 
@@ -774,10 +774,10 @@ each benchmark so unrelated recording costs stay out of the results.
 | `lambda-rs`          | `profiling-allocation-scopes` | Existing          | Off / off       | Allocation attribution via `profiling-allocator`                      | Scope tracking and per-request counters |
 | `lambda-rs-platform` | `profile-gpu-timestamps`      | Existing          | Off / off       | Pass timestamp support in `profile-probes`                            | Query resources when active             |
 
-Catalog the proposed flags in [Cargo Features](../../features.md). The
-proposed `lambda-demos-render` alias `text` forwards `lambda-rs/text`
-for the `text_rendering` binary only. Document it with the demo at
-implementation time. Keep ordinary demo builds independent of the alias.
+The feature catalog covers [engine text features](../../features.md#text-features)
+and the [platform backend](../../features.md#text-backend). The
+[`lambda-demos-render` alias `text`](../../../demos/README.md#gpu-text-and-picking)
+forwards `lambda-rs/text`. Only the `text_rendering` binary requires it.
 
 ### Environment Variables
 
@@ -847,10 +847,12 @@ page placement, and eviction separately. Avoid scanning the full atlas
 on every hit.
 
 One 1,024² page uses 1 MiB compared with 4 MiB for four channels.
-At an illustrative 64 bytes per instance, 10,000 instances occupy
-625 KiB and the default maximum occupies 4 MiB. These estimates exclude
-font storage, staging, driver overhead, and allocator capacity. Record
-the actual stride, peak page bytes, and temporary memory in benchmarks.
+The [instance stride](../../../crates/lambda-rs/src/render/text/prepare/tests.rs)
+is 60 bytes. A draw with 10,000 visible glyphs writes 600,000 instance
+bytes. The default limit of 65,536 instances allows 3.75 MiB of instance
+data per list. These figures exclude font storage, staging, driver
+overhead and spare capacity. Record the stride, peak page bytes and
+temporary memory in benchmarks.
 
 ### Efficiency gates
 
@@ -903,29 +905,55 @@ the reference and candidate runs.
 
 ## Requirements Checklist
 
-- [ ] Applications can load and reuse font families, measure multilingual
-  paragraphs and query lines without a window or GPU. Fallback, shaping
-  and wrapping preserve the visible text and its reading order.
-- [ ] Plain strings, typed spans and optional markup have explicit input
-  rules. Equivalent styles produce the same display and selection geometry.
-  Recoloring preserves the layout and previously recorded draws.
-- [ ] Widgets can locate a caret and highlight a selection across wrapped
-  lines and mixed reading directions. Picking follows the displayed text
-  for screen, world-anchored and 2D world placements.
-- [ ] Bitmap and distance field text share one drawing API. Automatic
-  selection and explicit overrides preserve layout. Surface and offscreen
-  passes preserve clipping, blending and command order.
-- [ ] Atlas and instance storage stay within the configured limits.
-  Recorded batches survive eviction and context replacement. Invalid
-  input or a rejected submission leaves the caller able to retry.
+- [x] Applications can reuse [font families](../../../crates/lambda-rs/tests/text_public/font.rs)
+  and [measure paragraphs](../../../crates/lambda-rs/tests/text_public/metrics.rs)
+  without a window or GPU. [Shaping and fallback](../../../crates/lambda-rs/tests/text_public/shaping.rs)
+  and [line wrapping](../../../crates/lambda-rs/tests/text_public/wrapping.rs)
+  preserve the visible text and its reading order.
+- [x] Plain strings preserve literal tags.
+  Equivalent [typed spans and markup](../../../crates/lambda-rs/tests/text_public/markup.rs)
+  produce the same display and selection geometry.
+  [Recoloring](../../../crates/lambda-rs/tests/text_public/spans.rs)
+  preserves layout and previously recorded draws.
+- [x] Widgets can place [carets and highlights](../../../crates/lambda-rs/tests/text_public/geometry.rs)
+  across wrapped lines and mixed reading directions.
+  [Picking](../../../crates/lambda-rs/tests/text_public/placement.rs)
+  follows screen, world-anchored and 2D world text.
+- [x] [Automatic selection and explicit overrides](../../../crates/lambda-rs/src/render/text/submission/tests.rs)
+  use one API and preserve layout across bitmap and distance field draws.
+  [Batches](../../../crates/lambda-rs/src/render/text/batch/tests.rs)
+  preserve clipping, blending and command order in surface and offscreen
+  passes.
+- [x] [Atlas pages](../../../crates/lambda-rs/src/render/text/atlas/tests.rs)
+  and [instance storage](../../../crates/lambda-rs/src/render/text/prepare/tests.rs)
+  stay within configured limits.
+  [Recorded batches](../../../crates/lambda-rs/src/render/text/submission/tests.rs)
+  survive eviction and context replacement. Callers can
+  [retry after invalid input or a rejected submission](../../../crates/lambda-rs/src/render/text/recovery.rs).
 - [ ] Warm redraws meet the [efficiency gates](#efficiency-gates).
-  Reproducible profiler baselines establish the cost of layout, draw
-  preparation and rendering on each reference system.
-- [ ] Text remains opt-in. Existing applications work with it disabled.
-  Rustdoc and a runnable demo show how to draw and pick text, choose
-  features and update exhaustive command matches.
+  Reproducible [profiler baselines](#benchmark-checks) establish the cost
+  of layout, draw preparation and rendering on each reference system.
+- [ ] [Text remains opt-in](../../../crates/lambda-rs/tests/text_features/mod.rs).
+  Existing applications work with it disabled on Linux, macOS and Windows.
+  [Rustdoc](../../../crates/lambda-rs/src/render/text/mod.rs), the
+  [demo](../../../demos/render/src/bin/text_rendering.rs) and the
+  [migration guide](../../rendering.md#text-in-a-color-pass) show how to
+  draw and pick text, choose features and update exhaustive command matches.
 
 ## Verification and Testing
+
+**Verification status.** At `a9439b81`, all six efficiency checks passed
+on macOS 27.0 with an Apple M4 Max and Metal. The control, timing and
+allocation builds each ran all 12 [local workloads](../../../crates/lambda-rs/benches/text_rendering/workload.rs).
+Each warm 10,000-glyph redraw used one instanced draw with no glyph
+uploads or heap allocations in preparation. The
+[pixel tests](../../../crates/lambda-rs/src/render/text/benchmark_tests.rs)
+check the visible counts and rendered output. Full reference recordings
+and timing tolerances remain open.
+
+The text, camera and input demos ran on macOS at 2× display scale.
+The [manual checks](#manual-checks) still require physical GPUs and
+displays on Linux and Windows.
 
 ### Automated checks
 
@@ -1020,9 +1048,8 @@ values and Unicode test cases.
   Without text features, the text modules and command variant are absent.
   Verify existing camera and input demos still build and run.
 
-Run these checks from the workspace root once the proposed features
-exist. Check the resolved feature tree for accidental activation through
-workspace members.
+Run these checks from the workspace root. Check the resolved feature tree
+for accidental activation through workspace members.
 
 ```sh
 cargo tree -p lambda-rs -e features
@@ -1039,8 +1066,17 @@ cargo clippy -p lambda-rs --all-targets --features text -- -D warnings
 cargo test --workspace
 ```
 
-The [build matrix](../../../.github/workflows/compile_lambda_rs.yml)
-checks text test discovery and requires an adapter for readback.
+To reproduce the [build matrix](../../../.github/workflows/compile_lambda_rs.yml)
+checks, use the [text test runner](../../../scripts/test_text.sh).
+It verifies the font hashes, requires an adapter for readback and checks
+that the expected tests ran.
+
+```sh
+bash scripts/test_text.sh cargo test --locked -p lambda-rs -p lambda-rs-platform \
+  --features lambda-rs/text,lambda-rs-platform/text
+cargo test -p lambda-demos-render --features text --bin text_rendering
+```
+
 The [coverage workflow](../../../.github/workflows/coverage.yml) combines
 the default and text-enabled builds in one workspace report.
 
@@ -1123,8 +1159,9 @@ cargo bench -p lambda-rs --bench text_rendering \
 ### Manual checks
 
 Use a display and physical GPU on Linux, macOS, and Windows. Record the
-adapter, driver, backend and actual display scale. Use the proposed demo's
-fixed fonts, label anchors and deterministic zoom path.
+adapter, driver, backend and actual display scale. Use the
+[North Harbor demo](../../../demos/README.md#gpu-text-and-picking)
+with its fixed fonts, label anchors and deterministic zoom path.
 
 ```sh
 cargo run -p lambda-demos-render --features text --bin text_rendering
@@ -1145,6 +1182,10 @@ cargo run -p lambda-demos-render --features text --bin text_rendering
    with the benchmark configuration. Software readback alone cannot
    establish display quality or physical GPU performance.
 
+Run the [camera](../../../demos/README.md#2d-camera) and
+[input mapping](../../../demos/README.md#input-mapping) demos separately
+with text disabled. Verify picking, movement and selection after resize.
+
 ## Compatibility and Migration
 
 Applications opt in with `text-layout` for measurement, `text-rendering`
@@ -1162,6 +1203,8 @@ can supply the placement view directly. Neither requires a widget tree.
 
 ## Changelog
 
+- 2026-12-25 (v0.1.8) — Link verified layout and drawing behavior to tests. Record
+  local efficiency results and outstanding hardware checks.
 - 2026-12-25 (v0.1.7) — Separate local benchmark runs from fixed-length
   references and describe workspace coverage.
 - 2026-12-24 (v0.1.6) — Specify window occlusion delivery and reject hidden
