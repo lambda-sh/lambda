@@ -7,7 +7,6 @@ import unittest
 from unittest.mock import patch
 
 import configure_vulkan_ci
-from configure_vulkan_ci import vulkan_environment
 
 
 class VulkanEnvironmentTests(unittest.TestCase):
@@ -19,11 +18,11 @@ class VulkanEnvironmentTests(unittest.TestCase):
         for filename in ("lvp_icd.json", "lvp_icd.x86_64.json", "lavapipe.json"):
             with self.subTest(filename=filename):
                 manifests = [hardware, Path(filename)]
-                settings = vulkan_environment(manifests)
+                settings = configure_vulkan_ci.vulkan_environment(manifests)
                 self.assertEqual(settings["VK_ICD_FILENAMES"], filename)
                 self.assertEqual(settings["WGPU_BACKEND"], "vulkan")
 
-        settings = vulkan_environment([hardware])
+        settings = configure_vulkan_ci.vulkan_environment([hardware])
         self.assertNotIn("VK_ICD_FILENAMES", settings)
         self.assertEqual(settings["LAMBDA_REQUIRE_GPU_ADAPTER"], "1")
 

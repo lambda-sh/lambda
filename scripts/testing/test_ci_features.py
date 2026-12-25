@@ -32,19 +32,20 @@ class FeatureSelectionTests(unittest.TestCase):
 
     def test_workspace_enables_demo_and_independent_features(self):
         """A full workspace must also build gated demos and profiler crate tests."""
+        required_features = {"lambda-demos-render/input-mapping",
+                             "lambda-demos-render/text",
+                             "lambda-demos-physics/physics-2d",
+                             "lambda-demos-audio/audio",
+                             "lambda-rs-profiler/record-all",
+                             "lambda-rs-platform/profile-probes",
+                             "lambda-rs-platform/text",
+                             "lambda-rs/text"}
         for system in ("linux", "darwin", "win32"):
             with self.subTest(system=system):
                 selected = set(features.selection(self.inventory, "workspace", "full", system))
-                self.assertTrue(set(features.selection(self.inventory, "engine", "full", system))
-                                <= selected)
-                self.assertTrue({"lambda-demos-render/input-mapping",
-                                 "lambda-demos-render/text",
-                                 "lambda-demos-physics/physics-2d",
-                                 "lambda-demos-audio/audio",
-                                 "lambda-rs-profiler/record-all",
-                                 "lambda-rs-platform/profile-probes",
-                                 "lambda-rs-platform/text",
-                                 "lambda-rs/text"} <= selected)
+                engine_features = set(features.selection(self.inventory, "engine", "full", system))
+                self.assertLessEqual(engine_features, selected)
+                self.assertLessEqual(required_features, selected)
                 platform_flags = {flag.split("/", 1)[1] for flag in selected
                                   if flag.startswith("lambda-rs-platform/wgpu-with-")}
                 expected = {"linux": {"wgpu-with-vulkan", "wgpu-with-gl"},
