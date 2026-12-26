@@ -83,7 +83,7 @@ impl<T, const CAPACITY: usize> CommandQueue<T, CAPACITY> {
   ///
   /// # Returns
   /// The bounded count published before the tail load.
-  #[cfg(test)]
+  #[cfg(feature = "audio-mixer")]
   pub(super) fn pending(&self) -> usize {
     let head = self.head.load(Ordering::Relaxed);
     return self.tail.load(Ordering::Acquire).wrapping_sub(head);
@@ -227,7 +227,7 @@ impl PlaybackSharedState {
   ///
   /// # Arguments
   /// - `playing` - Resume a paused voice when true, otherwise pause playback.
-  #[cfg(test)]
+  #[cfg(feature = "audio-mixer")]
   pub(super) fn request_playing(&self, playing: bool) {
     let (before, after) = if playing {
       (PlaybackState::Paused, PlaybackState::Playing)
@@ -270,10 +270,6 @@ impl PlaybackSharedState {
   }
 
   /// Set the per-instance volume for the active playback slot.
-  ///
-  /// This is stored separately from master volume and is intended to model
-  /// `SoundInstance::set_volume` while the playback system supports only one
-  /// active sound at a time.
   ///
   /// # Arguments
   /// - `volume`: Instance volume where `1.0` is normal, `0.0` is silent, and

@@ -20,9 +20,141 @@ use super::{
 use crate::audio::{
   AudioCallbackInfo,
   AudioError,
+  AudioOutputDevice,
   AudioOutputWriter,
   SoundBuffer,
+  SoundInstance,
 };
+
+/// Mix independent sounds on one device with the `audio-mixer` feature.
+///
+/// Use [`AudioContext`](super::AudioContext) for replacement playback.
+/// Keep the mixer and any looping or paused handles alive.
+///
+/// ```no_run
+/// use lambda::audio::{AudioContextBuilder, AudioError, SoundBuffer};
+/// use std::path::Path;
+///
+/// # fn main() -> Result<(), AudioError> {
+/// let engine = SoundBuffer::from_ogg_file(Path::new("engine.ogg"))?;
+/// let impact = SoundBuffer::from_wav_file(Path::new("impact.wav"))?;
+/// let mut mixer = AudioContextBuilder::new().build_mixer(32)?;
+/// if let Some(mut motor) = mixer.play(&engine)? {
+///   motor.set_looping(true);
+///   motor.set_volume(0.4);
+///   drop(mixer.play(&impact)?);
+///   motor.set_pitch(1.25);
+///   std::thread::sleep(std::time::Duration::from_secs(2));
+/// }
+/// # return Ok(());
+/// # }
+/// ```
+pub struct AudioMixer {
+  /// Stop the stream before releasing the pool's retained sample owners.
+  device: Option<AudioOutputDevice>,
+  /// Reservations for the requested output format.
+  pool: Pool,
+}
+
+impl AudioMixer {
+  /// Prepare a mixer and its sole callback consumer before stream setup.
+  ///
+  /// # Arguments
+  /// - `limit` - Simultaneous voices, 1 through 256.
+  /// - `rate` - Positive output rate in Hz.
+  /// - `channels` - Output channel count, 1 through 8.
+  ///
+  /// # Returns
+  /// The application owner and its device-free render endpoint.
+  ///
+  /// # Errors
+  /// Returns the invalid capacity, rate or channel count.
+  pub(super) fn prepare(
+    limit: usize,
+    rate: u32,
+    channels: u16,
+  ) -> Result<(Self, Renderer), AudioError> {
+    let pool = Pool::new(limit, rate, channels)?;
+    let renderer = Renderer::new(&pool);
+    return Ok((Self { device: None, pool }, renderer));
+  }
+
+  /// Attach the preallocated renderer to one output stream.
+  ///
+  /// # Arguments
+  /// - `limit` - Maximum number of voices.
+  /// - `rate` - Output rate in Hz.
+  /// - `channels` - Samples per output frame.
+  /// - `attach` - Transfers the renderer to the device on success.
+  ///
+  /// # Returns
+  /// An empty mixer owning the active stream.
+  ///
+  /// # Errors
+  /// Propagates validation and device errors, discarding partial setup.
+  pub(super) fn open(
+    limit: usize,
+    rate: u32,
+    channels: u16,
+    attach: impl FnOnce(Renderer) -> Result<AudioOutputDevice, AudioError>,
+  ) -> Result<Self, AudioError> {
+    let (mut mixer, renderer) = Self::prepare(limit, rate, channels)?;
+    mixer.device = Some(attach(renderer)?);
+    return Ok(mixer);
+  }
+
+  /// Start independent playback at frame zero with unity volume and pitch.
+  ///
+  /// # Arguments
+  /// - `buffer` - Complete frames matching the mixer. Samples are shared.
+  ///
+  /// # Returns
+  /// A fresh handle or `None` at capacity. Dropped one-shots finish.
+  ///
+  /// # Errors
+  /// Rejects invalid input or a failed start without taking a slot.
+  pub fn play(
+    &mut self,
+    buffer: &SoundBuffer,
+  ) -> Result<Option<SoundInstance>, AudioError> {
+    return Ok(self.pool.play(buffer)?.map(SoundInstance::mixed));
+  }
+
+  /// Count occupied slots.
+  ///
+  /// # Returns
+  /// The number of pending, playing, paused and fading voices.
+  pub fn active_voice_count(&self) -> usize {
+    return self.pool.count();
+  }
+
+  /// Set the linear gain applied before final limiting.
+  ///
+  /// # Arguments
+  /// - `volume` - Negative values mute and non-finite values select unity.
+  pub fn set_master_volume(&mut self, volume: f32) {
+    self.pool.shared.master.set_master_volume(volume);
+    return;
+  }
+
+  /// Read the requested master gain.
+  ///
+  /// # Returns
+  /// The normalized linear multiplier, initially 1.0.
+  pub fn master_volume(&self) -> f32 {
+    return self.pool.shared.master.master_volume();
+  }
+}
+
+impl Drop for AudioMixer {
+  /// Expire live and queued voices before the stream and pool drop in order.
+  fn drop(&mut self) {
+    for owner in self.pool.owners.iter().flatten() {
+      owner.controls.playback.set_state(PlaybackState::Stopped);
+    }
+    return;
+  }
+}
 
 /// Controls belong to one play, even after the slot has been reused.
 pub(super) struct Controls {
@@ -326,7 +458,7 @@ impl Voice {
 }
 
 /// Callback-owned cursors and scratch storage allocated before playback.
-struct Renderer {
+pub(super) struct Renderer {
   /// The only consumer of the mixer start queue.
   shared: Arc<Shared<PLAYBACK_COMMAND_CAPACITY>>,
   /// Configured output rate and channels.
@@ -389,7 +521,7 @@ impl Renderer {
   /// # Arguments
   /// - `writer` - Device output for this callback.
   /// - `info` - Negotiated format, checked before consuming starts.
-  fn render(
+  pub(super) fn render(
     &mut self,
     writer: &mut dyn AudioOutputWriter,
     info: AudioCallbackInfo,
@@ -634,6 +766,58 @@ mod tests {
       renderer.render(&mut tail, info);
       assert!(tail.samples.iter().all(|value| *value == 0.0));
     }
+    return;
+  }
+
+  /// Verify failed device setup, handle lifetime and pending teardown.
+  ///
+  /// # Panics
+  /// Fails on leaked setup storage, stale control or incorrect readback.
+  #[test]
+  fn public_transport() {
+    let mut storage = std::sync::Weak::new();
+    let result = AudioMixer::open(2, 48_000, 2, |renderer| {
+      storage = Arc::downgrade(&renderer.shared);
+      return Err(AudioError::NoDefaultDevice);
+    });
+    assert!(matches!(result, Err(AudioError::NoDefaultDevice)));
+    assert!(storage.upgrade().is_none());
+
+    let (mut mixer, mut renderer) = AudioMixer::prepare(2, 48_000, 2).unwrap();
+    assert_eq!(mixer.master_volume(), 1.0);
+    mixer.set_master_volume(-1.0);
+    assert_eq!(mixer.master_volume(), 0.0);
+    mixer.set_master_volume(f32::NAN);
+    assert_eq!(mixer.master_volume(), 1.0);
+    let source = stereo(&[0.25; 2]);
+    let mut first = mixer.play(&source).unwrap().unwrap();
+    first.set_looping(true);
+    first.set_volume(2.0);
+    first.set_pitch(0.5);
+    first.pause();
+    assert!(first.is_paused());
+    first.play();
+    assert!(first.is_playing());
+    let mut output = TestAudioOutput::new(2, 129);
+    renderer.render(&mut output, STEREO);
+    assert_eq!(output.samples[256], 0.5);
+    first.stop();
+    first.play();
+    assert!(first.is_stopped());
+    assert_eq!((first.volume(), first.pitch()), (1.0, 1.0));
+    renderer.render(&mut output, STEREO);
+    assert_eq!(mixer.active_voice_count(), 0);
+
+    let mut live = mixer.play(&source).unwrap().unwrap();
+    live.set_looping(true);
+    first.stop();
+    drop(first);
+    renderer.render(&mut output, STEREO);
+    let pending = mixer.play(&source).unwrap().unwrap();
+    assert_eq!(mixer.active_voice_count(), 2);
+    assert!(live.is_playing());
+    drop(mixer);
+    assert!(pending.is_stopped() && live.is_stopped());
     return;
   }
 

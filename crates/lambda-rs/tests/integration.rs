@@ -12,6 +12,9 @@
 #[path = "support/fonts.rs"]
 mod font_fixtures;
 
+#[cfg(feature = "audio-mixer")]
+mod audio_mixer;
+
 mod camera_2d;
 mod window_public;
 
