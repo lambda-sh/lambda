@@ -85,11 +85,24 @@ impl FreeSlots {
   }
 }
 
+/// Device resources shared by the pool and every outstanding readback slot.
+#[derive(Debug)]
+struct PoolResources {
+  /// Availability of the slots belonging to this device.
+  free_slots: FreeSlots,
+  /// Device retained for asynchronous polling and deferred encoding.
+  device: wgpu::Device,
+  /// Queue retained only on Metal, where query resolution is deferred.
+  deferred_queue: Option<wgpu::Queue>,
+  /// Nanoseconds per timestamp tick reported by the device.
+  period: f32,
+}
+
 /// One submission's query range and the buffers used to read its results.
 #[derive(Debug)]
 struct Slot {
-  /// Shared availability that survives the pool while a readback owns a slot.
-  free_slots: Arc<FreeSlots>,
+  /// Shared resources that survive the pool while a readback owns this slot.
+  resources: Arc<PoolResources>,
   /// Device query set containing the pass pairs for all slots.
   queries: wgpu::QuerySet,
   /// Optional in-pass queries for individual draws in this slot.
@@ -106,16 +119,10 @@ struct Slot {
 /// Fixed device resources for concurrent timestamp submissions.
 #[derive(Debug)]
 pub(super) struct Pool {
-  /// Metal queue used to resolve counters after the original work completes.
-  deferred_queue: Option<wgpu::Queue>,
-  /// Device that owns the queries and polls mapping callbacks.
-  device: wgpu::Device,
-  /// Nanoseconds per timestamp tick reported by the device.
-  period: f32,
   /// Independently leased ranges that stay alive through asynchronous reads.
   slots: [Arc<Slot>; SUBMISSIONS],
-  /// Shared bitmap used to reserve a free slot by index.
-  free_slots: Arc<FreeSlots>,
+  /// Shared storage containing the bitmap used to reserve a slot by index.
+  resources: Arc<PoolResources>,
 }
 
 impl Pool {
@@ -170,10 +177,16 @@ impl Pool {
       count: POOL_QUERIES,
     });
 
-    let free_slots = Arc::new(FreeSlots::new());
+    let resources = Arc::new(PoolResources {
+      free_slots: FreeSlots::new(),
+      device: device.clone(),
+      deferred_queue: (adapter.get_info().backend == wgpu::Backend::Metal)
+        .then(|| queue.clone()),
+      period: nanoseconds_per_tick,
+    });
     let slots = std::array::from_fn(|index| {
       return Arc::new(Slot {
-        free_slots: free_slots.clone(),
+        resources: resources.clone(),
         queries: queries.clone(),
         // The pass set already uses the maximum portable query count.
         #[cfg(feature = "profile-gpu-draw-timestamps")]
@@ -196,31 +209,22 @@ impl Pool {
       });
     });
 
-    return Some(Self {
-      device: device.clone(),
-      period: nanoseconds_per_tick,
-      deferred_queue: (adapter.get_info().backend == wgpu::Backend::Metal)
-        .then(|| queue.clone()),
-      slots,
-      free_slots,
-    });
+    return Some(Self { slots, resources });
   }
 
   /// Never wait for an older submission. Dropping a lease releases its slot.
+  /// A lease retains the device resources through its slot.
   ///
   /// # Returns
   /// An exclusive lease on a free slot, or `None` if every slot is busy.
   pub(super) fn acquire(&self) -> Option<Readback> {
-    let index = self.free_slots.acquire()?;
+    let index = self.resources.free_slots.acquire()?;
     return Some(Readback {
-      device: self.device.clone(),
       slot: self.slots[index].clone(),
-      period: self.period,
       used: 0,
       #[cfg(feature = "profile-gpu-draw-timestamps")]
       draws: None,
       mapping: None,
-      deferred_queue: self.deferred_queue.clone(),
       completed: None,
     });
   }
@@ -229,16 +233,10 @@ impl Pool {
 /// Exclusive ownership of one encoder's timestamp pairs until readback ends.
 #[derive(Debug)]
 pub struct Readback {
-  /// Queue retained only when the backend needs a deferred resolve.
-  deferred_queue: Option<wgpu::Queue>,
   /// Completion flag shared with the callback for the original submission.
   completed: Option<Arc<AtomicBool>>,
-  /// Owning device used to drive asynchronous progress.
-  device: wgpu::Device,
-  /// Leased range held until its results can be released safely.
+  /// Leased range and its shared device resources, held through readback.
   slot: Arc<Slot>,
-  /// Conversion factor in nanoseconds per device tick.
-  period: f32,
   /// Number of pass query indices reserved, two per measured pass.
   used: u32,
   /// Optional draw counts and query offsets for this submission.
@@ -291,7 +289,7 @@ impl Readback {
     if self.used == 0 {
       return false;
     }
-    if self.deferred_queue.is_none() {
+    if self.slot.resources.deferred_queue.is_none() {
       self.encode_resolve(encoder);
     }
     return true;
@@ -330,7 +328,7 @@ impl Readback {
   /// `Progress::Pending` while submitted work runs, `Progress::Lost` on polling
   /// or submission failure, or `Progress::Ready` when mapping can begin.
   fn resolve_on_completion(&mut self) -> Progress {
-    let Some(queue) = &self.deferred_queue else {
+    let Some(queue) = &self.slot.resources.deferred_queue else {
       return Progress::Ready;
     };
     let completed = self.completed.get_or_insert_with(|| {
@@ -341,18 +339,23 @@ impl Readback {
       });
       return completed;
     });
-    if self.device.poll(wgpu::PollType::Poll).is_err() {
+    if self
+      .slot
+      .resources
+      .device
+      .poll(wgpu::PollType::Poll)
+      .is_err()
+    {
       return Progress::Lost;
     }
     if !completed.load(Ordering::Acquire) {
       return Progress::Pending;
     }
-    let mut encoder =
-      self
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-          label: Some("Lambda deferred timestamp resolve"),
-        });
+    let mut encoder = self.slot.resources.device.create_command_encoder(
+      &wgpu::CommandEncoderDescriptor {
+        label: Some("Lambda deferred timestamp resolve"),
+      },
+    );
     self.encode_resolve(&mut encoder);
     if queue.submit([encoder.finish()]).is_none() {
       return Progress::Lost;
@@ -398,7 +401,13 @@ impl Readback {
       return flag;
     });
 
-    if self.device.poll(wgpu::PollType::Poll).is_err() {
+    if self
+      .slot
+      .resources
+      .device
+      .poll(wgpu::PollType::Poll)
+      .is_err()
+    {
       return Progress::Lost;
     }
 
@@ -417,8 +426,8 @@ impl Readback {
           *duration = elapsed(
             u64::from_ne_bytes(start),
             u64::from_ne_bytes(end),
-            self.period,
-            self.deferred_queue.is_some(),
+            self.slot.resources.period,
+            self.slot.resources.deferred_queue.is_some(),
           );
         }
         return Progress::Ready;
@@ -441,6 +450,7 @@ impl Drop for Readback {
     }
     self
       .slot
+      .resources
       .free_slots
       .release((self.slot.first_query / QUERIES) as usize);
   }
@@ -644,11 +654,103 @@ mod tests {
     assert_eq!(next.pair().unwrap().beginning_of_pass_write_index, first);
     assert!(next.mapping.is_none());
 
-    let free_slots = pool.free_slots.clone();
+    let resources = pool.resources.clone();
     drop(pool);
-    assert_eq!(free_slots.acquire(), Some(1));
+    assert_eq!(resources.free_slots.acquire(), Some(1));
     drop(next);
-    assert_eq!(free_slots.acquire(), Some(0));
+    assert_eq!(resources.free_slots.acquire(), Some(0));
+  }
+
+  /// A submitted readback retains the shared device resources through its
+  /// slot, allowing it to finish after the GPU and pool are dropped.
+  ///
+  /// # Panics
+  /// Fails if acquisition clones the shared resources, a submitted mapping
+  /// fails or times out, or the resources outlive their last owner.
+  #[test]
+  fn submitted_readback_retains_resources_until_drop() {
+    use std::time::{
+      Duration,
+      Instant,
+    };
+
+    use crate::wgpu::{
+      command::CommandEncoder,
+      gpu::{
+        GpuBuildError,
+        GpuBuilder,
+      },
+      instance::InstanceBuilder,
+      render_pass::{
+        RenderColorAttachments,
+        RenderPassBuilder,
+      },
+      texture::{
+        ColorAttachmentTextureBuilder,
+        TextureFormat,
+      },
+    };
+
+    let instance = InstanceBuilder::new().build();
+    let graphics = match GpuBuilder::new()
+      .with_pass_timestamps(true)
+      .build(&instance, None)
+    {
+      Ok(graphics) => graphics,
+      Err(GpuBuildError::AdapterUnavailable)
+        if !matches!(
+          std::env::var("LAMBDA_REQUIRE_GPU_ADAPTER").as_deref(),
+          Ok("1" | "true" | "TRUE")
+        ) =>
+      {
+        eprintln!("Skipping readback lifetime test without a GPU adapter");
+        return;
+      }
+      Err(error) => panic!("could not create timestamp test device: {error:?}"),
+    };
+    let Some(pool) = graphics.timestamp_pool.as_ref() else {
+      eprintln!("Skipping readback lifetime test without pass timestamps");
+      return;
+    };
+
+    let resources = Arc::downgrade(&pool.resources);
+    let owners = Arc::strong_count(&pool.resources);
+    let target = ColorAttachmentTextureBuilder::new(TextureFormat::RGBA8_UNORM)
+      .with_size(1024, 1024)
+      .build(&graphics);
+    let mut encoder = CommandEncoder::new(&graphics, Some("Readback lifetime"));
+    assert!(encoder.enable_pass_timestamps(&graphics));
+    assert_eq!(Arc::strong_count(&pool.resources), owners);
+    {
+      let mut colors = RenderColorAttachments::new();
+      colors.push_color(target.view_ref());
+      let _pass = RenderPassBuilder::new()
+        .with_clear_color([0.2, 0.3, 0.4, 1.0])
+        .build(&mut encoder, &mut colors, None, None, None, None);
+    }
+    let mut readback = encoder.resolve_pass_timestamps().unwrap();
+    graphics.submit([encoder.finish()]);
+
+    drop(target);
+    drop(graphics);
+    assert_eq!(resources.strong_count(), 1);
+
+    let mut durations = [None; PASSES];
+    let started = Instant::now();
+    loop {
+      match readback.poll(&mut durations) {
+        Progress::Ready => break,
+        Progress::Lost => panic!("timestamp mapping failed after pool drop"),
+        Progress::Pending => {
+          assert!(started.elapsed() < Duration::from_secs(5));
+          std::thread::yield_now();
+        }
+      }
+    }
+    assert!(durations[1..].iter().all(Option::is_none));
+
+    drop(readback);
+    assert!(resources.upgrade().is_none());
   }
 
   /// Preserve small tick differences and reject invalid or overflowing pairs.
