@@ -18,7 +18,9 @@ use super::{
   PLAYBACK_COMMAND_CAPACITY,
 };
 use crate::audio::{
+  AudioCallbackInfo,
   AudioError,
+  AudioOutputWriter,
   SoundBuffer,
 };
 
@@ -61,6 +63,8 @@ struct Start {
 
 /// Fixed storage shared by one submitting mixer and its output callback.
 struct Shared<const CAPACITY: usize> {
+  /// Master volume sampled once per output buffer.
+  master: PlaybackSharedState,
   /// Only the mixer pushes. Only the render callback pops.
   starts: CommandQueue<Start, CAPACITY>,
   /// False once the callback has dropped every reference for this slot.
@@ -140,6 +144,7 @@ impl<const CAPACITY: usize> Pool<CAPACITY> {
     return Ok(Self {
       owners: vec![None; limit].into_boxed_slice(),
       shared: Arc::new(Shared {
+        master: PlaybackSharedState::new(),
         starts: CommandQueue::new(),
         occupied: (0..limit).map(|_| AtomicBool::new(false)).collect(),
       }),
@@ -320,9 +325,317 @@ impl Voice {
   }
 }
 
+/// Callback-owned cursors and scratch storage allocated before playback.
+struct Renderer {
+  /// The only consumer of the mixer start queue.
+  shared: Arc<Shared<PLAYBACK_COMMAND_CAPACITY>>,
+  /// Configured output rate and channels.
+  format: (u32, u16),
+  /// Persistent cursors paired with their unique playback identities.
+  slots: Vec<Option<(Voice, Arc<Controls>)>>,
+  /// Slot index, gain, pitch and loop flag in stable summation order.
+  active: Vec<(usize, f64, f64, bool)>,
+}
+
+impl Renderer {
+  /// Allocate callback storage for the configured capacity.
+  ///
+  /// # Arguments
+  /// - `pool` - Mixer reservations for this single output stream.
+  ///
+  /// # Returns
+  /// A silent renderer with space for every slot.
+  fn new(pool: &Pool) -> Self {
+    let limit = pool.owners.len();
+    return Self {
+      shared: pool.shared.clone(),
+      format: (pool.rate, pool.channels),
+      slots: (0..limit).map(|_| None).collect(),
+      active: Vec::with_capacity(limit),
+    };
+  }
+
+  /// Admit a bounded batch and snapshot controls for the entire buffer.
+  fn prepare(&mut self) {
+    let starts = &self.shared.starts;
+    for _ in 0..starts.pending() {
+      if let Some(start) = starts.pop() {
+        self.slots[start.index] =
+          Some((Voice::new(start.buffer), start.controls));
+      }
+    }
+
+    self.active.clear();
+    for (index, slot) in self.slots.iter_mut().enumerate() {
+      let Some((voice, controls)) = slot else {
+        continue;
+      };
+      let playback = &controls.playback;
+      voice.transition(playback.state());
+      if voice.state != PlaybackState::Paused || !voice.gain.is_silent() {
+        self.active.push((
+          index,
+          f64::from(playback.instance_volume()),
+          f64::from(playback.instance_pitch()),
+          controls.looping.load(Ordering::Acquire),
+        ));
+      }
+    }
+    return;
+  }
+
+  /// Fill every output frame, limiting only the final channel sum.
+  ///
+  /// # Arguments
+  /// - `writer` - Device output for this callback.
+  /// - `info` - Negotiated format, checked before consuming starts.
+  fn render(
+    &mut self,
+    writer: &mut dyn AudioOutputWriter,
+    info: AudioCallbackInfo,
+  ) {
+    if self.format != (info.sample_rate, info.channels)
+      || writer.channels() != info.channels
+    {
+      writer.clear();
+      return;
+    }
+    if writer.frames() == 0 {
+      return;
+    }
+
+    self.prepare();
+    let master = f64::from(self.shared.master.master_volume());
+    for index in 0..writer.frames() {
+      let mut sums = [0.0; MAX_PLAYBACK_CHANNELS];
+      let frame = &mut sums[..info.channels as usize];
+      for &(slot, volume, pitch, looping) in &self.active {
+        if let Some((voice, _)) = &mut self.slots[slot] {
+          voice.mix(frame, volume, pitch, looping);
+        }
+      }
+
+      let mut peak = 0.0_f64;
+      for sample in frame.iter_mut() {
+        *sample *= master;
+        peak = peak.max(sample.abs());
+      }
+      let scale = if peak > 0.95 {
+        (1.0 - 0.0025 / (peak - 0.90)) / peak
+      } else {
+        1.0
+      };
+      for (channel, sample) in frame.iter().enumerate() {
+        writer.set_sample(index, channel, (sample * scale) as f32);
+      }
+    }
+
+    for (index, slot) in self.slots.iter_mut().enumerate() {
+      let Some((voice, controls)) = slot else {
+        continue;
+      };
+      if voice.state == PlaybackState::Stopped {
+        controls.playback.set_state(PlaybackState::Stopped);
+        if voice.gain.is_silent() {
+          // The producer retains both owners until this release is visible.
+          *slot = None;
+          self.shared.occupied[index].store(false, Ordering::Release);
+        }
+      }
+    }
+    return;
+  }
+}
+
 #[cfg(test)]
 mod tests {
-  use super::*;
+  use super::{
+    super::callback::tests::TestAudioOutput,
+    *,
+  };
+  use crate::audio::AudioSampleFormat;
+
+  /// Output format used by the deterministic stereo fixtures.
+  const STEREO: AudioCallbackInfo = AudioCallbackInfo {
+    channels: 2,
+    sample_rate: 48_000,
+    sample_format: AudioSampleFormat::F32,
+  };
+
+  /// Create a decoded stereo fixture.
+  ///
+  /// # Arguments
+  /// - `samples` - Complete interleaved stereo frames.
+  ///
+  /// # Returns
+  /// A matching buffer for the output writer.
+  ///
+  /// # Panics
+  /// Fails on invalid test input.
+  fn stereo(samples: &[f32]) -> SoundBuffer {
+    return SoundBuffer::from_interleaved_samples_for_test(
+      samples.to_vec(),
+      48_000,
+      2,
+    )
+    .unwrap();
+  }
+
+  /// Verify 32 independent contributions and capacity across uneven fades.
+  ///
+  /// # Panics
+  /// Fails if a silent or expiring voice changes another contribution.
+  #[test]
+  fn simultaneous_voices() {
+    let mut pool = Pool::new(32, 48_000, 2).unwrap();
+    let mut renderer = Renderer::new(&pool);
+    let source = stereo(&[1.0 / 64.0, -1.0 / 128.0]);
+    let mut handles = Vec::new();
+    for _ in 0..32 {
+      let handle = pool.play(&source).unwrap().unwrap();
+      handle.0.looping.store(true, Ordering::Release);
+      handles.push(handle);
+    }
+    drop(source);
+    assert_eq!(pool.count(), 32);
+    let mut output = TestAudioOutput::new(2, 129);
+    renderer.render(&mut output, STEREO);
+    assert_eq!(&output.samples[256..], &[0.5, -0.25]);
+
+    handles[0].0.playback.set_instance_volume(0.0);
+    handles[1].0.playback.request_playing(false);
+    assert!(pool.play(&stereo(&[0.0; 2])).unwrap().is_none());
+    renderer.render(&mut output, STEREO);
+    assert_eq!(output.samples[0], 31.0 / 64.0);
+    assert_eq!(output.samples[256], 30.0 / 64.0);
+    drop(handles.pop());
+    renderer.render(&mut output, STEREO);
+    assert_eq!(pool.count(), 31);
+    assert!(pool.play(&stereo(&[0.0; 2])).unwrap().is_some());
+    return;
+  }
+
+  /// Pause a slow left channel without interrupting the right channel.
+  ///
+  /// # Panics
+  /// Fails if a pitch or pause affects the other playback's position.
+  #[test]
+  fn independent_channels() {
+    let mut pool = Pool::new(2, 48_000, 2).unwrap();
+    let mut renderer = Renderer::new(&pool);
+    let left = pool.play(&stereo(&[0.0, 0.0, 0.5, 0.0])).unwrap().unwrap();
+    let right = pool
+      .play(&stereo(&[0.0, 0.25, 0.0, 0.5, 0.0, 0.75]))
+      .unwrap()
+      .unwrap();
+    left.0.looping.store(true, Ordering::Release);
+    left.0.playback.set_instance_pitch(0.5);
+    right.0.looping.store(true, Ordering::Release);
+    right.0.playback.set_instance_pitch(2.0);
+
+    let mut output = TestAudioOutput::new(2, 130);
+    renderer.render(&mut output, STEREO);
+    assert_eq!(output.samples[258], 0.25);
+    left.0.playback.request_playing(false);
+    renderer.render(&mut output, STEREO);
+    assert_eq!(&output.samples[256..], &[0.0, 0.25, 0.0, 0.75]);
+    left.0.playback.request_playing(true);
+    renderer.render(&mut output, STEREO);
+    assert_eq!(&output.samples[256..], &[0.5, 0.75, 0.25, 0.5]);
+    return;
+  }
+
+  /// Verify master gain, shared limiting and cancellation of extreme samples.
+  ///
+  /// # Panics
+  /// Fails if gain order, channel balance or sample sanitization changes.
+  #[test]
+  fn final_gain_and_limiting() {
+    let mut pool = Pool::new(2, 48_000, 2).unwrap();
+    let mut renderer = Renderer::new(&pool);
+    let mut output = TestAudioOutput::new(2, 132);
+    let mut handles = Vec::new();
+    for sign in [-1.0, 1.0] {
+      let source = stereo(&[
+        0.75,
+        0.375,
+        f32::MAX * sign,
+        f32::NAN,
+        0.475,
+        0.0,
+        0.5,
+        -0.5,
+      ]);
+      let handle = pool.play(&source).unwrap().unwrap();
+      handle.0.looping.store(true, Ordering::Release);
+      handles.push(handle);
+    }
+    pool.shared.master.set_master_volume(0.5);
+    renderer.render(&mut output, STEREO);
+    assert_eq!(output.samples[256], 0.75);
+    pool.shared.master.set_master_volume(1.0);
+    renderer.render(&mut output, STEREO);
+    assert!((output.samples[0] - 0.995833).abs() < 0.00001);
+    assert!((output.samples[1] - 0.497917).abs() < 0.00001);
+    assert_eq!(&output.samples[2..5], &[0.0, 0.0, 0.95]);
+    pool.shared.master.set_master_volume(f32::MAX);
+    handles[0].0.playback.set_instance_volume(f32::MAX);
+    renderer.render(&mut output, STEREO);
+    assert!(output.samples.iter().all(|value| value.abs() <= 1.0));
+    return;
+  }
+
+  /// Verify format recovery, natural expiry and retirement across callbacks.
+  ///
+  /// # Panics
+  /// Fails if invalid output consumes starts or an old handle affects reuse.
+  #[test]
+  fn retire_after_fade() {
+    for channels in [1, 8] {
+      let mut pool = Pool::new(1, 48_000, channels).unwrap();
+      let mut renderer = Renderer::new(&pool);
+      let source = SoundBuffer::from_interleaved_samples_for_test(
+        vec![0.25; channels as usize * 129],
+        48_000,
+        channels,
+      )
+      .unwrap();
+      let old = pool.play(&source).unwrap().unwrap();
+      let info = AudioCallbackInfo { channels, ..STEREO };
+      let mut output = TestAudioOutput::new(channels, 129);
+      output.samples.fill(1.0);
+      renderer.render(&mut output, STEREO);
+      renderer.render(
+        &mut output,
+        AudioCallbackInfo {
+          sample_rate: 1,
+          ..info
+        },
+      );
+      renderer.render(&mut TestAudioOutput::new(2, 10), info);
+      renderer.render(&mut TestAudioOutput::new(channels, 0), info);
+      assert!(output.samples.iter().all(|value| *value == 0.0));
+      assert_eq!(pool.shared.starts.pending(), 1);
+
+      renderer.render(&mut output, info);
+      assert_eq!(old.0.playback.state(), PlaybackState::Stopped);
+      renderer.render(&mut TestAudioOutput::new(channels, 127), info);
+      assert_eq!(pool.count(), 1);
+      renderer.render(&mut TestAudioOutput::new(channels, 1), info);
+      assert_eq!(pool.count(), 0);
+
+      drop(pool.play(&source).unwrap());
+      old.0.playback.set_instance_volume(0.0);
+      drop(old);
+      let mut tail = TestAudioOutput::new(channels, 2049);
+      renderer.render(&mut tail, info);
+      assert_eq!(&tail.samples[..output.samples.len()], &output.samples);
+      assert_eq!(pool.count(), 0);
+      renderer.render(&mut tail, info);
+      assert!(tail.samples.iter().all(|value| *value == 0.0));
+    }
+    return;
+  }
 
   /// Verify admission order, full-queue rollback and capacity recovery.
   ///

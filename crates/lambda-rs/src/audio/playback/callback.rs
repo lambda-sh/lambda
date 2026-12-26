@@ -559,18 +559,33 @@ impl<const COMMAND_CAPACITY: usize> PlaybackController<COMMAND_CAPACITY> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
   use super::*;
   use crate::audio::SoundBuffer;
 
-  struct TestAudioOutput {
+  /// In-memory writer for playback and mixer checks.
+  pub(in crate::audio::playback) struct TestAudioOutput {
+    /// Interleaved channels per frame.
     channels: u16,
+    /// Writable output frames.
     frames: usize,
-    samples: Vec<f32>,
+    /// Interleaved output for sample comparisons.
+    pub(in crate::audio::playback) samples: Vec<f32>,
   }
 
   impl TestAudioOutput {
-    fn new(channels: u16, frames: usize) -> Self {
+    /// Prepare a silent test buffer.
+    ///
+    /// # Arguments
+    /// - `channels` - Samples per frame.
+    /// - `frames` - Small fixture length in output frames.
+    ///
+    /// # Returns
+    /// A writer backed by zeroed samples.
+    pub(in crate::audio::playback) fn new(
+      channels: u16,
+      frames: usize,
+    ) -> Self {
       return Self {
         channels,
         frames,

@@ -79,6 +79,16 @@ impl<T, const CAPACITY: usize> CommandQueue<T, CAPACITY> {
     return Ok(());
   }
 
+  /// Snapshot pending work from the sole consumer before draining.
+  ///
+  /// # Returns
+  /// The bounded count published before the tail load.
+  #[cfg(test)]
+  pub(super) fn pending(&self) -> usize {
+    let head = self.head.load(Ordering::Relaxed);
+    return self.tail.load(Ordering::Acquire).wrapping_sub(head);
+  }
+
   /// Attempt to dequeue a value.
   ///
   /// # Returns
