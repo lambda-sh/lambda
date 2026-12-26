@@ -619,7 +619,9 @@ impl<'pass> RenderPassEncoder<'pass> {
     return Ok(());
   }
 
-  /// Applies a validated update in one profiling scope.
+  /// Validates and applies changes to the viewport, scissor, or both.
+  ///
+  /// Render detail profiling records one event for the entire update.
   ///
   /// # Arguments
   /// - `update` - Requested state change in destination pixels.
@@ -629,7 +631,7 @@ impl<'pass> RenderPassEncoder<'pass> {
   ///
   /// # Errors
   /// Rejects invalid bounds or depth before issuing any setter.
-  pub(super) fn apply(
+  pub(super) fn apply_viewport_scissor_update(
     &mut self,
     update: ViewportScissorUpdate<'_>,
   ) -> Result<Option<ScissorRect>, RenderPassError> {
@@ -684,7 +686,7 @@ impl<'pass> RenderPassEncoder<'pass> {
     viewport: &Viewport,
   ) -> Result<(), RenderPassError> {
     return self
-      .apply(ViewportScissorUpdate::Viewport(viewport))
+      .apply_viewport_scissor_update(ViewportScissorUpdate::Viewport(viewport))
       .map(drop);
   }
 
@@ -702,7 +704,9 @@ impl<'pass> RenderPassEncoder<'pass> {
     &mut self,
     rect: &ScissorRect,
   ) -> Result<(), RenderPassError> {
-    return self.apply(ViewportScissorUpdate::Scissor(*rect)).map(drop);
+    return self
+      .apply_viewport_scissor_update(ViewportScissorUpdate::Scissor(*rect))
+      .map(drop);
   }
 
   /// Sets the mapping and resets the clip to its pixel bounds.
@@ -719,7 +723,9 @@ impl<'pass> RenderPassEncoder<'pass> {
     &mut self,
     viewport: &Viewport,
   ) -> Result<(), RenderPassError> {
-    return self.apply(ViewportScissorUpdate::Both(viewport)).map(drop);
+    return self
+      .apply_viewport_scissor_update(ViewportScissorUpdate::Both(viewport))
+      .map(drop);
   }
 
   /// Restores the caller's scissor and forgets bindings replaced by text.
@@ -1374,7 +1380,7 @@ mod tests {
         for draws in [1, 100] {
           CHECKS.set(0);
           for item in &updates {
-            pass.apply(*item).unwrap();
+            pass.apply_viewport_scissor_update(*item).unwrap();
             for _ in 0..draws {
               pass.draw(0..3, 0..1).unwrap();
             }

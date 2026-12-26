@@ -69,6 +69,7 @@ use self::{
   pipeline::RenderPipeline,
   render_pass::RenderPass as RenderPassDesc,
   targets::surface::RenderTarget,
+  viewport::ViewportScissorUpdate,
 };
 
 /// High-level presentation mode selection for window surfaces.
@@ -924,7 +925,8 @@ impl RenderContext {
   /// - `render_pass` - Registered pass handle.
   /// - `viewport` - Initial mapping and clip in physical pixels.
   /// - `surface_view` - Acquired frame's texture view.
-  /// - `begin` - Source command name for validation errors.
+  /// - `begin_command_name` - `BeginRenderPass` or `BeginRenderPassTo`, used
+  ///   to identify the command in viewport validation errors.
   ///
   /// # Returns
   /// Success after recording the complete pass.
@@ -938,7 +940,7 @@ impl RenderContext {
     render_pass: ResourceId,
     viewport: viewport::Viewport,
     surface_view: targets::surface::TextureView<'view>,
-    begin: &'static str,
+    begin_command_name: &'static str,
   ) -> Result<(), RenderError> {
     // Clone the render pass descriptor to avoid borrowing self while we need
     // mutable access for MSAA texture creation.
@@ -1046,7 +1048,7 @@ impl RenderContext {
         return Self::encode_active_render_pass_commands(
           command_iter,
           rp_encoder,
-          begin,
+          begin_command_name,
           &viewport,
           resources,
         );
@@ -1057,6 +1059,9 @@ impl RenderContext {
   }
 
   /// Encodes one pass using the current offscreen target extent.
+  ///
+  /// Only `BeginRenderPassTo` can select an offscreen target. Initial
+  /// viewport errors therefore always name that command.
   ///
   /// # Arguments
   /// - `encoder` - Pending list's command encoder.
@@ -1188,7 +1193,7 @@ impl RenderContext {
   /// # Arguments
   /// - `command_iter` - Remaining commands after the pass begin.
   /// - `rp_encoder` - Active encoder with matching attachments.
-  /// - `begin` - Name of the originating pass command for diagnostics.
+  /// - `begin_command_name` - Command name for initial viewport errors.
   /// - `initial_viewport` - Initial physical viewport and scissor.
   /// - `resources` - Borrowed resources and prepared text for this list.
   ///
@@ -1200,7 +1205,7 @@ impl RenderContext {
   fn encode_active_render_pass_commands(
     command_iter: &mut std::vec::IntoIter<RenderCommand>,
     rp_encoder: &mut encoder::RenderPassEncoder<'_>,
-    begin: &'static str,
+    begin_command_name: &'static str,
     initial_viewport: &viewport::Viewport,
     resources: PassResources<'_>,
   ) -> Result<(), RenderPassError> {
@@ -1212,10 +1217,12 @@ impl RenderContext {
       #[cfg(feature = "text-rendering")]
       text,
     } = resources;
-    rp_encoder.apply(viewport::ViewportScissorUpdate::Reset(
-      begin,
+
+    rp_encoder.apply_viewport_scissor_update(ViewportScissorUpdate::Reset(
+      begin_command_name,
       initial_viewport,
     ))?;
+
     #[cfg(feature = "text-rendering")]
     let mut scissor = viewport::ScissorRect::from(initial_viewport);
     #[cfg(feature = "text-rendering")]
@@ -1244,7 +1251,8 @@ impl RenderContext {
         | RenderCommand::SetViewportAndScissor { .. }
         | RenderCommand::SetScissor { .. } => {
           if let Some(update) = cmd.rectangle_update() {
-            let _replacement = rp_encoder.apply(update)?;
+            let _replacement =
+              rp_encoder.apply_viewport_scissor_update(update)?;
             #[cfg(feature = "text-rendering")]
             if let Some(clip) = _replacement {
               scissor = clip;

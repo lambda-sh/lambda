@@ -107,7 +107,9 @@ impl<'a> ViewportScissorUpdate<'a> {
       Self::Scissor(rect) => ("SetScissor", None, rect),
       Self::Viewport(view) => ("SetViewport", Some(view), view.into()),
       Self::Both(view) => ("SetViewportAndScissor", Some(view), view.into()),
-      Self::Reset(name, view) => (name, Some(view), view.into()),
+      Self::Reset(begin_command_name, view) => {
+        (begin_command_name, Some(view), view.into())
+      }
     };
     let [width, height] = size;
     let fits = |origin: u32, length: u32, limit| {

@@ -172,7 +172,7 @@ impl<'list> List<'list> {
               if view.is_some() {
                 return Err("nested render pass".to_string());
               }
-              let (destination, name) = match item {
+              let (destination, begin_command_name) = match item {
                 Some(RenderCommand::BeginRenderPassTo {
                   destination, ..
                 }) => (*destination, "BeginRenderPassTo"),
@@ -180,7 +180,7 @@ impl<'list> List<'list> {
               };
               let current =
                 self.begin(*render_pass, viewport, destination, &mut depth)?;
-              ViewportScissorUpdate::Reset(name, viewport)
+              ViewportScissorUpdate::Reset(begin_command_name, viewport)
                 .checked(current.size)
                 .map_err(|error| error.to_string())?;
               view = Some(current);
