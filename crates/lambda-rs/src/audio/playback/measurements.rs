@@ -407,11 +407,72 @@ mod audited {
 /// Use a release test executable and run this case alone. Measure only
 /// output work. Leave a gap between bursts so worker scheduling stays
 /// independent of the callback and no wall clock drives sample generation.
+///
+/// # Panics
+/// Fails on invalid configuration, incomplete output or recording loss.
 #[test]
 #[ignore = "release comparison with LAMBDA_AUDIO_BENCH and --exact"]
 fn callback_overhead() {
-  let mode = std::env::var("LAMBDA_AUDIO_BENCH").unwrap();
   let (_, _, mut controller) = fixture();
+  measure_callbacks(|output| render(&mut controller, output));
+  return;
+}
+
+/// Measure the production callback with 32 audible looping voices.
+///
+/// # Panics
+/// Fails if any voice expires, audio is silent or measurements are lost.
+#[cfg(feature = "audio-mixer")]
+#[test]
+#[ignore = "32-voice release baseline with LAMBDA_AUDIO_BENCH and --exact"]
+fn mixer_callback_baseline() {
+  let (mut mixer, mut renderer) = AudioMixer::prepare(32, RATE, 2).unwrap();
+  let buffer = SoundBuffer::from_interleaved_samples_for_test(
+    vec![0.01, -0.02, 0.02, -0.01, 0.005, -0.005],
+    RATE,
+    2,
+  )
+  .unwrap();
+  let mut handles = Vec::with_capacity(32);
+  for index in 0..32 {
+    let mut handle = mixer.play(&buffer).unwrap().unwrap();
+    handle.set_pitch(0.5 + index as f32 / 32.0);
+    handle.set_looping(true);
+    handles.push(handle);
+  }
+
+  let mut intervals = measure_callbacks(|output| {
+    write_output(output, FORMAT, |writer, info| renderer.render(writer, info));
+  });
+  assert_eq!(mixer.active_voice_count(), 32);
+  assert!(handles.iter().all(SoundInstance::is_playing));
+  assert_eq!(intervals.len(), 10_000);
+  intervals.sort_unstable();
+  println!(
+    "32 voices, median {} ns, p99 {} ns, max {} ns, over 10 ms {}",
+    (intervals[4999] + intervals[5000]) as f64 / 2.0,
+    intervals[9899],
+    intervals[9999],
+    intervals
+      .iter()
+      .filter(|&&value| value > 10_000_000)
+      .count(),
+  );
+  return;
+}
+
+/// Time identical batches with an independent clock and report output bits.
+///
+/// # Arguments
+/// - `callback` - Renders 480 stereo frames per invocation.
+///
+/// # Returns
+/// The 10,000 measured durations in nanoseconds, excluding warmup and gaps.
+///
+/// # Panics
+/// Fails on invalid mode, silent output or incomplete recording.
+fn measure_callbacks(mut callback: impl FnMut(&mut Output)) -> Vec<u64> {
+  let mode = std::env::var("LAMBDA_AUDIO_BENCH").unwrap();
   let mut output = Output([0.0; FRAMES * 2]);
   let mut intervals = Vec::with_capacity(10000);
 
@@ -429,7 +490,7 @@ fn callback_overhead() {
   };
 
   for _ in 0..256 {
-    render(&mut controller, &mut output);
+    callback(&mut output);
   }
 
   let recording = profiler
@@ -441,7 +502,7 @@ fn callback_overhead() {
       std::thread::sleep(Duration::from_millis(2));
     }
     let start = Instant::now();
-    render(&mut controller, &mut output);
+    callback(&mut output);
     black_box(&output);
     intervals.push(u64::try_from(start.elapsed().as_nanos()).unwrap());
   }
@@ -463,6 +524,7 @@ fn callback_overhead() {
     println!("Saved session {}", directory.display());
   }
 
+  assert!(output.0.iter().any(|sample| *sample != 0.0));
   let checksum = output.0.iter().fold(0_u64, |value, sample| {
     value
       .wrapping_mul(31)
@@ -476,6 +538,7 @@ fn callback_overhead() {
       "intervals_ns": intervals,
     })
   );
+  return intervals;
 }
 
 /// Compare standard playback monitoring with individual operation timings.
