@@ -145,8 +145,8 @@ impl Readback {
       *duration = elapsed(
         u64::from_ne_bytes(start),
         u64::from_ne_bytes(finish),
-        self.period,
-        self.deferred_queue.is_some(),
+        self.slot.resources.period,
+        self.slot.resources.deferred_queue.is_some(),
       );
     }
   }
