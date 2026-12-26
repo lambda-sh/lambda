@@ -9,7 +9,7 @@ engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "c01043c367085f559ca976d06329073cfe5238df"
+repo_commit: "5f1b3508755d7e2b67e2689561946c3bf583c2cf"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]

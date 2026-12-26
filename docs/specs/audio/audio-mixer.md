@@ -3,13 +3,13 @@ title: "Real-Time Audio Mixer"
 document_id: "audio-mixer-2026-12-26"
 status: "living"
 created: "2026-12-26T00:04:22Z"
-last_updated: "2026-12-26T21:21:45Z"
-version: "0.2.3"
+last_updated: "2026-12-26T21:27:46Z"
+version: "0.2.4"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "5a14d1f97ba11e970407471b5eefa44cf6726561"
+repo_commit: "5ff3739a5cff7f2a3174fb9944d466fff6b2dc13"
 owners: ["lambda-sh"]
 reviewers: ["engine", "audio"]
 tags: ["spec", "audio", "mixer"]
@@ -487,19 +487,20 @@ underruns requiring separate confirmation.
 ## Verification and Testing
 
 **Verification status.** All 12 requirements passed on macOS 27.0
-with an Apple M4 Max and rustc 1.100.1. Revision `561aecce` includes
-the implementation, native demo and supplemental comparison tests.
+with an Apple M4 Max and rustc 1.100.1. Revision `5ff3739a` uses the
+[shared test allocator](../../../crates/lambda-rs/src/allocation_audit.rs)
+for both mixer and single-sound callback checks.
 
 ### Automated checks
 
 | Test configuration            | Passed | Failed | Ignored |
 | ----------------------------- | ------ | ------ | ------- |
-| Default                       | 196    | 0      | 13      |
-| Playback only, no defaults    | 254    | 0      | 14      |
-| `audio-mixer`                 | 269    | 0      | 15      |
-| `audio`                       | 269    | 0      | 15      |
-| `audio-mixer,profiling-audio` | 288    | 0      | 15      |
-| Workspace                     | 521    | 0      | 19      |
+| Default                       | 202    | 0      | 13      |
+| Playback only, no defaults    | 260    | 0      | 14      |
+| `audio-mixer`                 | 275    | 0      | 15      |
+| `audio`                       | 275    | 0      | 15      |
+| `audio-mixer,profiling-audio` | 294    | 0      | 15      |
+| Workspace                     | 527    | 0      | 19      |
 
 Counts include integration tests and Rustdoc. The workspace skipped
 14 unrelated documentation examples, three display tests and two release
@@ -555,7 +556,7 @@ in the [integration suite](../../../crates/lambda-rs/tests/integration.rs).
   steady playback, fades, drop and slot reuse. Release caller buffers and
   handles before retirement to exercise last-owner cases. Require zero of
   both, including with audio profiling active.
-  The test-only `audited` module shares one allocator between two tests.
+  The `audited` tests count operations on the callback thread only.
   `audio-mixer` runs `mixer_allocation` even with profiling disabled.
   `audio-playback` with `profiling-audio` runs `playback_is_unchanged`.
   With both mixing and profiling enabled, both tests run and the mixer
@@ -590,9 +591,9 @@ cargo test --workspace
 
 | Profiling | Callbacks | Median (ns) | p99 (ns) | Maximum (ns) | Over 10 ms |
 | --------- | --------- | ----------- | -------- | ------------ | ---------- |
-| Off       | 10,000    | 91,875      | 152,916  | 198,209      | 0          |
-| Inactive  | 10,000    | 87,875      | 147,875  | 193,916      | 0          |
-| Recording | 10,000    | 84,687.5    | 122,709  | 169,167      | 0          |
+| Off       | 10,000    | 96,708      | 158,458  | 178,542      | 0          |
+| Inactive  | 10,000    | 92,166      | 154,625  | 181,791      | 0          |
+| Recording | 10,000    | 89,042      | 130,167  | 164,625      | 0          |
 
 The [release test][audit] kept 32 voices active at 48 kHz with 480 stereo
 frames per callback. All modes produced the same non-silent final buffer
@@ -639,12 +640,15 @@ LAMBDA_AUDIO_BENCH=recording cargo test -p lambda-rs --release --lib \
 
 ### Manual checks
 
-**Native result.** Two runs on MacBook Pro Speakers at 48 kHz stereo
-started empty at unity master gain and finished with zero occupied slots.
-The system audio capture confirmed overlap between the lower loop and
-four faster effects. The effects continued through the pause and resume.
-Output became quieter at master gain `0.4`. The final effect finished
-after the loop stopped. No audible interruption occurred.
+**Native result.** On revision `5ff3739a`, the demo opened MacBook Pro
+Speakers at 48 kHz stereo with an empty mixer and unity master gain. It
+reported 2, 3, 3 and 3 occupied slots across the four effects and zero
+after the last effect finished.
+
+In two earlier runs, system audio capture confirmed overlap between the
+lower loop and four faster effects. The effects continued through the
+pause and resume. Output became quieter at master gain `0.4`. The final
+effect finished after the loop stopped. No audible interruption occurred.
 
 The [demo](../../../demos/audio/src/bin/audio_mixer.rs) uses the same
 48 kHz stereo Vorbis fixture as the
@@ -681,6 +685,8 @@ or completion, call `AudioMixer::play` again for a fresh handle.
 
 ## Changelog
 
+- 0.2.4 (2026-12-26) — Record the shared allocator check, test results,
+  32-voice timings and native playback after the rebase.
 - 0.2.3 (2026-12-26) — Update internal setup, rendering and test names.
 - 0.2.2 (2026-12-26) — Group public signatures by type, document module
   exports and defaults, and separate the application example.
