@@ -146,6 +146,8 @@ fn context_replaces_and_restarts_the_current_sound() {
   return;
 }
 
+/// Share one test allocator across independently enabled callback audits.
+/// The mixer must also pass its allocation check with profiling disabled.
 #[cfg(any(feature = "profiling-audio", feature = "audio-mixer"))]
 mod audited {
   use std::process::Command;

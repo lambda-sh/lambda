@@ -3,13 +3,13 @@ title: "Real-Time Audio Mixer"
 document_id: "audio-mixer-2026-12-26"
 status: "living"
 created: "2026-12-26T00:04:22Z"
-last_updated: "2026-12-26T19:50:39Z"
-version: "0.2.0"
+last_updated: "2026-12-26T21:15:35Z"
+version: "0.2.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "561aecce6dd4a20a9797af4d5cc9ed12ca39eac1"
+repo_commit: "80484188e90a33c3e24dde501a191ce140a4717b"
 owners: ["lambda-sh"]
 reviewers: ["engine", "audio"]
 tags: ["spec", "audio", "mixer"]
@@ -95,17 +95,26 @@ reclaim retired storage <--------------- release finished slots
   and gain ramps. The mixer interpolates each voice in double precision.
   A silent voice contributes zero. Only the mixer writes the combined
   signal.
-- The [handle][context] selects a context or mixer target at admission.
-  It dispatches commands through a private enum outside the sample loop.
-  Only builds with `audio-mixer` include the mixer variant.
-- `AudioMixer` owns one [output device](audio-devices.md) and a fixed pool.
-  The application thread prepares voices. The callback owns the advancing
-  cursors and fades. A handle MUST keep its own playback identity across
+- Each [sound instance][context] has a private `PlaybackTarget` chosen
+  at admission. The `AudioContext` variant checks the instance ID before
+  sending commands to the context queue. The `AudioMixer` variant updates
+  one voice's controls directly. A handle MUST retain its identity across
   slot reuse without keeping the device alive.
+- `AudioMixer` owns the [voice slot pool][mixer]. The callback owns the
+  cursors and fades. They share master gain, the start queue and occupancy
+  flags through `MixerSharedState`.
 - `lambda-rs-platform` owns device negotiation, stream lifetime and sample
   format conversion. Reuse the existing
   [callback adapter](../../../crates/lambda-rs/src/audio/devices/output.rs)
   and `AudioOutputWriter`. Vendor types stay behind this boundary.
+
+[`AudioContextBuilder::build_mixer`][context] calls [`AudioMixer::open`][mixer].
+`AudioMixer::prepare` first validates the configuration and allocates the
+`VoiceSlotPool` and renderer. The builder then calls
+`build_with_output_callback` to install the renderer and start the stream.
+The mixer stores the [output device](audio-devices.md) before the builder
+returns. [Offline tests and benchmarks][audit] call `prepare` directly
+and supply an in-memory writer.
 
 ## Design
 
@@ -261,10 +270,12 @@ new handle through the mixer to replay an expired sound.
 ### Validation and Errors
 
 Use [`AudioError`](../../../crates/lambda-rs/src/audio/error.rs) for failures.
-Construction MUST release partial resources on error. Validate capacity
-and format before opening a device. A failed play MUST publish neither a
-partial command nor a slot reservation. Keep prior handles, gains and
-cursors intact.
+Construction MUST release partial resources on error. The builder checks
+capacity (`1..=256`), channels (`1..=8`) and a positive sample rate before
+opening a device. Each range check tests the supplied value against its
+bounds in constant time. A failed play MUST publish neither a partial
+command nor a slot reservation. Keep prior handles, gains and cursors
+intact.
 
 | Enforcing layer and time          | Condition                                                            | Result and recovery                                                                                                                                                                                   |
 | --------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -302,7 +313,7 @@ Defaults refer to the owning crate in debug and release builds.
 | `lambda-rs-platform` | `audio-device`              | Existing | Off / off       | Output stream in platform `audio`                                                     | Device and conversion                    |
 | `lambda-rs-platform` | `audio-decode-wav`          | Existing | Off / off       | WAV reader in platform `audio`                                                        | Decode on load                           |
 | `lambda-rs-platform` | `audio-decode-vorbis`       | Existing | Off / off       | Vorbis reader in platform `audio`                                                     | Decode on load                           |
-| `lambda-rs`          | `profiling-audio`           | Existing | Off / off       | Optional audit and timing via `profiling-core`, included in `profiling`               | Flag check, timed records when recording |
+| `lambda-rs`          | `profiling-audio`           | Existing | Off / off       | Profiles callbacks via `profiling-core`, included in `profiling`                      | Flag check, timed records when recording |
 | `lambda-demos-audio` | `audio-mixer`               | New      | Off / off       | Forwards `lambda-rs/audio-mixer` for the `audio_mixer` binary                         | Demo only                                |
 
 The default build omits audio. With `audio-playback` alone, callers can
@@ -333,9 +344,9 @@ None.
   queue. Its exclusive `&mut self` borrow serializes starts. The
   callback is the sole consumer. Independent handles can update their
   own atomic controls and drop state concurrently. All accepted starts
-  MUST be visible by the next valid callback snapshot. Limit intake to
-  the work present at that boundary so new submissions cannot prolong
-  a callback indefinitely.
+  MUST be visible by the next valid callback snapshot. The callback
+  reads `pending_command_count` once and consumes at most that many
+  starts. New submissions cannot prolong the current callback.
 - A stale control, delayed drop or completion MUST target only its original
   playback. Each play owns distinct atomic controls. Reusing a slot
   cannot redirect writes from an old handle.
@@ -484,6 +495,12 @@ in the [integration suite](../../../crates/lambda-rs/tests/integration.rs).
   steady playback, fades, drop and slot reuse. Release caller buffers and
   handles before retirement to exercise last-owner cases. Require zero of
   both, including with audio profiling active.
+  The test-only `audited` module shares one allocator between two tests.
+  `audio-mixer` runs `mixer_allocation` even with profiling disabled.
+  `audio-playback` with `profiling-audio` runs `playback_is_unchanged`.
+  With both mixing and profiling enabled, both tests run and the mixer
+  audit repeats during recording. `profiling-audio` alone leaves playback
+  disabled.
 - **Feature coverage.** Compile the [example](#api-surface) with
   `audio-mixer` and `audio`. With `audio-playback` alone, check that
   `AudioMixer` and `build_mixer` are unavailable. In all three builds,
@@ -497,6 +514,8 @@ cargo tree -p lambda-rs -e features -i lambda-rs
 cargo test -p lambda-rs --no-default-features --features audio-playback
 cargo tree -p lambda-rs --no-default-features --features audio-playback \
   -e features -i lambda-rs
+cargo test -p lambda-rs --no-default-features \
+  --features audio-playback,profiling-audio --lib
 cargo test -p lambda-rs --features audio-mixer
 cargo test -p lambda-rs --features audio
 cargo test -p lambda-rs --features audio-mixer,profiling-audio
@@ -602,6 +621,8 @@ or completion, call `AudioMixer::play` again for a fresh handle.
 
 ## Changelog
 
+- 0.2.1 (2026-12-26) — Clarify playback targets, device setup, bounded
+  command intake and the independent allocation audits.
 - 0.2.0 (2026-12-26) — Record the mixer implementation, automated checks,
   native playback and measured 32-voice callback timings.
 - 0.1.1 (2026-12-26) — Clarify playback compatibility and queue ownership,

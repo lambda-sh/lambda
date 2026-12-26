@@ -44,13 +44,13 @@ fn enqueue(
   return result;
 }
 
-/// Owner of a playback's control state.
-enum Target {
-  /// Context queue and state shared by successive sounds.
-  Context(Arc<PlaybackCommandQueue>, Arc<PlaybackSharedState>),
-  /// Unique controls for one mixer play.
+/// Destination for commands from a sound instance.
+enum PlaybackTarget {
+  /// The context shares a command queue and state across successive sounds.
+  AudioContext(Arc<PlaybackCommandQueue>, Arc<PlaybackSharedState>),
+  /// The mixer gives each voice its own controls.
   #[cfg(feature = "audio-mixer")]
-  Mixer(super::mixer::Handle),
+  AudioMixer(super::mixer::Handle),
 }
 
 /// Controls one playback. Inactive handles ignore commands and report stopped.
@@ -62,7 +62,7 @@ pub struct SoundInstance {
   /// Context generation, or zero for an independently owned mixer voice.
   instance_id: u64,
   /// Dispatch destination fixed at admission.
-  target: Target,
+  target: PlaybackTarget,
 }
 
 impl SoundInstance {
@@ -74,24 +74,27 @@ impl SoundInstance {
   /// # Returns
   /// A handle that expires permanently after stop or completion.
   #[cfg(feature = "audio-mixer")]
-  pub(super) fn mixed(handle: super::mixer::Handle) -> Self {
+  pub(super) fn from_mixer_handle(handle: super::mixer::Handle) -> Self {
     return Self {
       instance_id: 0,
-      target: Target::Mixer(handle),
+      target: PlaybackTarget::AudioMixer(handle),
     };
   }
 
-  /// Resolve this handle against its owner.
+  /// Resolve the shared state this handle can still control.
+  ///
+  /// The latest context handle can restart a stopped sound. A stopped
+  /// mixer handle has expired, even if its slot is still fading.
   ///
   /// # Returns
   /// The live controls or `None` for a replaced or expired handle.
-  fn active(&self) -> Option<&PlaybackSharedState> {
+  fn resolve_active_state(&self) -> Option<&PlaybackSharedState> {
     return match &self.target {
-      Target::Context(_, state) => {
+      PlaybackTarget::AudioContext(_, state) => {
         (state.active_instance_id() == self.instance_id).then_some(state)
       }
       #[cfg(feature = "audio-mixer")]
-      Target::Mixer(handle) => {
+      PlaybackTarget::AudioMixer(handle) => {
         let state = &handle.0.playback;
         (state.state() != PlaybackState::Stopped).then_some(state)
       }
@@ -107,7 +110,7 @@ impl SoundInstance {
   pub fn set_volume(&mut self, volume: f32) {
     #[cfg(feature = "profiling-audio-detail")]
     let _measurement = crate::profiling::audio::operation("audio.set_volume");
-    if let Some(state) = self.active() {
+    if let Some(state) = self.resolve_active_state() {
       state.set_instance_volume(volume);
     }
     return;
@@ -121,7 +124,7 @@ impl SoundInstance {
   /// The current volume scalar.
   pub fn volume(&self) -> f32 {
     return self
-      .active()
+      .resolve_active_state()
       .map_or(1.0, PlaybackSharedState::instance_volume);
   }
 
@@ -134,7 +137,7 @@ impl SoundInstance {
   pub fn set_pitch(&mut self, pitch: f32) {
     #[cfg(feature = "profiling-audio-detail")]
     let _measurement = crate::profiling::audio::operation("audio.set_pitch");
-    if let Some(state) = self.active() {
+    if let Some(state) = self.resolve_active_state() {
       state.set_instance_pitch(pitch);
     }
     return;
@@ -148,7 +151,7 @@ impl SoundInstance {
   /// The current pitch multiplier.
   pub fn pitch(&self) -> f32 {
     return self
-      .active()
+      .resolve_active_state()
       .map_or(1.0, PlaybackSharedState::instance_pitch);
   }
 
@@ -156,12 +159,12 @@ impl SoundInstance {
   pub fn play(&mut self) {
     #[cfg(feature = "profiling-audio-detail")]
     let _measurement = crate::profiling::audio::operation("audio.play");
-    if self.active().is_none() {
+    if self.resolve_active_state().is_none() {
       return;
     }
 
     match &self.target {
-      Target::Context(queue, _) => {
+      PlaybackTarget::AudioContext(queue, _) => {
         let _ = enqueue(
           queue,
           PlaybackCommand::Play {
@@ -170,7 +173,9 @@ impl SoundInstance {
         );
       }
       #[cfg(feature = "audio-mixer")]
-      Target::Mixer(handle) => handle.0.playback.request_playing(true),
+      PlaybackTarget::AudioMixer(handle) => {
+        handle.0.playback.request_playing(true)
+      }
     }
     return;
   }
@@ -179,12 +184,12 @@ impl SoundInstance {
   pub fn pause(&mut self) {
     #[cfg(feature = "profiling-audio-detail")]
     let _measurement = crate::profiling::audio::operation("audio.pause");
-    if self.active().is_none() {
+    if self.resolve_active_state().is_none() {
       return;
     }
 
     match &self.target {
-      Target::Context(queue, _) => {
+      PlaybackTarget::AudioContext(queue, _) => {
         let _ = enqueue(
           queue,
           PlaybackCommand::Pause {
@@ -193,7 +198,9 @@ impl SoundInstance {
         );
       }
       #[cfg(feature = "audio-mixer")]
-      Target::Mixer(handle) => handle.0.playback.request_playing(false),
+      PlaybackTarget::AudioMixer(handle) => {
+        handle.0.playback.request_playing(false)
+      }
     }
     return;
   }
@@ -202,12 +209,12 @@ impl SoundInstance {
   pub fn stop(&mut self) {
     #[cfg(feature = "profiling-audio-detail")]
     let _measurement = crate::profiling::audio::operation("audio.stop");
-    if self.active().is_none() {
+    if self.resolve_active_state().is_none() {
       return;
     }
 
     match &self.target {
-      Target::Context(queue, _) => {
+      PlaybackTarget::AudioContext(queue, _) => {
         let _ = enqueue(
           queue,
           PlaybackCommand::Stop {
@@ -216,7 +223,7 @@ impl SoundInstance {
         );
       }
       #[cfg(feature = "audio-mixer")]
-      Target::Mixer(handle) => {
+      PlaybackTarget::AudioMixer(handle) => {
         handle.0.playback.set_state(PlaybackState::Stopped)
       }
     }
@@ -230,12 +237,12 @@ impl SoundInstance {
   pub fn set_looping(&mut self, looping: bool) {
     #[cfg(feature = "profiling-audio-detail")]
     let _measurement = crate::profiling::audio::operation("audio.set_looping");
-    if self.active().is_none() {
+    if self.resolve_active_state().is_none() {
       return;
     }
 
     match &self.target {
-      Target::Context(queue, _) => {
+      PlaybackTarget::AudioContext(queue, _) => {
         let _ = enqueue(
           queue,
           PlaybackCommand::SetLooping {
@@ -245,7 +252,7 @@ impl SoundInstance {
         );
       }
       #[cfg(feature = "audio-mixer")]
-      Target::Mixer(handle) => handle
+      PlaybackTarget::AudioMixer(handle) => handle
         .0
         .looping
         .store(looping, std::sync::atomic::Ordering::Release),
@@ -259,7 +266,7 @@ impl SoundInstance {
   /// The current transport state.
   pub fn state(&self) -> PlaybackState {
     return self
-      .active()
+      .resolve_active_state()
       .map_or(PlaybackState::Stopped, PlaybackSharedState::state);
   }
 
@@ -584,7 +591,7 @@ impl AudioContext {
 
     return Ok(SoundInstance {
       instance_id,
-      target: Target::Context(
+      target: PlaybackTarget::AudioContext(
         self.command_queue.clone(),
         self.shared_state.clone(),
       ),
@@ -669,7 +676,10 @@ mod tests {
 
     let mut instance = SoundInstance {
       instance_id: 1,
-      target: Target::Context(command_queue.clone(), shared_state.clone()),
+      target: PlaybackTarget::AudioContext(
+        command_queue.clone(),
+        shared_state.clone(),
+      ),
     };
 
     assert_eq!(instance.state(), PlaybackState::Playing);
@@ -708,7 +718,10 @@ mod tests {
 
     let mut instance = SoundInstance {
       instance_id: 7,
-      target: Target::Context(command_queue.clone(), shared_state.clone()),
+      target: PlaybackTarget::AudioContext(
+        command_queue.clone(),
+        shared_state.clone(),
+      ),
     };
 
     instance.play();
@@ -750,7 +763,7 @@ mod tests {
 
     let instance = SoundInstance {
       instance_id: 1,
-      target: Target::Context(command_queue, shared_state.clone()),
+      target: PlaybackTarget::AudioContext(command_queue, shared_state.clone()),
     };
 
     shared_state.set_state(PlaybackState::Stopped);
@@ -785,7 +798,7 @@ mod tests {
 
     let mut instance = SoundInstance {
       instance_id: 7,
-      target: Target::Context(command_queue, shared_state),
+      target: PlaybackTarget::AudioContext(command_queue, shared_state),
     };
 
     assert_eq!(instance.volume(), 1.0);
@@ -813,12 +826,15 @@ mod tests {
 
     let mut inactive_instance = SoundInstance {
       instance_id: 1,
-      target: Target::Context(command_queue.clone(), shared_state.clone()),
+      target: PlaybackTarget::AudioContext(
+        command_queue.clone(),
+        shared_state.clone(),
+      ),
     };
 
     let active_instance = SoundInstance {
       instance_id: 2,
-      target: Target::Context(command_queue, shared_state),
+      target: PlaybackTarget::AudioContext(command_queue, shared_state),
     };
 
     inactive_instance.set_volume(0.0);
@@ -839,7 +855,7 @@ mod tests {
 
     let mut instance = SoundInstance {
       instance_id: 7,
-      target: Target::Context(command_queue, shared_state),
+      target: PlaybackTarget::AudioContext(command_queue, shared_state),
     };
 
     assert_eq!(instance.pitch(), 1.0);
@@ -867,12 +883,15 @@ mod tests {
 
     let mut inactive_instance = SoundInstance {
       instance_id: 1,
-      target: Target::Context(command_queue.clone(), shared_state.clone()),
+      target: PlaybackTarget::AudioContext(
+        command_queue.clone(),
+        shared_state.clone(),
+      ),
     };
 
     let active_instance = SoundInstance {
       instance_id: 2,
-      target: Target::Context(command_queue, shared_state),
+      target: PlaybackTarget::AudioContext(command_queue, shared_state),
     };
 
     inactive_instance.set_pitch(0.5);

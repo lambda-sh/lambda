@@ -53,11 +53,14 @@ pub struct AudioMixer {
   /// Stop the stream before releasing the pool's retained sample owners.
   device: Option<AudioOutputDevice>,
   /// Reservations for the requested output format.
-  pool: Pool,
+  pool: VoiceSlotPool,
 }
 
 impl AudioMixer {
-  /// Prepare a mixer and its sole callback consumer before stream setup.
+  /// Allocate the voice slots and renderer without opening a device.
+  ///
+  /// [`Self::open`] uses this pair before starting the output stream.
+  /// Tests and benchmarks drive the same renderer with an in-memory writer.
   ///
   /// # Arguments
   /// - `limit` - Simultaneous voices, 1 through 256.
@@ -74,12 +77,16 @@ impl AudioMixer {
     rate: u32,
     channels: u16,
   ) -> Result<(Self, Renderer), AudioError> {
-    let pool = Pool::new(limit, rate, channels)?;
+    let pool = VoiceSlotPool::new(limit, rate, channels)?;
     let renderer = Renderer::new(&pool);
     return Ok((Self { device: None, pool }, renderer));
   }
 
   /// Attach the preallocated renderer to one output stream.
+  ///
+  /// `AudioContextBuilder::build_mixer` supplies `attach`, which installs
+  /// the renderer as the output callback and starts the stream. The mixer
+  /// retains the device handle until drop.
   ///
   /// # Arguments
   /// - `limit` - Maximum number of voices.
@@ -117,7 +124,8 @@ impl AudioMixer {
     &mut self,
     buffer: &SoundBuffer,
   ) -> Result<Option<SoundInstance>, AudioError> {
-    return Ok(self.pool.play(buffer)?.map(SoundInstance::mixed));
+    let handle = self.pool.play(buffer)?;
+    return Ok(handle.map(SoundInstance::from_mixer_handle));
   }
 
   /// Count occupied slots.
@@ -125,7 +133,7 @@ impl AudioMixer {
   /// # Returns
   /// The number of pending, playing, paused and fading voices.
   pub fn active_voice_count(&self) -> usize {
-    return self.pool.count();
+    return self.pool.occupied_slot_count();
   }
 
   /// Set the linear gain applied before final limiting.
@@ -193,8 +201,8 @@ struct Start {
   controls: Arc<Controls>,
 }
 
-/// Fixed storage shared by one submitting mixer and its output callback.
-struct Shared<const CAPACITY: usize> {
+/// Master gain, queued starts and slot occupancy shared with the renderer.
+struct MixerSharedState<const CAPACITY: usize> {
   /// Master volume sampled once per output buffer.
   master: PlaybackSharedState,
   /// Only the mixer pushes. Only the render callback pops.
@@ -203,12 +211,12 @@ struct Shared<const CAPACITY: usize> {
   occupied: Box<[AtomicBool]>,
 }
 
-/// Application-owned reservations, including retired samples awaiting reuse.
-struct Pool<const CAPACITY: usize = PLAYBACK_COMMAND_CAPACITY> {
+/// Application-owned voice slots that retain samples until reuse or teardown.
+struct VoiceSlotPool<const CAPACITY: usize = PLAYBACK_COMMAND_CAPACITY> {
   /// Retain one owner per slot so callback drops cannot free memory.
   owners: Box<[Option<Start>]>,
-  /// Queue and occupancy shared with the callback.
-  shared: Arc<Shared<CAPACITY>>,
+  /// Mixer controls and slot coordination shared with the callback.
+  shared: Arc<MixerSharedState<CAPACITY>>,
   /// Output rate in frames per second.
   rate: u32,
   /// Interleaved samples per output frame.
@@ -245,7 +253,7 @@ fn validate(
   return Ok(());
 }
 
-impl<const CAPACITY: usize> Pool<CAPACITY> {
+impl<const CAPACITY: usize> VoiceSlotPool<CAPACITY> {
   /// Allocate all reservations before opening the stream.
   ///
   /// # Arguments
@@ -275,7 +283,7 @@ impl<const CAPACITY: usize> Pool<CAPACITY> {
 
     return Ok(Self {
       owners: vec![None; limit].into_boxed_slice(),
-      shared: Arc::new(Shared {
+      shared: Arc::new(MixerSharedState {
         master: PlaybackSharedState::new(),
         starts: CommandQueue::new(),
         occupied: (0..limit).map(|_| AtomicBool::new(false)).collect(),
@@ -289,7 +297,7 @@ impl<const CAPACITY: usize> Pool<CAPACITY> {
   ///
   /// # Returns
   /// The number of slots still unavailable for new starts.
-  fn count(&self) -> usize {
+  fn occupied_slot_count(&self) -> usize {
     return self
       .shared
       .occupied
@@ -460,7 +468,7 @@ impl Voice {
 /// Callback-owned cursors and scratch storage allocated before playback.
 pub(super) struct Renderer {
   /// The only consumer of the mixer start queue.
-  shared: Arc<Shared<PLAYBACK_COMMAND_CAPACITY>>,
+  shared: Arc<MixerSharedState<PLAYBACK_COMMAND_CAPACITY>>,
   /// Configured output rate and channels.
   format: (u32, u16),
   /// Persistent cursors paired with their unique playback identities.
@@ -477,7 +485,7 @@ impl Renderer {
   ///
   /// # Returns
   /// A silent renderer with space for every slot.
-  fn new(pool: &Pool) -> Self {
+  fn new(pool: &VoiceSlotPool) -> Self {
     let limit = pool.owners.len();
     return Self {
       shared: pool.shared.clone(),
@@ -490,7 +498,7 @@ impl Renderer {
   /// Admit a bounded batch and snapshot controls for the entire buffer.
   fn prepare(&mut self) {
     let starts = &self.shared.starts;
-    for _ in 0..starts.pending() {
+    for _ in 0..starts.pending_command_count() {
       if let Some(start) = starts.pop() {
         self.slots[start.index] =
           Some((Voice::new(start.buffer), start.controls));
@@ -619,7 +627,7 @@ mod tests {
   /// Fails if a silent or expiring voice changes another contribution.
   #[test]
   fn simultaneous_voices() {
-    let mut pool = Pool::new(32, 48_000, 2).unwrap();
+    let mut pool = VoiceSlotPool::new(32, 48_000, 2).unwrap();
     let mut renderer = Renderer::new(&pool);
     let source = stereo(&[1.0 / 64.0, -1.0 / 128.0]);
     let mut handles = Vec::new();
@@ -629,7 +637,7 @@ mod tests {
       handles.push(handle);
     }
     drop(source);
-    assert_eq!(pool.count(), 32);
+    assert_eq!(pool.occupied_slot_count(), 32);
     let mut output = TestAudioOutput::new(2, 129);
     renderer.render(&mut output, STEREO);
     assert_eq!(&output.samples[256..], &[0.5, -0.25]);
@@ -642,7 +650,7 @@ mod tests {
     assert_eq!(output.samples[256], 30.0 / 64.0);
     drop(handles.pop());
     renderer.render(&mut output, STEREO);
-    assert_eq!(pool.count(), 31);
+    assert_eq!(pool.occupied_slot_count(), 31);
     assert!(pool.play(&stereo(&[0.0; 2])).unwrap().is_some());
     return;
   }
@@ -738,7 +746,7 @@ mod tests {
   /// Fails if a pitch or pause affects the other playback's position.
   #[test]
   fn independent_channels() {
-    let mut pool = Pool::new(2, 48_000, 2).unwrap();
+    let mut pool = VoiceSlotPool::new(2, 48_000, 2).unwrap();
     let mut renderer = Renderer::new(&pool);
     let left = pool.play(&stereo(&[0.0, 0.0, 0.5, 0.0])).unwrap().unwrap();
     let right = pool
@@ -768,7 +776,7 @@ mod tests {
   /// Fails if gain order, channel balance or sample sanitization changes.
   #[test]
   fn final_gain_and_limiting() {
-    let mut pool = Pool::new(2, 48_000, 2).unwrap();
+    let mut pool = VoiceSlotPool::new(2, 48_000, 2).unwrap();
     let mut renderer = Renderer::new(&pool);
     let mut output = TestAudioOutput::new(2, 132);
     let mut handles = Vec::new();
@@ -809,7 +817,7 @@ mod tests {
   #[test]
   fn retire_after_fade() {
     for channels in [1, 8] {
-      let mut pool = Pool::new(1, 48_000, channels).unwrap();
+      let mut pool = VoiceSlotPool::new(1, 48_000, channels).unwrap();
       let mut renderer = Renderer::new(&pool);
       let source = SoundBuffer::from_interleaved_samples_for_test(
         vec![0.25; channels as usize * 129],
@@ -832,14 +840,14 @@ mod tests {
       renderer.render(&mut TestAudioOutput::new(2, 10), info);
       renderer.render(&mut TestAudioOutput::new(channels, 0), info);
       assert!(output.samples.iter().all(|value| *value == 0.0));
-      assert_eq!(pool.shared.starts.pending(), 1);
+      assert_eq!(pool.shared.starts.pending_command_count(), 1);
 
       renderer.render(&mut output, info);
       assert_eq!(old.0.playback.state(), PlaybackState::Stopped);
       renderer.render(&mut TestAudioOutput::new(channels, 127), info);
-      assert_eq!(pool.count(), 1);
+      assert_eq!(pool.occupied_slot_count(), 1);
       renderer.render(&mut TestAudioOutput::new(channels, 1), info);
-      assert_eq!(pool.count(), 0);
+      assert_eq!(pool.occupied_slot_count(), 0);
 
       drop(pool.play(&source).unwrap());
       old.0.playback.set_instance_volume(0.0);
@@ -847,7 +855,7 @@ mod tests {
       let mut tail = TestAudioOutput::new(channels, 2049);
       renderer.render(&mut tail, info);
       assert_eq!(&tail.samples[..output.samples.len()], &output.samples);
-      assert_eq!(pool.count(), 0);
+      assert_eq!(pool.occupied_slot_count(), 0);
       renderer.render(&mut tail, info);
       assert!(tail.samples.iter().all(|value| *value == 0.0));
     }
@@ -973,21 +981,20 @@ mod tests {
   /// Fails if a rejected request publishes any part of a voice.
   #[test]
   fn admission() {
-    for limit in [0, 1, 32, 256, 257] {
-      assert_eq!(
-        Pool::<1>::new(limit, 48_000, 1).is_ok(),
-        (1..=256).contains(&limit)
-      );
+    for (limit, accepted) in
+      [(0, false), (1, true), (32, true), (256, true), (257, false)]
+    {
+      assert_eq!(VoiceSlotPool::<1>::new(limit, 48_000, 1).is_ok(), accepted);
     }
     assert!(validate(3, (48_000, 2), (48_000, 2)).is_err());
-    let mut pool = Pool::<1>::new(2, 48_000, 1).unwrap();
+    let mut pool = VoiceSlotPool::<1>::new(2, 48_000, 1).unwrap();
     let source = voice(&[0.5]).buffer;
     let first = pool.play(&source).unwrap().unwrap();
     assert!(matches!(
       pool.play(&source),
       Err(AudioError::Platform { .. })
     ));
-    assert_eq!(pool.count(), 1);
+    assert_eq!(pool.occupied_slot_count(), 1);
     let queued = pool.shared.starts.pop().unwrap();
     assert_eq!(queued.index, 0);
     assert_eq!(queued.buffer, source);
@@ -1009,7 +1016,7 @@ mod tests {
         Err(AudioError::InvalidData { .. })
       ));
     }
-    assert_eq!(pool.count(), 2);
+    assert_eq!(pool.occupied_slot_count(), 2);
     return;
   }
 
@@ -1022,7 +1029,7 @@ mod tests {
     for (paused, looping) in
       [(false, false), (false, true), (true, false), (true, true)]
     {
-      let mut pool = Pool::<1>::new(1, 48_000, 1).unwrap();
+      let mut pool = VoiceSlotPool::<1>::new(1, 48_000, 1).unwrap();
       let handle = pool.play(&voice(&[0.5]).buffer).unwrap().unwrap();
       let controls = handle.0.clone();
       let playback = &controls.playback;

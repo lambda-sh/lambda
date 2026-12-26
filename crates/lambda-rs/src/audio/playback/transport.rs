@@ -79,12 +79,14 @@ impl<T, const CAPACITY: usize> CommandQueue<T, CAPACITY> {
     return Ok(());
   }
 
-  /// Snapshot pending work from the sole consumer before draining.
+  /// Snapshot the number of queued commands before the sole consumer drains.
+  ///
+  /// The mixer uses this count to defer later starts to the next callback.
   ///
   /// # Returns
   /// The bounded count published before the tail load.
   #[cfg(feature = "audio-mixer")]
-  pub(super) fn pending(&self) -> usize {
+  pub(super) fn pending_command_count(&self) -> usize {
     let head = self.head.load(Ordering::Relaxed);
     return self.tail.load(Ordering::Acquire).wrapping_sub(head);
   }
