@@ -97,6 +97,8 @@ def check_graph(package, selection, listing):
         "cpal": {"audio", "audio-playback", "audio-output-device"},
         "symphonia": {"audio", "audio-playback", "audio-sound-buffer-wav",
                       "audio-sound-buffer-vorbis"},
+        "harfrust": {"text", "text-layout", "text-rendering", "text-markup"},
+        "skrifa": {"text", "text-layout", "text-rendering", "text-markup"},
     }
     if package in (READER, TOOL):
         libraries.update({"wgpu": set(), "winit": set()})

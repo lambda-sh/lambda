@@ -3,13 +3,13 @@ title: "Release and Publishing Guide"
 document_id: "release-guide-2025-09-28"
 status: "living"
 created: "2025-09-28T00:00:00Z"
-last_updated: "2026-02-05T23:05:40Z"
-version: "0.1.1"
+last_updated: "2026-12-25T22:57:11Z"
+version: "0.1.2"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "26.0.1"
+wgpu_version: "31.0.1"
 shader_backend_default: "naga"
-winit_version: "0.29.10"
-repo_commit: "544444652b4dc3639f8b3e297e56c302183a7a0b"
+winit_version: "0.30.13"
+repo_commit: "0e57ee12aeaff05d983eed66b825296cc60a642c"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "releases", "publishing", "ci"]
@@ -142,9 +142,10 @@ Jobs run in this order when manually triggered:
   - `cargo run -p lambda-demos-minimal --bin minimal`
 - For native engine builds:
   - `scripts/compile_lambda.sh --build Debug`
-  - `scripts/compile_and_test.sh --os MacOS`
+  - `scripts/testing/compile_and_test.sh --os MacOS`
 
 ## Changelog
 
+- 0.1.2 – Update the archived engine's compile and test script path.
 - 0.1.1 – Update demo run commands for `demos/`.
 - 0.1.0 – Initial authoring of the guide and workflow documentation.

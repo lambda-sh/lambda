@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+from profiler_matrix import vulkan_test_arguments
+
 
 def vulkan_environment(manifests):
     """Select Mesa when available and require a working device on the runner."""
@@ -19,6 +21,8 @@ def main():
     """Publish settings for subsequent steps, including Cargo's test harness."""
     manifests = Path("/usr/share/vulkan/icd.d").glob("*.json")
     settings = vulkan_environment(manifests)
+    if vulkan_test_arguments():
+        settings["RUST_TEST_THREADS"] = "1"
     print(f"Vulkan test environment {settings}")
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
         for name, value in settings.items():

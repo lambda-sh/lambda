@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-22T20:14:19Z"
-version: "0.1.23"
+last_updated: "2026-12-25T22:57:11Z"
+version: "0.1.25"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "29.0.0"
+wgpu_version: "31.0.1"
 shader_backend_default: "naga"
-winit_version: "0.29.15"
-repo_commit: "a546b60a6540675c3e08202237a2b942a0187f8d"
+winit_version: "0.30.13"
+repo_commit: "0e57ee12aeaff05d983eed66b825296cc60a642c"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -1306,7 +1306,7 @@ runs. The offline CLI's `--strict` behavior remains unchanged.
 
 ### Measurement Variability
 
-Run the [benchmark driver](../../../scripts/profiler_overhead.py) with
+Run the [benchmark driver](../../../scripts/testing/profiler_overhead.py) with
 `--control-only` to compare the same compiled-out binary against itself.
 If the spread overlaps a timing target, repeat the control and the
 profiled workload with `--frames 100000`. Keep each run in a separate
@@ -1327,7 +1327,7 @@ remain deferred.
     while preserving explicit control and disabled behavior.
   - [x] Finalize [windowless audio and physics](../../../crates/lambda-rs/tests/profiling/standalone.rs)
     on normal exit without application setup.
-  - [x] Verify [ordinary demo workloads](../../../scripts/verify_native_profiling.py)
+  - [x] Verify [ordinary demo workloads](../../../scripts/testing/verify_native_profiling.py)
     across inactive, manual and automatic launches.
   - [x] Correlate [runtime callbacks](../../../crates/lambda-rs/src/profiling/active/runtime.rs),
     [render commands](../../../crates/lambda-rs/src/profiling/active/render.rs),
@@ -1359,8 +1359,8 @@ remain deferred.
     Preserve the [peak frame when detail expires](../../../crates/lambda-rs-profiler/tests/history.rs).
 - API Surface
   - [x] Check core selection and optional dependencies with the
-    [feature matrix](../../../scripts/profiler_matrix.py). Build and run
-    a [packaged consumer](../../../scripts/test_profiler_packages.py)
+    [feature matrix](../../../scripts/testing/profiler_matrix.py). Build and run
+    a [packaged consumer](../../../scripts/testing/test_profiler_packages.py)
     with recording enabled and compiled out.
   - [x] Expose [Rust controls and application probes](../../../crates/lambda-rs/src/profiling/mod.rs)
     without leaking platform types. Verify [launch modes and completion](../../../crates/lambda-rs/tests/profiling/launch.rs).
@@ -1374,7 +1374,7 @@ remain deferred.
     and [required GPU detail](../../../crates/lambda-rs-profiler/src/baseline.rs).
   - [x] Verify [presentation links](../../../crates/lambda-rs/src/profiling/active.rs).
     Check [buffer occupancy](../../../crates/lambda-rs-profiler/tests/rolling.rs)
-    against the [configured limits](../../../scripts/test_profiler_overhead.py).
+    against the [configured limits](../../../scripts/testing/test_profiler_overhead.py).
   - [x] Report [invalid settings and unavailable streams](../../../crates/lambda-rs/tests/profiling/launch.rs)
     while permitting supported measurements.
   - [x] Isolate [late results](../../../crates/lambda-rs-profiler/tests/gpu.rs)
@@ -1386,8 +1386,8 @@ remain deferred.
   - [x] Verify [bounded producer buffers](../../../crates/lambda-rs-profiler/tests/recording.rs),
     [stalled readers](../../../crates/lambda-rs-profiler/src/recording/snapshot.rs),
     and [blocked storage](../../../crates/lambda-rs-profiler/src/recording/manual.rs).
-  - [x] Report [paired overhead and variability](../../../scripts/profiler_overhead.py).
-    Reject [lost events and missing self times](../../../scripts/test_profiler_overhead.py)
+  - [x] Report [paired overhead and variability](../../../scripts/testing/profiler_overhead.py).
+    Reject [lost events and missing self times](../../../scripts/testing/test_profiler_overhead.py)
     independently of advisory timing targets.
   - [x] Isolate [inactive and detailed probes](../../../crates/lambda-rs/benches/profiler_overhead/main.rs),
     [heap tracking](../../../crates/lambda-rs/tests/profiling/memory.rs) and
@@ -1449,7 +1449,7 @@ and allocation stacks independently.
 - **Views and export.** Compare the finalized snapshot with the saved
   session. Export the interval around the hitch and verify the nested
   scopes, marker and counter using the [manual checks](#manual-checks).
-- **Packaging.** Run the [offline test](../../../scripts/test_profiler_packages.py)
+- **Packaging.** Run the [offline test](../../../scripts/testing/test_profiler_packages.py)
   to build an external consumer from versioned packages, check both
   archive layouts and read a fixture with the extracted CLI. The
   [release staging script](../../../scripts/stage_release.py) requires
@@ -1464,6 +1464,11 @@ on one host. Use five sets of 10,000 measured steps. Keep the sampled
 measurements, unexpected loss and changed inputs. Archive the revision,
 workload, environment and results. Hosted timing changes are advisory.
 
+Both benchmark binaries MUST enable all supported non-profiling engine
+features for the host. The measured binary MUST also enable `profiling-all`.
+Record the Cargo feature selections alongside the comparison results. Keep
+the standard runtime stream selection for these workload comparisons.
+
 Use a private texture so the timestamp check needs no desktop or visible
 surface. On Linux and Windows require the expected software adapter,
 correct pixels and positive timestamp differences around real draws.
@@ -1472,11 +1477,11 @@ are unavailable. Missing devices and empty test selections MUST fail the
 job. A successful software run verifies recording behavior. It provides
 no evidence about physical GPU accuracy, display pacing or driver costs.
 
-Run the same [headless checks](../../../scripts/profiler_cpu.py) locally
+Run the same [headless checks](../../../scripts/testing/profiler_cpu.py) locally
 with the following command.
 
 ```sh
-python3 -B scripts/profiler_cpu.py --output .cache/lambda/runner-check
+python3 -B scripts/testing/profiler_cpu.py --output .cache/lambda/runner-check
 ```
 
 Compare the rendered pixels with and without the profiler. Then record
@@ -1564,16 +1569,39 @@ Run global allocator and environment cases in separate processes.
 
 ### Build Matrix
 
-Run these checks from the workspace root. The matrix script builds
-individual features, bundles, and optional subsystem combinations
-separately to expose accidental feature coupling. The package test uses
-Python 3.12 or newer and an existing Cargo cache. It works offline.
+Run these checks from the workspace root. The compile workflow builds and
+tests the default engine and the engine with all platform-supported features
+on Linux, macOS, and Windows. The shared
+[feature selector](../../../scripts/testing/ci_features.py) verifies the resolved
+Cargo graphs and excludes packages that activate optional engine features
+from the default workspace build. The profiling workflow checks individual
+feature graphs without repeating the workspace compilation and tests.
+
+Use Bash to run the two workspace configurations on the current host.
+
+```sh
+for configuration in default full; do
+  workspace=$(python3 -B scripts/testing/ci_features.py --scope workspace \
+    --configuration "$configuration" --verify)
+  python3 -B scripts/testing/ci_features.py --scope engine \
+    --configuration "$configuration" --verify > /dev/null
+  read -r -a workspace_arguments <<< "$workspace"
+  cargo build --locked --workspace --bins --examples "${workspace_arguments[@]}"
+  cargo test --locked --workspace "${workspace_arguments[@]}"
+  cargo clippy --locked --workspace --all-targets \
+    "${workspace_arguments[@]}" -- -D warnings
+done
+python3 -B scripts/testing/profiler_matrix.py --graph-only
+```
+
+The standalone matrix script builds individual features, bundles, and
+optional subsystem combinations separately when investigating feature
+coupling. Keep the following targeted verification commands available.
+The package test uses Python 3.12 or newer and an existing Cargo cache.
+It works offline.
 
 ```sh
 cargo +nightly fmt --all
-cargo build --workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
 cargo build -p lambda-rs --release
 cargo tree -p lambda-rs -e features
 cargo test -p lambda-rs-profiler --features record-all
@@ -1588,8 +1616,8 @@ cargo test -p lambda-rs --doc --features profiling-all,physics-2d,audio
 cargo doc -p lambda-rs --no-deps --features profiling-all,physics-2d,audio
 cargo test -p lambda-rs --features profiling --example profile_hitch
 cargo test -p lambda-rs-profiler --features segments --example frame_hitch
-python3 -B scripts/profiler_matrix.py
-python3 -B scripts/test_profiler_packages.py
+python3 -B scripts/testing/profiler_matrix.py
+python3 -B scripts/testing/test_profiler_packages.py
 ```
 
 ### Manual Checks
@@ -1650,6 +1678,10 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-25 (v0.1.25) — Move profiling and testing scripts to `scripts/testing/`.
+- 2026-12-25 (v0.1.24) — Define default and full platform-specific CI
+  configurations and full-feature profiler benchmarks with matched compiled-out
+  controls and isolated Cargo graph checks.
 - 2026-12-22 (v0.1.23) — Remove historical profiling results and link
   verification requirements directly to the benchmarks and tests.
 - 2026-12-22 (v0.1.22) — Separate interactive demo verification from

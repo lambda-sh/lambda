@@ -53,7 +53,7 @@ jobs:
 
       - name: Configure Vulkan for headless CI
         run: |
-          python3 -B scripts/configure_vulkan_ci.py
+          python3 -B scripts/testing/configure_vulkan_ci.py
           vulkaninfo --summary || true
 
       - name: Format check

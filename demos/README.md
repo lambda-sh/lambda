@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-25T20:56:17Z"
-version: "0.4.10"
+last_updated: "2026-12-25T23:02:00Z"
+version: "0.4.11"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "4036bb2050584dbf46b25a0c174b9a603a2cb3d7"
+repo_commit: "de84ad3f53a4042f85151616af2611431507d253"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -112,7 +112,7 @@ examples. Use the [hitch example](../crates/lambda-rs/examples/profile_hitch.rs)
 for a deliberate delay and the [benchmarks](#bounded-runs) for independent
 frame timing.
 
-To reproduce the [native checks](../scripts/verify_native_profiling.py),
+To reproduce the [native checks](../scripts/testing/verify_native_profiling.py),
 use a device with pass timestamps and audio output. Keep each of the
 eight windows visible for a few seconds, then close it to start the next
 check. Allow at least 90 updates in the final physics window. The audio
@@ -132,7 +132,7 @@ cargo build -p lambda-demos-physics --bin physics_collision_events_2d \
   --features lambda-rs/profiling,lambda-rs/profiling-physics-detail
 cargo build -p lambda-demos-audio --bin sine_wave \
   --features lambda-rs/profiling-audio
-python3 -B scripts/verify_native_profiling.py target/debug
+python3 -B scripts/testing/verify_native_profiling.py target/debug
 ```
 
 ### Profiler demo
@@ -360,7 +360,7 @@ prebuilt executables that support `--frames`.
 
 ```bash
 cargo build -p lambda-demos-profiler --bin profiler
-python3 scripts/run_benchmarks.py --frames 90 --timeout 30 --memory-mib 1024 \
+python3 scripts/testing/run_benchmarks.py --frames 90 --timeout 30 --memory-mib 1024 \
   target/debug/profiler
 ```
 
@@ -383,6 +383,7 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.11 (2026-12-25) — Update native demo checks and benchmark script paths.
 - 0.4.10 (2026-12-25) — Use full font files and cycle all five Geist Pixel shapes.
 - 0.4.9 (2026-12-25) — Document external font loading and demo distribution.
 - 0.4.8 (2026-12-25) — Describe the demo subsets, weights and markup sample.

@@ -7,13 +7,23 @@ from pathlib import Path
 import subprocess
 import sys
 
+import ci_features
 import profiler_overhead
 import run_benchmarks
+
+PLATFORM_PROBE = "wgpu::gpu::headless::headless_draw_clock"
+ENGINE_PROBE = "render::encoder::draw_tests::headless_profiler_draws"
+
+
+def probe_lines(log, test_name):
+    """Remove the expected test's inline libtest prefix when execution is serialized."""
+    prefix = f"test {test_name} ... "
+    return [line.removeprefix(prefix) for line in log.splitlines()]
 
 
 def check_probe(log, software):
     """Prevent empty selections and capability-only results from passing."""
-    lines = log.splitlines()
+    lines = probe_lines(log, PLATFORM_PROBE)
     if not any(line.startswith("test result: ok. 1 passed;") for line in lines):
         raise ValueError("expected exactly one passing device test")
     adapter, = [line for line in lines if line.startswith("adapter=")]
@@ -31,7 +41,7 @@ def check_probe(log, software):
 
 def check_recording(log, capable):
     """Require pass-only, detailed, deliberately exhausted and restarted sessions."""
-    lines = log.splitlines()
+    lines = probe_lines(log, ENGINE_PROBE)
     if not any(line.startswith("test result: ok. 1 passed;") for line in lines):
         raise ValueError("expected exactly one passing engine test")
     records = [line for line in lines if line.startswith("profiled ")]
@@ -48,9 +58,14 @@ def check_recording(log, capable):
 def probe(root):
     """Run one isolated device check on a private texture without a surface."""
     software = os.environ.get("LAMBDA_REQUIRE_SOFTWARE_DRAWS") == "1"
+    inventory = ci_features.cargo_inventory()
+    feature_sets = {scope: ci_features.selection(inventory, scope, "full")
+                    for scope in ("platform", "engine")}
+    for scope in feature_sets:
+        ci_features.verify(inventory, scope, "full", system=sys.platform)
     command = [
         "cargo", "test", "--locked", "-p", "lambda-rs-platform", "--features",
-        "profile-gpu-draw-timestamps", "--lib", "wgpu::gpu::headless::headless_draw_clock",
+        ",".join(feature_sets["platform"]), "--lib", PLATFORM_PROBE,
         "--", "--exact", "--ignored", "--nocapture",
     ]
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -60,7 +75,7 @@ def probe(root):
     evidence = check_probe(result.stdout, software)
     command = [
         "cargo", "test", "--locked", "-p", "lambda-rs", "--features",
-        "profiling-gpu-detail", "--lib", "render::encoder::draw_tests::headless_profiler_draws",
+        ",".join(feature_sets["engine"]), "--lib", ENGINE_PROBE,
         "--", "--exact", "--ignored", "--nocapture",
     ]
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -70,6 +85,7 @@ def probe(root):
     evidence["recordings"] = check_recording(result.stdout, bool(evidence["draw_ticks"]))
     evidence["revision"] = profiler_overhead.environment()["revision"]
     evidence["software_required"] = software
+    evidence["cargo_features"] = feature_sets
     (root / "device.json").write_text(json.dumps(evidence, indent=2) + "\n")
 
 

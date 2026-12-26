@@ -152,7 +152,8 @@ class OverheadTests(unittest.TestCase):
 
                 errors = io.StringIO()
                 with (patch("sys.argv", args), patch.object(budget, "measure", side_effect=timed),
-                      patch.object(budget, "build", side_effect=["a", "b"]),
+                      patch.object(budget, "build", side_effect=["a", "b"]) as build,
+                      patch.object(budget.ci_features, "verify") as verify,
                       patch.object(budget, "environment", return_value={}),
                       contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO())):
                     budget.main()
@@ -163,6 +164,18 @@ class OverheadTests(unittest.TestCase):
                 self.assertIn("warning", errors.getvalue().lower())
                 self.assertIn("control" if noise else "automatic", errors.getvalue())
                 self.assertEqual(len(report["pairs"]), 5)
+                selected = report["cargo_features"]
+                self.assertEqual([call.args[2] for call in build.call_args_list], list(selected.values()))
+                self.assertEqual(verify.call_count, len(selected))
+                self.assertIn("lambda-rs/audio", selected["off"])
+                self.assertIn("lambda-rs/physics-2d", selected["off"])
+                self.assertNotIn("lambda-rs/profiling-all", selected["off"])
+                if noise:
+                    self.assertEqual(set(selected), {"off"})
+                else:
+                    self.assertIn("lambda-rs/profiling-all", selected["standard"])
+                    self.assertEqual(selected["off"], [flag for flag in selected["standard"]
+                                                       if not flag.startswith("lambda-rs/profiling")])
 
     def test_one_overrun_cannot_hide_in_the_spread(self):
         """Rotate each launch and report one slow automatic run among five."""
@@ -313,6 +326,9 @@ profiled detail=true overflow=true passes=2 draws=64 exhausted=4
 profiled detail=true overflow=false passes=2 draws=6 exhausted=0
 test result: ok. 1 passed; 0 failed"""
         self.assertEqual(len(profiler_cpu.check_recording(log, True)), 4)
+        serialized = f"test {profiler_cpu.ENGINE_PROBE} ... {log}"
+        self.assertEqual(profiler_cpu.check_recording(serialized, True),
+                         profiler_cpu.check_recording(log, True))
         with self.assertRaises(ValueError):
             profiler_cpu.check_recording(log.replace("draws=6", "draws=0"), True)
 
@@ -321,6 +337,11 @@ test result: ok. 1 passed; 0 failed"""
                "headless pixels=white ticks=[2, 3, 4]\n"
                "test result: ok. 1 passed; 0 failed\n")
         self.assertEqual(profiler_cpu.check_probe(log, True)["draw_ticks"], [2, 3, 4])
+        serialized = f"test {profiler_cpu.PLATFORM_PROBE} ... {log}"
+        self.assertEqual(profiler_cpu.check_probe(serialized, True),
+                         profiler_cpu.check_probe(log, True))
+        with self.assertRaises(ValueError):
+            profiler_cpu.check_probe(serialized.replace(profiler_cpu.PLATFORM_PROBE, "unrelated"), True)
         for before, after in [("1 passed", "0 passed"), ("2, 3, 4", "2, 3"),
                               ("2, 3, 4", "2, 0, 4"), ("white", "black")]:
             with self.subTest(change=after), self.assertRaises(ValueError):

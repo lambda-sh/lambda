@@ -1,7 +1,7 @@
 """Run matched release benchmarks against the compiled-out engine.
 
 From the workspace root on physical hardware, run
-python3 scripts/profiler_overhead.py --scene simulation --output .cache/simulation
+python3 scripts/testing/profiler_overhead.py --scene simulation --output .cache/simulation
 Use --scene instanced or --scene offscreen with a visible desktop and a GPU
 supporting pass timestamps. Keep the window visible throughout each batch.
 Use --occlusion-retries 2 to restart a hidden surface set at most twice.
@@ -22,6 +22,7 @@ from statistics import median
 import subprocess
 import sys
 
+import ci_features
 import run_benchmarks
 
 FRAMES = 10_000
@@ -204,16 +205,12 @@ def verify_inputs(run, scene, mode, frames):
     return timings
 
 
-def build(scene, profiling, root):
+def build(root, name, features):
     """Locate the exact release artifact, even with stale binaries in target."""
     command = ["cargo", "bench", "--locked", "-p", "lambda-rs", "--bench",
-               "profiler_overhead", "--no-run", "--message-format=json"]
-    features = ["physics-2d"] if scene == "physics" else []
-    if profiling:
-        features.append("profiling")
-    if features:
-        command.extend(["--features", ",".join(features)])
-    log = root / ("standard-build.jsonl" if profiling else "control-build.jsonl")
+               "profiler_overhead", "--no-run", "--message-format=json",
+               "--features", ",".join(features)]
+    log = root / ("control-build.jsonl" if name == "off" else "standard-build.jsonl")
     with log.open("w") as output:
         subprocess.run(command, check=True, stdout=output)
     with log.open() as source:
@@ -376,16 +373,23 @@ def main():
         parser.error("at least five matched runs are required")
     root = options.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
+    inventory = ci_features.cargo_inventory()
+    configurations = {"off": "control"}
+    if not options.control_only:
+        configurations["standard"] = "full"
+    feature_sets = {name: ci_features.selection(inventory, "engine", configuration)
+                    for name, configuration in configurations.items()}
     report = {
         **environment(), "scene": options.scene, "frames": options.frames,
-        "warmup": WARMUP, "targets_percent": TARGETS,
+        "warmup": WARMUP, "targets_percent": TARGETS, "cargo_features": feature_sets,
     }
     with run_benchmarks.exclusive_run():
-        binaries = {"off": build(options.scene, False, root)}
-        if not options.control_only:
-            binaries["standard"] = build(options.scene, True, root)
-            if binaries["off"] == binaries["standard"]:
-                raise ValueError("expected separate compiled-out and standard builds")
+        binaries = {}
+        for name, configuration in configurations.items():
+            ci_features.verify(inventory, "engine", configuration, system=sys.platform)
+            binaries[name] = build(root, name, feature_sets[name])
+        if not options.control_only and binaries["off"] == binaries["standard"]:
+            raise ValueError("expected separate compiled-out and standard builds")
         report.update(run_pairs(options.scene, root, options.pairs, binaries,
                                 options.frames, options.control_only, options.occlusion_retries))
     (root / "report.json").write_text(json.dumps(report, indent=2) + "\n")

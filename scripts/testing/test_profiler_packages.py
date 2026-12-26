@@ -1,6 +1,6 @@
 """Verify release staging and downstream use of the local profiler packages.
 
-Run python3 -B scripts/test_profiler_packages.py from the workspace root.
+Run python3 -B scripts/testing/test_profiler_packages.py from the workspace root.
 The integration check needs Python 3.12+ and a populated Cargo cache.
 It never publishes crates or downloads external dependencies.
 """
@@ -16,6 +16,9 @@ import tempfile
 import tomllib
 import unittest
 
+# Release staging remains alongside the production build and release tools.
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
 import stage_release
 
 
@@ -61,7 +64,6 @@ class StagingTests(unittest.TestCase):
                 self.assertEqual((root / "release/VERSION").read_text(), "1.0.0\n")
 
 
-ROOT = Path(__file__).resolve().parents[1]
 READER = "lambda-rs-profiler"
 ENGINE = "lambda-rs"
 TOOL = "lambda-profile-tool"
