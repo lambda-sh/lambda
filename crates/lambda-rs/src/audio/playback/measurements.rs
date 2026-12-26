@@ -101,6 +101,46 @@ fn render(
   write_output(output, info, |writer, _| controller.render(writer));
 }
 
+/// Verify replacement and restart through the real context and callback.
+///
+/// # Panics
+/// Fails if a replaced handle remains active or restart skips frame zero.
+#[test]
+fn context_replaces_and_restarts_the_current_sound() {
+  let (mut context, mut previous, mut controller) = fixture();
+  let mut output = Output([0.0; FRAMES * 2]);
+  render(&mut controller, &mut output);
+  assert!(previous.is_playing());
+
+  let mut samples = vec![0.25; FRAMES * 2];
+  samples[0] = -0.75;
+  let buffer =
+    SoundBuffer::from_interleaved_samples_for_test(samples, RATE, 2).unwrap();
+  let mut current = context.play_sound(&buffer).unwrap();
+  previous.stop();
+  previous.set_volume(0.0);
+  assert!(previous.is_stopped());
+
+  render(&mut controller, &mut output);
+  assert_eq!(output.0.as_slice(), buffer.samples());
+  current.stop();
+  render(&mut controller, &mut output);
+  assert!(current.is_stopped());
+  assert_eq!(output.0, [0.0; FRAMES * 2]);
+
+  // The first restart follows an explicit stop, the second a natural end.
+  for _ in 0..2 {
+    current.play();
+    render(&mut controller, &mut output);
+    assert_eq!(output.0.as_slice(), buffer.samples());
+    render(&mut controller, &mut output);
+    assert!(current.is_stopped());
+    assert_eq!(output.0, [0.0; FRAMES * 2]);
+  }
+
+  return;
+}
+
 #[cfg(feature = "profiling-audio")]
 mod audited {
   use std::process::Command;
