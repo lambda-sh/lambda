@@ -103,6 +103,7 @@ fn render(
   output: &mut Output,
 ) {
   write_output(output, FORMAT, |writer, _| controller.render(writer));
+  return;
 }
 
 /// Verify replacement and restart through the real context and callback.
@@ -263,6 +264,9 @@ mod audited {
 
   /// Isolate the session reservation and compare rendered bits even with
   /// a retained snapshot, a full command queue and a stale callback.
+  ///
+  /// # Panics
+  /// Fails on a changed sample, unexpected heap operation or lost record.
   #[cfg(feature = "profiling-audio")]
   #[test]
   fn playback_is_unchanged() {
@@ -401,6 +405,7 @@ mod audited {
     }
     std::fs::remove_dir_all(root).unwrap();
     println!("verified playback");
+    return;
   }
 }
 

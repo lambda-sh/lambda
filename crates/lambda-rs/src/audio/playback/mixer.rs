@@ -647,6 +647,91 @@ mod tests {
     return;
   }
 
+  /// Compare a full mix with and without rejected requests.
+  ///
+  /// # Panics
+  /// Fails if rejection changes any cursor, sample or reservation.
+  #[test]
+  fn rejection_preserves_output() {
+    let source = stereo(&[0.01, 0.0, 0.0, 0.01, 0.02, 0.01]);
+    let run = |submit: bool| {
+      let (mut mixer, mut renderer) =
+        AudioMixer::prepare(32, 48_000, 2).unwrap();
+      let mut handles = Vec::new();
+      for _ in 0..32 {
+        let mut handle = mixer.play(&source).unwrap().unwrap();
+        handle.set_looping(true);
+        handles.push(handle);
+      }
+
+      let mut output = TestAudioOutput::new(2, 131);
+      renderer.render(&mut output, STEREO);
+      handles[0].pause();
+      if submit {
+        assert!(mixer.play(&source).unwrap().is_none());
+        assert!(matches!(
+          mixer.play(&voice(&[0.5]).buffer),
+          Err(AudioError::InvalidData { .. })
+        ));
+      }
+      renderer.render(&mut output, STEREO);
+      assert_eq!(mixer.active_voice_count(), 32);
+      handles[1].stop();
+      assert!(mixer.play(&source).unwrap().is_none());
+      renderer.render(&mut TestAudioOutput::new(2, 128), STEREO);
+      assert_eq!(mixer.active_voice_count(), 31);
+      assert!(mixer.play(&source).unwrap().is_some());
+      return output.samples;
+    };
+    assert_eq!(run(true), run(false));
+    return;
+  }
+
+  /// Compare discarded one-shots with retained playback, including fades.
+  ///
+  /// # Panics
+  /// Fails on changed samples, early release or a leaked paused voice.
+  #[test]
+  fn dropped_playback() {
+    let source = stereo(&[0.25; 600]);
+    let run = |drop_at| {
+      let (mut mixer, mut renderer) =
+        AudioMixer::prepare(1, 48_000, 2).unwrap();
+      let mut handle = mixer.play(&source).unwrap();
+      let mut output = TestAudioOutput::new(2, 113);
+      let mut samples = Vec::new();
+      for index in 0..4 {
+        if index == drop_at {
+          drop(handle.take());
+        }
+        renderer.render(&mut output, STEREO);
+        samples.extend_from_slice(&output.samples);
+        assert_eq!(mixer.active_voice_count(), usize::from(index < 3));
+      }
+      return samples;
+    };
+    let retained = run(4);
+    assert_eq!(run(0), retained);
+    assert_eq!(run(2), retained);
+
+    for looping in [false, true] {
+      let (mut mixer, mut renderer) =
+        AudioMixer::prepare(1, 48_000, 2).unwrap();
+      let mut handle = mixer.play(&source).unwrap().unwrap();
+      handle.set_looping(looping);
+      let mut output = TestAudioOutput::new(2, 128);
+      renderer.render(&mut output, STEREO);
+      handle.pause();
+      renderer.render(&mut output, STEREO);
+      assert_eq!(mixer.active_voice_count(), 1);
+      drop(handle);
+      renderer.render(&mut output, STEREO);
+      assert_eq!(mixer.active_voice_count(), 0);
+      assert!(output.samples.iter().all(|sample| *sample == 0.0));
+    }
+    return;
+  }
+
   /// Pause a slow left channel without interrupting the right channel.
   ///
   /// # Panics
@@ -836,7 +921,7 @@ mod tests {
     assert!(matches!(result, Err(AudioError::NoDefaultDevice)));
     assert!(storage.upgrade().is_none());
 
-    let (mut mixer, mut renderer) = AudioMixer::prepare(2, 48_000, 2).unwrap();
+    let (mut mixer, mut renderer) = AudioMixer::prepare(1, 48_000, 2).unwrap();
     assert_eq!(mixer.master_volume(), 1.0);
     mixer.set_master_volume(-1.0);
     assert_eq!(mixer.master_volume(), 0.0);
@@ -858,6 +943,7 @@ mod tests {
     first.play();
     assert!(first.is_stopped());
     assert_eq!((first.volume(), first.pitch()), (1.0, 1.0));
+    assert_eq!(mixer.active_voice_count(), 1);
     renderer.render(&mut output, STEREO);
     assert_eq!(mixer.active_voice_count(), 0);
 
@@ -865,6 +951,13 @@ mod tests {
     live.set_looping(true);
     first.stop();
     drop(first);
+    renderer.render(&mut output, STEREO);
+    assert!(live.is_playing());
+    assert_eq!(output.samples[256], 0.25);
+
+    let (mut mixer, mut renderer) = AudioMixer::prepare(2, 48_000, 2).unwrap();
+    let mut live = mixer.play(&source).unwrap().unwrap();
+    live.set_looping(true);
     renderer.render(&mut output, STEREO);
     let pending = mixer.play(&source).unwrap().unwrap();
     assert_eq!(mixer.active_voice_count(), 2);
