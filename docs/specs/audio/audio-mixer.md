@@ -3,13 +3,13 @@ title: "Real-Time Audio Mixer"
 document_id: "audio-mixer-2026-12-26"
 status: "living"
 created: "2026-12-26T00:04:22Z"
-last_updated: "2026-12-26T21:18:30Z"
-version: "0.2.2"
+last_updated: "2026-12-26T21:21:45Z"
+version: "0.2.3"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "d51f9382b9165a66e85bb8af0a169f5e4bec562d"
+repo_commit: "5a14d1f97ba11e970407471b5eefa44cf6726561"
 owners: ["lambda-sh"]
 reviewers: ["engine", "audio"]
 tags: ["spec", "audio", "mixer"]
@@ -101,21 +101,23 @@ reclaim retired storage <--------------- release finished slots
   sending commands to the context queue. The `AudioMixer` variant updates
   one voice's controls directly. A handle MUST retain its identity across
   slot reuse without keeping the device alive.
-- `AudioMixer` owns the [voice slot pool][mixer]. The callback owns the
-  cursors and fades. They share master gain, the start queue and occupancy
-  flags through `MixerSharedState`.
+- `AudioMixer` owns the [voice slot pool][mixer]. It queues a
+  `VoiceStartRequest` for each accepted play. The `MixerRenderer` owns
+  the cursors and fades. The pool and renderer share master gain, the
+  start queue and occupancy flags through `MixerSharedState`.
 - `lambda-rs-platform` owns device negotiation, stream lifetime and sample
   format conversion. Reuse the existing
   [callback adapter](../../../crates/lambda-rs/src/audio/devices/output.rs)
   and `AudioOutputWriter`. Vendor types stay behind this boundary.
 
-[`AudioContextBuilder::build_mixer`][context] calls [`AudioMixer::open`][mixer].
-`AudioMixer::prepare` first validates the configuration and allocates the
-`VoiceSlotPool` and renderer. The builder then calls
-`build_with_output_callback` to install the renderer and start the stream.
-The mixer stores the [output device](audio-devices.md) before the builder
-returns. [Offline tests and benchmarks][audit] call `prepare` directly
-and supply an in-memory writer.
+[`AudioContextBuilder::build_mixer`][context] calls
+[`AudioMixer::open_with_device`][mixer]. It first calls
+`prepare_without_device` to validate the configuration and allocate the
+voice slots and renderer. The builder then calls `build_with_output_callback`
+to install the renderer and start the stream. The mixer stores the
+[output device](audio-devices.md) before the builder returns.
+[Offline tests and benchmarks][audit] call `prepare_without_device`
+directly and supply an in-memory writer.
 
 ## Design
 
@@ -445,8 +447,8 @@ underruns requiring separate confirmation.
   count of occupied slots. [`simultaneous_voices`][mixer] mixed 32 copies
   of one buffer into the expected stereo frame.
 - [x] Each voice has its own cursor, pitch, gain, looping and transport.
-  [`independent_channels`][mixer] verified that pausing and resuming one
-  voice preserved the other voice's samples.
+  [`pause_preserves_independent_playheads`][mixer] verified that pausing
+  and resuming one voice preserved the other voice's samples.
 - [x] The [renderer][mixer] applies voice gain, sums, applies master gain
   and limits once. `final_gain_and_limiting` verified channel balance,
   cancellation and finite output.
@@ -454,14 +456,16 @@ underruns requiring separate confirmation.
   [`rejection_preserves_output`][mixer] matched an uninterrupted mix and
   retried successfully after retirement.
 - [x] Stopped and completed sounds release their slots after fading.
-  [`public_transport` and `retire_after_fade`][mixer] verified that an
-  expired handle cannot restart or affect a replacement.
-- [x] [`dropped_playback`][mixer] matched retained one-shots before and
-  during playback. Paused sounds and loops retired on drop. Mixer teardown
-  expired pending and active handles in `public_transport`.
+  [`mixer_setup_and_handle_lifetime` and `retire_after_fade`][mixer]
+  verified that expired handles cannot restart or affect a replacement.
+- [x] [`dropping_one_shot_and_paused_handles`][mixer] matched the output
+  of retained one-shots. Paused sounds and loops retired on drop. Mixer
+  teardown expired pending and active handles in
+  `mixer_setup_and_handle_lifetime`.
 - [x] The [builder tests](../../../crates/lambda-rs/tests/audio_mixer/mod.rs)
-  rejected invalid settings before device setup. [`admission`][mixer]
-  verified validation at capacity and rollback after publication failure.
+  rejected invalid settings before device setup.
+  [`voice_admission_and_queue_rollback`][mixer] verified validation at
+  capacity and rollback after publication failure.
 - [x] The [single-producer queue][queue] bounds intake. Independent
   controls passed [`mixer_concurrency`][mixer]. The [allocator audit][audit]
   measured zero callback allocations and frees with profiling off,
@@ -677,6 +681,7 @@ or completion, call `AudioMixer::play` again for a fresh handle.
 
 ## Changelog
 
+- 0.2.3 (2026-12-26) — Update internal setup, rendering and test names.
 - 0.2.2 (2026-12-26) — Group public signatures by type, document module
   exports and defaults, and separate the application example.
 - 0.2.1 (2026-12-26) — Clarify playback targets, device setup, bounded

@@ -59,12 +59,12 @@ pub struct AudioMixer {
 impl AudioMixer {
   /// Allocate the voice slots and renderer without opening a device.
   ///
-  /// [`Self::open`] uses this pair before starting the output stream.
+  /// [`Self::open_with_device`] uses this pair to start the output stream.
   /// Tests and benchmarks drive the same renderer with an in-memory writer.
   ///
   /// # Arguments
-  /// - `limit` - Simultaneous voices, 1 through 256.
-  /// - `rate` - Positive output rate in Hz.
+  /// - `max_voices` - Simultaneous voices, 1 through 256.
+  /// - `sample_rate` - Positive output rate in Hz.
   /// - `channels` - Output channel count, 1 through 8.
   ///
   /// # Returns
@@ -72,13 +72,13 @@ impl AudioMixer {
   ///
   /// # Errors
   /// Returns the invalid capacity, rate or channel count.
-  pub(super) fn prepare(
-    limit: usize,
-    rate: u32,
+  pub(super) fn prepare_without_device(
+    max_voices: usize,
+    sample_rate: u32,
     channels: u16,
-  ) -> Result<(Self, Renderer), AudioError> {
-    let pool = VoiceSlotPool::new(limit, rate, channels)?;
-    let renderer = Renderer::new(&pool);
+  ) -> Result<(Self, MixerRenderer), AudioError> {
+    let pool = VoiceSlotPool::new(max_voices, sample_rate, channels)?;
+    let renderer = MixerRenderer::new(&pool);
     return Ok((Self { device: None, pool }, renderer));
   }
 
@@ -89,8 +89,8 @@ impl AudioMixer {
   /// retains the device handle until drop.
   ///
   /// # Arguments
-  /// - `limit` - Maximum number of voices.
-  /// - `rate` - Output rate in Hz.
+  /// - `max_voices` - Maximum number of voices.
+  /// - `sample_rate` - Output rate in Hz.
   /// - `channels` - Samples per output frame.
   /// - `attach` - Transfers the renderer to the device on success.
   ///
@@ -99,13 +99,14 @@ impl AudioMixer {
   ///
   /// # Errors
   /// Propagates validation and device errors, discarding partial setup.
-  pub(super) fn open(
-    limit: usize,
-    rate: u32,
+  pub(super) fn open_with_device(
+    max_voices: usize,
+    sample_rate: u32,
     channels: u16,
-    attach: impl FnOnce(Renderer) -> Result<AudioOutputDevice, AudioError>,
+    attach: impl FnOnce(MixerRenderer) -> Result<AudioOutputDevice, AudioError>,
   ) -> Result<Self, AudioError> {
-    let (mut mixer, renderer) = Self::prepare(limit, rate, channels)?;
+    let (mut mixer, renderer) =
+      Self::prepare_without_device(max_voices, sample_rate, channels)?;
     mixer.device = Some(attach(renderer)?);
     return Ok(mixer);
   }
@@ -124,7 +125,7 @@ impl AudioMixer {
     &mut self,
     buffer: &SoundBuffer,
   ) -> Result<Option<SoundInstance>, AudioError> {
-    let handle = self.pool.play(buffer)?;
+    let handle = self.pool.queue_voice_start(buffer)?;
     return Ok(handle.map(SoundInstance::from_mixer_handle));
   }
 
@@ -165,7 +166,7 @@ impl Drop for AudioMixer {
 }
 
 /// Controls belong to one play, even after the slot has been reused.
-pub(super) struct Controls {
+pub(super) struct VoiceControls {
   /// Requested transport state, volume and pitch.
   pub(super) playback: PlaybackSharedState,
   /// Whether to wrap the cursor at the end of the source.
@@ -173,12 +174,12 @@ pub(super) struct Controls {
 }
 
 /// Application-side ownership of one voice's controls.
-pub(super) struct Handle(
+pub(super) struct VoiceHandle(
   /// Shared with this playback only. No sample or stream ownership.
-  pub(super) Arc<Controls>,
+  pub(super) Arc<VoiceControls>,
 );
 
-impl Drop for Handle {
+impl Drop for VoiceHandle {
   /// Let a playing one-shot finish, but end an unattended loop or pause.
   fn drop(&mut self) {
     if self.0.looping.load(Ordering::Acquire)
@@ -190,35 +191,35 @@ impl Drop for Handle {
   }
 }
 
-/// Complete start request with an application-side twin until retirement.
+/// A queued voice start. The pool retains a copy until slot reuse or drop.
 #[derive(Clone)]
-struct Start {
+struct VoiceStartRequest {
   /// Reserved index in both slot arrays.
   index: usize,
   /// Shared, immutable sample storage.
   buffer: SoundBuffer,
   /// Fresh state independent of the previous occupant.
-  controls: Arc<Controls>,
+  controls: Arc<VoiceControls>,
 }
 
 /// Master gain, queued starts and slot occupancy shared with the renderer.
-struct MixerSharedState<const CAPACITY: usize> {
+struct MixerSharedState<const QUEUE_CAPACITY: usize> {
   /// Master volume sampled once per output buffer.
   master: PlaybackSharedState,
   /// Only the mixer pushes. Only the render callback pops.
-  starts: CommandQueue<Start, CAPACITY>,
+  starts: CommandQueue<VoiceStartRequest, QUEUE_CAPACITY>,
   /// False once the callback has dropped every reference for this slot.
   occupied: Box<[AtomicBool]>,
 }
 
 /// Application-owned voice slots that retain samples until reuse or teardown.
-struct VoiceSlotPool<const CAPACITY: usize = PLAYBACK_COMMAND_CAPACITY> {
+struct VoiceSlotPool<const QUEUE_CAPACITY: usize = PLAYBACK_COMMAND_CAPACITY> {
   /// Retain one owner per slot so callback drops cannot free memory.
-  owners: Box<[Option<Start>]>,
+  owners: Box<[Option<VoiceStartRequest>]>,
   /// Mixer controls and slot coordination shared with the callback.
-  shared: Arc<MixerSharedState<CAPACITY>>,
+  shared: Arc<MixerSharedState<QUEUE_CAPACITY>>,
   /// Output rate in frames per second.
-  rate: u32,
+  sample_rate: u32,
   /// Interleaved samples per output frame.
   channels: u16,
 }
@@ -226,39 +227,40 @@ struct VoiceSlotPool<const CAPACITY: usize = PLAYBACK_COMMAND_CAPACITY> {
 /// Validate decoded metadata before inspecting slot availability.
 ///
 /// # Arguments
-/// - `samples` - Total interleaved sample count.
-/// - `actual` - Source frame rate and channel count.
-/// - `expected` - Configured frame rate and nonzero channel count.
+/// - `sample_count` - Total interleaved sample count.
+/// - `source_format` - Source frame rate and channel count.
+/// - `output_format` - Configured frame rate and nonzero channel count.
 ///
 /// # Returns
 /// Success when the input contains complete matching frames.
 ///
 /// # Errors
 /// Returns invalid data for empty, incomplete or mismatched input.
-fn validate(
-  samples: usize,
-  actual: (u32, u16),
-  expected: (u32, u16),
+fn validate_buffer_format(
+  sample_count: usize,
+  source_format: (u32, u16),
+  output_format: (u32, u16),
 ) -> Result<(), AudioError> {
-  if actual != expected
-    || samples == 0
-    || !samples.is_multiple_of(expected.1 as usize)
+  if source_format != output_format
+    || sample_count == 0
+    || !sample_count.is_multiple_of(output_format.1 as usize)
   {
     return Err(AudioError::InvalidData {
       details: format!(
-        "expected complete frames at {expected:?} (Hz, channels), got {samples} samples at {actual:?}"
+        "expected complete frames at {output_format:?} (Hz, channels), \
+         got {sample_count} samples at {source_format:?}"
       ),
     });
   }
   return Ok(());
 }
 
-impl<const CAPACITY: usize> VoiceSlotPool<CAPACITY> {
+impl<const QUEUE_CAPACITY: usize> VoiceSlotPool<QUEUE_CAPACITY> {
   /// Allocate all reservations before opening the stream.
   ///
   /// # Arguments
-  /// - `limit` - Concurrent voices, from 1 through 256.
-  /// - `rate` - Positive output frame rate in Hz.
+  /// - `max_voices` - Concurrent voices, from 1 through 256.
+  /// - `sample_rate` - Positive output frame rate in Hz.
   /// - `channels` - Output channel count, from 1 through 8.
   ///
   /// # Returns
@@ -266,14 +268,20 @@ impl<const CAPACITY: usize> VoiceSlotPool<CAPACITY> {
   ///
   /// # Errors
   /// Reports the invalid capacity, rate or channel count before allocation.
-  fn new(limit: usize, rate: u32, channels: u16) -> Result<Self, AudioError> {
-    if !(1..=256).contains(&limit) {
+  fn new(
+    max_voices: usize,
+    sample_rate: u32,
+    channels: u16,
+  ) -> Result<Self, AudioError> {
+    if !(1..=256).contains(&max_voices) {
       return Err(AudioError::InvalidData {
-        details: format!("requested {limit} voices, expected 1..=256"),
+        details: format!("requested {max_voices} voices, expected 1..=256"),
       });
     }
-    if rate == 0 {
-      return Err(AudioError::InvalidSampleRate { requested: rate });
+    if sample_rate == 0 {
+      return Err(AudioError::InvalidSampleRate {
+        requested: sample_rate,
+      });
     }
     if !(1..=MAX_PLAYBACK_CHANNELS).contains(&(channels as usize)) {
       return Err(AudioError::InvalidChannels {
@@ -282,13 +290,13 @@ impl<const CAPACITY: usize> VoiceSlotPool<CAPACITY> {
     }
 
     return Ok(Self {
-      owners: vec![None; limit].into_boxed_slice(),
+      owners: vec![None; max_voices].into_boxed_slice(),
       shared: Arc::new(MixerSharedState {
         master: PlaybackSharedState::new(),
         starts: CommandQueue::new(),
-        occupied: (0..limit).map(|_| AtomicBool::new(false)).collect(),
+        occupied: (0..max_voices).map(|_| AtomicBool::new(false)).collect(),
       }),
-      rate,
+      sample_rate,
       channels,
     });
   }
@@ -316,14 +324,14 @@ impl<const CAPACITY: usize> VoiceSlotPool<CAPACITY> {
   ///
   /// # Errors
   /// Rejects invalid data or rolls back a rejected queue publication.
-  fn play(
+  fn queue_voice_start(
     &mut self,
     buffer: &SoundBuffer,
-  ) -> Result<Option<Handle>, AudioError> {
-    validate(
+  ) -> Result<Option<VoiceHandle>, AudioError> {
+    validate_buffer_format(
       buffer.samples().len(),
       (buffer.sample_rate(), buffer.channels()),
-      (self.rate, self.channels),
+      (self.sample_rate, self.channels),
     )?;
     let Some(index) = self
       .shared
@@ -334,12 +342,12 @@ impl<const CAPACITY: usize> VoiceSlotPool<CAPACITY> {
       return Ok(None);
     };
 
-    let controls = Arc::new(Controls {
+    let controls = Arc::new(VoiceControls {
       playback: PlaybackSharedState::new(),
       looping: AtomicBool::new(false),
     });
     controls.playback.set_state(PlaybackState::Playing);
-    let start = Start {
+    let start = VoiceStartRequest {
       index,
       buffer: buffer.clone(),
       controls: controls.clone(),
@@ -354,7 +362,7 @@ impl<const CAPACITY: usize> VoiceSlotPool<CAPACITY> {
         details: "mixer start queue full, retry after callback progress".into(),
       });
     }
-    return Ok(Some(Handle(controls)));
+    return Ok(Some(VoiceHandle(controls)));
   }
 }
 
@@ -393,21 +401,21 @@ impl Voice {
     };
   }
 
-  /// Change direction only when a transition crosses the playing state.
+  /// Apply a transport change and redirect the gain ramp if needed.
   ///
   /// # Arguments
-  /// - `state` - Requested transport state. Stop is terminal.
-  fn transition(&mut self, state: PlaybackState) {
-    if self.state == state || self.state == PlaybackState::Stopped {
+  /// - `requested_state` - Requested transport state. Stop is terminal.
+  fn apply_transport_state(&mut self, requested_state: PlaybackState) {
+    if self.state == requested_state || self.state == PlaybackState::Stopped {
       return;
     }
 
-    if state == PlaybackState::Playing {
+    if requested_state == PlaybackState::Playing {
       self.gain.start(1.0, DEFAULT_GAIN_RAMP_FRAMES);
     } else if self.state == PlaybackState::Playing {
       self.gain.start(0.0, DEFAULT_GAIN_RAMP_FRAMES);
     }
-    self.state = state;
+    self.state = requested_state;
     return;
   }
 
@@ -418,7 +426,13 @@ impl Voice {
   /// - `volume` - Normalized linear voice gain.
   /// - `pitch` - Positive source frames per output frame.
   /// - `looping` - Whether interpolation and advancement wrap at the end.
-  fn mix(&mut self, frame: &mut [f64], volume: f64, pitch: f64, looping: bool) {
+  fn mix_into_frame(
+    &mut self,
+    frame: &mut [f64],
+    volume: f64,
+    pitch: f64,
+    looping: bool,
+  ) {
     let length = self.buffer.frames();
     if self.state == PlaybackState::Playing {
       let base = self.cursor as usize;
@@ -458,7 +472,7 @@ impl Voice {
       if looping {
         self.cursor %= length as f64;
       } else {
-        self.transition(PlaybackState::Stopped);
+        self.apply_transport_state(PlaybackState::Stopped);
       }
     }
     return;
@@ -466,18 +480,18 @@ impl Voice {
 }
 
 /// Callback-owned cursors and scratch storage allocated before playback.
-pub(super) struct Renderer {
+pub(super) struct MixerRenderer {
   /// The only consumer of the mixer start queue.
   shared: Arc<MixerSharedState<PLAYBACK_COMMAND_CAPACITY>>,
   /// Configured output rate and channels.
   format: (u32, u16),
   /// Persistent cursors paired with their unique playback identities.
-  slots: Vec<Option<(Voice, Arc<Controls>)>>,
+  slots: Vec<Option<(Voice, Arc<VoiceControls>)>>,
   /// Slot index, gain, pitch and loop flag in stable summation order.
   active: Vec<(usize, f64, f64, bool)>,
 }
 
-impl Renderer {
+impl MixerRenderer {
   /// Allocate callback storage for the configured capacity.
   ///
   /// # Arguments
@@ -486,17 +500,17 @@ impl Renderer {
   /// # Returns
   /// A silent renderer with space for every slot.
   fn new(pool: &VoiceSlotPool) -> Self {
-    let limit = pool.owners.len();
+    let max_voices = pool.owners.len();
     return Self {
       shared: pool.shared.clone(),
-      format: (pool.rate, pool.channels),
-      slots: (0..limit).map(|_| None).collect(),
-      active: Vec::with_capacity(limit),
+      format: (pool.sample_rate, pool.channels),
+      slots: (0..max_voices).map(|_| None).collect(),
+      active: Vec::with_capacity(max_voices),
     };
   }
 
   /// Admit a bounded batch and snapshot controls for the entire buffer.
-  fn prepare(&mut self) {
+  fn prepare_voices_for_buffer(&mut self) {
     let starts = &self.shared.starts;
     for _ in 0..starts.pending_command_count() {
       if let Some(start) = starts.pop() {
@@ -511,7 +525,7 @@ impl Renderer {
         continue;
       };
       let playback = &controls.playback;
-      voice.transition(playback.state());
+      voice.apply_transport_state(playback.state());
       if voice.state != PlaybackState::Paused || !voice.gain.is_silent() {
         self.active.push((
           index,
@@ -528,14 +542,14 @@ impl Renderer {
   ///
   /// # Arguments
   /// - `writer` - Device output for this callback.
-  /// - `info` - Negotiated format, checked before consuming starts.
+  /// - `callback_info` - Negotiated format, checked before consuming starts.
   pub(super) fn render(
     &mut self,
     writer: &mut dyn AudioOutputWriter,
-    info: AudioCallbackInfo,
+    callback_info: AudioCallbackInfo,
   ) {
-    if self.format != (info.sample_rate, info.channels)
-      || writer.channels() != info.channels
+    if self.format != (callback_info.sample_rate, callback_info.channels)
+      || writer.channels() != callback_info.channels
     {
       writer.clear();
       return;
@@ -544,14 +558,14 @@ impl Renderer {
       return;
     }
 
-    self.prepare();
+    self.prepare_voices_for_buffer();
     let master = f64::from(self.shared.master.master_volume());
     for index in 0..writer.frames() {
       let mut sums = [0.0; MAX_PLAYBACK_CHANNELS];
-      let frame = &mut sums[..info.channels as usize];
+      let frame = &mut sums[..callback_info.channels as usize];
       for &(slot, volume, pitch, looping) in &self.active {
         if let Some((voice, _)) = &mut self.slots[slot] {
-          voice.mix(frame, volume, pitch, looping);
+          voice.mix_into_frame(frame, volume, pitch, looping);
         }
       }
 
@@ -612,7 +626,7 @@ mod tests {
   ///
   /// # Panics
   /// Fails on invalid test input.
-  fn stereo(samples: &[f32]) -> SoundBuffer {
+  fn stereo_buffer(samples: &[f32]) -> SoundBuffer {
     return SoundBuffer::from_interleaved_samples_for_test(
       samples.to_vec(),
       48_000,
@@ -628,11 +642,11 @@ mod tests {
   #[test]
   fn simultaneous_voices() {
     let mut pool = VoiceSlotPool::new(32, 48_000, 2).unwrap();
-    let mut renderer = Renderer::new(&pool);
-    let source = stereo(&[1.0 / 64.0, -1.0 / 128.0]);
+    let mut renderer = MixerRenderer::new(&pool);
+    let source = stereo_buffer(&[1.0 / 64.0, -1.0 / 128.0]);
     let mut handles = Vec::new();
     for _ in 0..32 {
-      let handle = pool.play(&source).unwrap().unwrap();
+      let handle = pool.queue_voice_start(&source).unwrap().unwrap();
       handle.0.looping.store(true, Ordering::Release);
       handles.push(handle);
     }
@@ -644,14 +658,20 @@ mod tests {
 
     handles[0].0.playback.set_instance_volume(0.0);
     handles[1].0.playback.request_playing(false);
-    assert!(pool.play(&stereo(&[0.0; 2])).unwrap().is_none());
+    assert!(pool
+      .queue_voice_start(&stereo_buffer(&[0.0; 2]))
+      .unwrap()
+      .is_none());
     renderer.render(&mut output, STEREO);
     assert_eq!(output.samples[0], 31.0 / 64.0);
     assert_eq!(output.samples[256], 30.0 / 64.0);
     drop(handles.pop());
     renderer.render(&mut output, STEREO);
     assert_eq!(pool.occupied_slot_count(), 31);
-    assert!(pool.play(&stereo(&[0.0; 2])).unwrap().is_some());
+    assert!(pool
+      .queue_voice_start(&stereo_buffer(&[0.0; 2]))
+      .unwrap()
+      .is_some());
     return;
   }
 
@@ -661,10 +681,10 @@ mod tests {
   /// Fails if rejection changes any cursor, sample or reservation.
   #[test]
   fn rejection_preserves_output() {
-    let source = stereo(&[0.01, 0.0, 0.0, 0.01, 0.02, 0.01]);
+    let source = stereo_buffer(&[0.01, 0.0, 0.0, 0.01, 0.02, 0.01]);
     let run = |submit: bool| {
       let (mut mixer, mut renderer) =
-        AudioMixer::prepare(32, 48_000, 2).unwrap();
+        AudioMixer::prepare_without_device(32, 48_000, 2).unwrap();
       let mut handles = Vec::new();
       for _ in 0..32 {
         let mut handle = mixer.play(&source).unwrap().unwrap();
@@ -678,7 +698,7 @@ mod tests {
       if submit {
         assert!(mixer.play(&source).unwrap().is_none());
         assert!(matches!(
-          mixer.play(&voice(&[0.5]).buffer),
+          mixer.play(&mono_voice(&[0.5]).buffer),
           Err(AudioError::InvalidData { .. })
         ));
       }
@@ -700,11 +720,11 @@ mod tests {
   /// # Panics
   /// Fails on changed samples, early release or a leaked paused voice.
   #[test]
-  fn dropped_playback() {
-    let source = stereo(&[0.25; 600]);
+  fn dropping_one_shot_and_paused_handles() {
+    let source = stereo_buffer(&[0.25; 600]);
     let run = |drop_at| {
       let (mut mixer, mut renderer) =
-        AudioMixer::prepare(1, 48_000, 2).unwrap();
+        AudioMixer::prepare_without_device(1, 48_000, 2).unwrap();
       let mut handle = mixer.play(&source).unwrap();
       let mut output = TestAudioOutput::new(2, 113);
       let mut samples = Vec::new();
@@ -724,7 +744,7 @@ mod tests {
 
     for looping in [false, true] {
       let (mut mixer, mut renderer) =
-        AudioMixer::prepare(1, 48_000, 2).unwrap();
+        AudioMixer::prepare_without_device(1, 48_000, 2).unwrap();
       let mut handle = mixer.play(&source).unwrap().unwrap();
       handle.set_looping(looping);
       let mut output = TestAudioOutput::new(2, 128);
@@ -745,12 +765,15 @@ mod tests {
   /// # Panics
   /// Fails if a pitch or pause affects the other playback's position.
   #[test]
-  fn independent_channels() {
+  fn pause_preserves_independent_playheads() {
     let mut pool = VoiceSlotPool::new(2, 48_000, 2).unwrap();
-    let mut renderer = Renderer::new(&pool);
-    let left = pool.play(&stereo(&[0.0, 0.0, 0.5, 0.0])).unwrap().unwrap();
+    let mut renderer = MixerRenderer::new(&pool);
+    let left = pool
+      .queue_voice_start(&stereo_buffer(&[0.0, 0.0, 0.5, 0.0]))
+      .unwrap()
+      .unwrap();
     let right = pool
-      .play(&stereo(&[0.0, 0.25, 0.0, 0.5, 0.0, 0.75]))
+      .queue_voice_start(&stereo_buffer(&[0.0, 0.25, 0.0, 0.5, 0.0, 0.75]))
       .unwrap()
       .unwrap();
     left.0.looping.store(true, Ordering::Release);
@@ -777,11 +800,11 @@ mod tests {
   #[test]
   fn final_gain_and_limiting() {
     let mut pool = VoiceSlotPool::new(2, 48_000, 2).unwrap();
-    let mut renderer = Renderer::new(&pool);
+    let mut renderer = MixerRenderer::new(&pool);
     let mut output = TestAudioOutput::new(2, 132);
     let mut handles = Vec::new();
     for sign in [-1.0, 1.0] {
-      let source = stereo(&[
+      let source = stereo_buffer(&[
         0.75,
         0.375,
         f32::MAX * sign,
@@ -791,7 +814,7 @@ mod tests {
         0.5,
         -0.5,
       ]);
-      let handle = pool.play(&source).unwrap().unwrap();
+      let handle = pool.queue_voice_start(&source).unwrap().unwrap();
       handle.0.looping.store(true, Ordering::Release);
       handles.push(handle);
     }
@@ -818,14 +841,14 @@ mod tests {
   fn retire_after_fade() {
     for channels in [1, 8] {
       let mut pool = VoiceSlotPool::new(1, 48_000, channels).unwrap();
-      let mut renderer = Renderer::new(&pool);
+      let mut renderer = MixerRenderer::new(&pool);
       let source = SoundBuffer::from_interleaved_samples_for_test(
         vec![0.25; channels as usize * 129],
         48_000,
         channels,
       )
       .unwrap();
-      let old = pool.play(&source).unwrap().unwrap();
+      let old = pool.queue_voice_start(&source).unwrap().unwrap();
       let info = AudioCallbackInfo { channels, ..STEREO };
       let mut output = TestAudioOutput::new(channels, 129);
       output.samples.fill(1.0);
@@ -849,7 +872,7 @@ mod tests {
       renderer.render(&mut TestAudioOutput::new(channels, 1), info);
       assert_eq!(pool.occupied_slot_count(), 0);
 
-      drop(pool.play(&source).unwrap());
+      drop(pool.queue_voice_start(&source).unwrap());
       old.0.playback.set_instance_volume(0.0);
       drop(old);
       let mut tail = TestAudioOutput::new(channels, 2049);
@@ -868,9 +891,10 @@ mod tests {
   /// Fails if a completed sound revives or cross-talk changes the final mix.
   #[test]
   fn mixer_concurrency() {
-    let (mut mixer, mut renderer) = AudioMixer::prepare(3, 48_000, 2).unwrap();
-    let mut left = mixer.play(&stereo(&[0.5, 0.0])).unwrap().unwrap();
-    let mut right = mixer.play(&stereo(&[0.0, 0.25])).unwrap().unwrap();
+    let (mut mixer, mut renderer) =
+      AudioMixer::prepare_without_device(3, 48_000, 2).unwrap();
+    let mut left = mixer.play(&stereo_buffer(&[0.5, 0.0])).unwrap().unwrap();
+    let mut right = mixer.play(&stereo_buffer(&[0.0, 0.25])).unwrap().unwrap();
     left.set_looping(true);
     right.set_looping(true);
 
@@ -895,7 +919,7 @@ mod tests {
       start.wait();
       let mut previous: Option<SoundInstance> = None;
       for _ in 0..128 {
-        let next = mixer.play(&stereo(&[0.0; 2])).unwrap().unwrap();
+        let next = mixer.play(&stereo_buffer(&[0.0; 2])).unwrap().unwrap();
         if let Some(mut old) = previous.take() {
           old.play();
           old.stop();
@@ -920,22 +944,23 @@ mod tests {
   /// # Panics
   /// Fails on leaked setup storage, stale control or incorrect readback.
   #[test]
-  fn public_transport() {
+  fn mixer_setup_and_handle_lifetime() {
     let mut storage = std::sync::Weak::new();
-    let result = AudioMixer::open(2, 48_000, 2, |renderer| {
+    let result = AudioMixer::open_with_device(2, 48_000, 2, |renderer| {
       storage = Arc::downgrade(&renderer.shared);
       return Err(AudioError::NoDefaultDevice);
     });
     assert!(matches!(result, Err(AudioError::NoDefaultDevice)));
     assert!(storage.upgrade().is_none());
 
-    let (mut mixer, mut renderer) = AudioMixer::prepare(1, 48_000, 2).unwrap();
+    let (mut mixer, mut renderer) =
+      AudioMixer::prepare_without_device(1, 48_000, 2).unwrap();
     assert_eq!(mixer.master_volume(), 1.0);
     mixer.set_master_volume(-1.0);
     assert_eq!(mixer.master_volume(), 0.0);
     mixer.set_master_volume(f32::NAN);
     assert_eq!(mixer.master_volume(), 1.0);
-    let source = stereo(&[0.25; 2]);
+    let source = stereo_buffer(&[0.25; 2]);
     let mut first = mixer.play(&source).unwrap().unwrap();
     first.set_looping(true);
     first.set_volume(2.0);
@@ -963,7 +988,8 @@ mod tests {
     assert!(live.is_playing());
     assert_eq!(output.samples[256], 0.25);
 
-    let (mut mixer, mut renderer) = AudioMixer::prepare(2, 48_000, 2).unwrap();
+    let (mut mixer, mut renderer) =
+      AudioMixer::prepare_without_device(2, 48_000, 2).unwrap();
     let mut live = mixer.play(&source).unwrap().unwrap();
     live.set_looping(true);
     renderer.render(&mut output, STEREO);
@@ -980,18 +1006,18 @@ mod tests {
   /// # Panics
   /// Fails if a rejected request publishes any part of a voice.
   #[test]
-  fn admission() {
+  fn voice_admission_and_queue_rollback() {
     for (limit, accepted) in
       [(0, false), (1, true), (32, true), (256, true), (257, false)]
     {
       assert_eq!(VoiceSlotPool::<1>::new(limit, 48_000, 1).is_ok(), accepted);
     }
-    assert!(validate(3, (48_000, 2), (48_000, 2)).is_err());
+    assert!(validate_buffer_format(3, (48_000, 2), (48_000, 2)).is_err());
     let mut pool = VoiceSlotPool::<1>::new(2, 48_000, 1).unwrap();
-    let source = voice(&[0.5]).buffer;
-    let first = pool.play(&source).unwrap().unwrap();
+    let source = mono_voice(&[0.5]).buffer;
+    let first = pool.queue_voice_start(&source).unwrap().unwrap();
     assert!(matches!(
-      pool.play(&source),
+      pool.queue_voice_start(&source),
       Err(AudioError::Platform { .. })
     ));
     assert_eq!(pool.occupied_slot_count(), 1);
@@ -1000,9 +1026,9 @@ mod tests {
     assert_eq!(queued.buffer, source);
     assert!(Arc::ptr_eq(&queued.controls, &first.0));
 
-    let second = pool.play(&source).unwrap().unwrap();
+    let second = pool.queue_voice_start(&source).unwrap().unwrap();
     assert!(!Arc::ptr_eq(&second.0, &first.0));
-    assert!(pool.play(&source).unwrap().is_none());
+    assert!(pool.queue_voice_start(&source).unwrap().is_none());
     for (samples, rate, channels) in [
       (vec![], 48_000, 1),
       (vec![0.0], 1, 1),
@@ -1012,7 +1038,7 @@ mod tests {
         SoundBuffer::from_interleaved_samples_for_test(samples, rate, channels)
           .unwrap();
       assert!(matches!(
-        pool.play(&invalid),
+        pool.queue_voice_start(&invalid),
         Err(AudioError::InvalidData { .. })
       ));
     }
@@ -1030,7 +1056,10 @@ mod tests {
       [(false, false), (false, true), (true, false), (true, true)]
     {
       let mut pool = VoiceSlotPool::<1>::new(1, 48_000, 1).unwrap();
-      let handle = pool.play(&voice(&[0.5]).buffer).unwrap().unwrap();
+      let handle = pool
+        .queue_voice_start(&mono_voice(&[0.5]).buffer)
+        .unwrap()
+        .unwrap();
       let controls = handle.0.clone();
       let playback = &controls.playback;
       assert_eq!(playback.instance_volume(), 1.0);
@@ -1067,7 +1096,7 @@ mod tests {
   ///
   /// # Panics
   /// Fails if the fixture cannot be constructed.
-  fn voice(samples: &[f32]) -> Voice {
+  fn mono_voice(samples: &[f32]) -> Voice {
     return Voice::new(
       SoundBuffer::from_interleaved_samples_for_test(
         samples.to_vec(),
@@ -1084,18 +1113,18 @@ mod tests {
   /// Fails if advancement or the held final sample differs from the source.
   #[test]
   fn fractional_cursor_and_wrap() {
-    let mut sound = voice(&[0.0, 1.0]);
-    sound.mix(&mut [0.0], 0.0, 0.5, true);
+    let mut sound = mono_voice(&[0.0, 1.0]);
+    sound.mix_into_frame(&mut [0.0], 0.0, 0.5, true);
     let mut frame = [0.25];
-    sound.mix(&mut frame, 1.0, 2.0, true);
+    sound.mix_into_frame(&mut frame, 1.0, 2.0, true);
     assert_eq!(frame, [0.25 + 0.5 / 128.0]);
     assert_eq!(sound.cursor, 0.5);
 
-    sound.mix(&mut [0.0], 1.0, 11.0, true);
+    sound.mix_into_frame(&mut [0.0], 1.0, 11.0, true);
     assert_eq!(sound.cursor, 1.5);
-    sound.mix(&mut [0.0], 1.0, 2.0, true);
+    sound.mix_into_frame(&mut [0.0], 1.0, 2.0, true);
     assert_eq!(sound.last[0], 0.5);
-    sound.mix(&mut [0.0], 1.0, 0.5, false);
+    sound.mix_into_frame(&mut [0.0], 1.0, 0.5, false);
     assert_eq!(sound.last[0], 1.0);
     assert_eq!(sound.state, PlaybackState::Stopped);
     assert!(!sound.gain.is_silent());
@@ -1108,39 +1137,39 @@ mod tests {
   /// Fails on a missed ramp step, discontinuity or cursor change while paused.
   #[test]
   fn interrupted_ramps() {
-    let mut sound = voice(&[1.0, 1.0, 1.0]);
+    let mut sound = mono_voice(&[1.0, 1.0, 1.0]);
     for index in 0..128 {
       let mut frame = [0.0];
-      sound.mix(&mut frame, 1.0, 1.0, true);
+      sound.mix_into_frame(&mut frame, 1.0, 1.0, true);
       assert_eq!(frame, [f64::from(index) / 128.0]);
     }
 
-    sound.transition(PlaybackState::Paused);
+    sound.apply_transport_state(PlaybackState::Paused);
     for index in 0..37 {
       let mut frame = [0.0];
-      sound.mix(&mut frame, 1.0, 1.0, true);
+      sound.mix_into_frame(&mut frame, 1.0, 1.0, true);
       assert_eq!(frame, [1.0 - f64::from(index) / 128.0]);
     }
     assert_eq!(sound.cursor, 2.0);
 
-    sound.transition(PlaybackState::Playing);
+    sound.apply_transport_state(PlaybackState::Playing);
     let mut frame = [0.0];
-    sound.mix(&mut frame, 1.0, 1.0, true);
+    sound.mix_into_frame(&mut frame, 1.0, 1.0, true);
     assert_eq!(frame, [91.0 / 128.0]);
     assert_eq!(sound.cursor, 0.0);
 
-    sound.transition(PlaybackState::Stopped);
-    sound.transition(PlaybackState::Playing);
+    sound.apply_transport_state(PlaybackState::Stopped);
+    sound.apply_transport_state(PlaybackState::Playing);
     let level = f64::from(sound.gain.current);
     for index in 0..128 {
       let mut frame = [0.0];
-      sound.mix(&mut frame, 1.0, 1.0, true);
+      sound.mix_into_frame(&mut frame, 1.0, 1.0, true);
       assert_eq!(frame, [level * (1.0 - f64::from(index) / 128.0)]);
     }
     assert!(sound.gain.is_silent());
 
-    let mut silent = voice(&[0.0]);
-    silent.transition(PlaybackState::Stopped);
+    let mut silent = mono_voice(&[0.0]);
+    silent.apply_transport_state(PlaybackState::Stopped);
     assert!(silent.gain.is_silent());
     return;
   }

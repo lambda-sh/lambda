@@ -185,7 +185,7 @@ mod audited {
 
     let audit = || {
       let (mut mixer, mut renderer) =
-        AudioMixer::prepare(256, RATE, 2).unwrap();
+        AudioMixer::prepare_without_device(256, RATE, 2).unwrap();
       let mut output = Output([0.0; FRAMES * 2]);
       let mut callback = || {
         OPERATIONS.set(Some(0));
@@ -433,7 +433,8 @@ fn callback_overhead() {
 #[test]
 #[ignore = "32-voice release baseline with LAMBDA_AUDIO_BENCH and --exact"]
 fn mixer_callback_baseline() {
-  let (mut mixer, mut renderer) = AudioMixer::prepare(32, RATE, 2).unwrap();
+  let (mut mixer, mut renderer) =
+    AudioMixer::prepare_without_device(32, RATE, 2).unwrap();
   let buffer = SoundBuffer::from_interleaved_samples_for_test(
     vec![0.01, -0.02, 0.02, -0.01, 0.005, -0.005],
     RATE,

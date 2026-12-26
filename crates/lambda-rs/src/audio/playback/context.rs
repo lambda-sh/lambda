@@ -50,7 +50,7 @@ enum PlaybackTarget {
   AudioContext(Arc<PlaybackCommandQueue>, Arc<PlaybackSharedState>),
   /// The mixer gives each voice its own controls.
   #[cfg(feature = "audio-mixer")]
-  AudioMixer(super::mixer::Handle),
+  AudioMixer(super::mixer::VoiceHandle),
 }
 
 /// Controls one playback. Inactive handles ignore commands and report stopped.
@@ -74,7 +74,7 @@ impl SoundInstance {
   /// # Returns
   /// A handle that expires permanently after stop or completion.
   #[cfg(feature = "audio-mixer")]
-  pub(super) fn from_mixer_handle(handle: super::mixer::Handle) -> Self {
+  pub(super) fn from_mixer_handle(handle: super::mixer::VoiceHandle) -> Self {
     return Self {
       instance_id: 0,
       target: PlaybackTarget::AudioMixer(handle),
@@ -387,7 +387,7 @@ impl AudioContextBuilder {
       builder = builder.with_label(&label);
     }
 
-    return super::AudioMixer::open(
+    return super::AudioMixer::open_with_device(
       max_voices,
       rate,
       channels,
