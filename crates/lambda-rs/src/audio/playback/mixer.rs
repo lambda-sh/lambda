@@ -658,20 +658,15 @@ mod tests {
 
     handles[0].0.playback.set_instance_volume(0.0);
     handles[1].0.playback.request_playing(false);
-    assert!(pool
-      .queue_voice_start(&stereo_buffer(&[0.0; 2]))
-      .unwrap()
-      .is_none());
+    let effect = stereo_buffer(&[0.0; 2]);
+    assert!(pool.queue_voice_start(&effect).unwrap().is_none());
     renderer.render(&mut output, STEREO);
     assert_eq!(output.samples[0], 31.0 / 64.0);
     assert_eq!(output.samples[256], 30.0 / 64.0);
     drop(handles.pop());
     renderer.render(&mut output, STEREO);
     assert_eq!(pool.occupied_slot_count(), 31);
-    assert!(pool
-      .queue_voice_start(&stereo_buffer(&[0.0; 2]))
-      .unwrap()
-      .is_some());
+    assert!(pool.queue_voice_start(&effect).unwrap().is_some());
     return;
   }
 
