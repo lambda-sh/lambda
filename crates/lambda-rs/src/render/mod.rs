@@ -1212,7 +1212,10 @@ impl RenderContext {
       #[cfg(feature = "text-rendering")]
       text,
     } = resources;
-    rp_encoder.apply(viewport::Update::Reset(begin, initial_viewport))?;
+    rp_encoder.apply(viewport::ViewportScissorUpdate::Reset(
+      begin,
+      initial_viewport,
+    ))?;
     #[cfg(feature = "text-rendering")]
     let mut scissor = viewport::ScissorRect::from(initial_viewport);
     #[cfg(feature = "text-rendering")]

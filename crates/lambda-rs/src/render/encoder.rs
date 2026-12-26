@@ -57,8 +57,8 @@ use super::{
   validation,
   viewport::{
     ScissorRect,
-    Update,
     Viewport,
+    ViewportScissorUpdate,
   },
   RenderContext,
 };
@@ -631,12 +631,14 @@ impl<'pass> RenderPassEncoder<'pass> {
   /// Rejects invalid bounds or depth before issuing any setter.
   pub(super) fn apply(
     &mut self,
-    update: Update<'_>,
+    update: ViewportScissorUpdate<'_>,
   ) -> Result<Option<ScissorRect>, RenderPassError> {
     #[cfg(feature = "profiling-render-detail")]
     let _command = crate::profiling::render::operation(match update {
-      Update::Both(_) => "render.command.set_viewport_and_scissor",
-      Update::Scissor(_) => "render.command.set_scissor",
+      ViewportScissorUpdate::Both(_) => {
+        "render.command.set_viewport_and_scissor"
+      }
+      ViewportScissorUpdate::Scissor(_) => "render.command.set_scissor",
       _ => "render.command.set_viewport",
     });
     let (mapping, clip) = update.checked(self.size)?;
@@ -681,7 +683,9 @@ impl<'pass> RenderPassEncoder<'pass> {
     &mut self,
     viewport: &Viewport,
   ) -> Result<(), RenderPassError> {
-    return self.apply(Update::Viewport(viewport)).map(drop);
+    return self
+      .apply(ViewportScissorUpdate::Viewport(viewport))
+      .map(drop);
   }
 
   /// Replaces the clip without changing the pixel or depth mapping.
@@ -698,7 +702,7 @@ impl<'pass> RenderPassEncoder<'pass> {
     &mut self,
     rect: &ScissorRect,
   ) -> Result<(), RenderPassError> {
-    return self.apply(Update::Scissor(*rect)).map(drop);
+    return self.apply(ViewportScissorUpdate::Scissor(*rect)).map(drop);
   }
 
   /// Sets the mapping and resets the clip to its pixel bounds.
@@ -715,7 +719,7 @@ impl<'pass> RenderPassEncoder<'pass> {
     &mut self,
     viewport: &Viewport,
   ) -> Result<(), RenderPassError> {
-    return self.apply(Update::Both(viewport)).map(drop);
+    return self.apply(ViewportScissorUpdate::Both(viewport)).map(drop);
   }
 
   /// Restores the caller's scissor and forgets bindings replaced by text.
@@ -1354,9 +1358,9 @@ mod tests {
     exercise_triangle(|pass| {
       let view = ViewportBuilder::new().build(4, 4);
       for update in [
-        Update::Viewport(&view),
-        Update::Scissor((&view).into()),
-        Update::Both(&view),
+        ViewportScissorUpdate::Viewport(&view),
+        ViewportScissorUpdate::Scissor((&view).into()),
+        ViewportScissorUpdate::Both(&view),
       ] {
         let updates = [update; 1000];
         update.checked(pass.size).unwrap();

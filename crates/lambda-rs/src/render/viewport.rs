@@ -74,7 +74,7 @@ impl Viewport {
 
 /// One requested state change. Preserve the source for errors and timing.
 #[derive(Clone, Copy)]
-pub(super) enum Update<'a> {
+pub(super) enum ViewportScissorUpdate<'a> {
   /// Only the mapping changes.
   Viewport(&'a Viewport),
   /// Only the absolute clip changes.
@@ -85,7 +85,7 @@ pub(super) enum Update<'a> {
   Reset(&'static str, &'a Viewport),
 }
 
-impl<'a> Update<'a> {
+impl<'a> ViewportScissorUpdate<'a> {
   /// Validates the whole update before either change can take effect.
   ///
   /// # Arguments
@@ -202,8 +202,12 @@ mod tests {
       let mut view = ViewportBuilder::new().build(width, height);
       view.x = x;
       view.y = y;
-      let clip = Update::Scissor((&view).into());
-      for update in [Update::Viewport(&view), Update::Both(&view), clip] {
+      let clip = ViewportScissorUpdate::Scissor((&view).into());
+      for update in [
+        ViewportScissorUpdate::Viewport(&view),
+        ViewportScissorUpdate::Both(&view),
+        clip,
+      ] {
         assert_eq!(update.checked([64, 32]).is_ok(), valid);
       }
     }
@@ -229,8 +233,13 @@ mod tests {
     ] {
       view.min_depth = min;
       view.max_depth = max;
-      assert_eq!(Update::Viewport(&view).checked([1, 1]).is_ok(), valid);
-      let clip = Update::Scissor((&view).into());
+      assert_eq!(
+        ViewportScissorUpdate::Viewport(&view)
+          .checked([1, 1])
+          .is_ok(),
+        valid
+      );
+      let clip = ViewportScissorUpdate::Scissor((&view).into());
       assert!(clip.checked([1, 1]).is_ok());
     }
   }

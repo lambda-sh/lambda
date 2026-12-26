@@ -28,8 +28,8 @@ use std::ops::Range;
 
 use super::viewport::{
   ScissorRect,
-  Update,
   Viewport,
+  ViewportScissorUpdate,
 };
 
 /// Engine-level index format for indexed drawing.
@@ -168,11 +168,15 @@ impl RenderCommand {
   ///
   /// # Returns
   /// The requested rectangle change, or `None` for other commands.
-  pub(super) fn rectangle_update(&self) -> Option<Update<'_>> {
+  pub(super) fn rectangle_update(&self) -> Option<ViewportScissorUpdate<'_>> {
     return match self {
-      Self::SetViewport { viewport } => Some(Update::Viewport(viewport)),
-      Self::SetScissor { rect } => Some(Update::Scissor(*rect)),
-      Self::SetViewportAndScissor { viewport } => Some(Update::Both(viewport)),
+      Self::SetViewport { viewport } => {
+        Some(ViewportScissorUpdate::Viewport(viewport))
+      }
+      Self::SetScissor { rect } => Some(ViewportScissorUpdate::Scissor(*rect)),
+      Self::SetViewportAndScissor { viewport } => {
+        Some(ViewportScissorUpdate::Both(viewport))
+      }
       _ => None,
     };
   }
