@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-26T18:12:39Z"
-version: "0.1.88"
+last_updated: "2026-12-26T21:23:58Z"
+version: "0.1.90"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "ce665a73d35cf34c8b255c7326f2b329307f53a8"
+repo_commit: "becbbf4d9bb18c05a52502acd80c92c744b06fee"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -77,24 +77,31 @@ independently. Backend aliases add no per-frame validation or profiling.
     DirectX 11 backend.
 
 Audio
-- `audio` (umbrella, disabled by default): enables audio support by composing
-  granular audio features. This umbrella includes `audio-output-device` and
-  `audio-sound-buffer`, and `audio-playback`.
+
+- `audio` (umbrella, off in debug and release) includes
+  `audio-output-device`, `audio-sound-buffer`, `audio-playback` and `audio-mixer`.
+  The umbrella adds no independent runtime work.
+- `audio-sound-buffer` (umbrella, disabled by default) enables
+  `lambda::audio::SoundBuffer` loading APIs by composing the granular decode
+  features below. This umbrella has no runtime cost unless a sound file is
+  decoded and loaded into memory.
+- `audio-mixer` (granular, off in debug and release) enables
+  `audio-playback` and adds `lambda::audio::AudioMixer` for overlapping
+  sounds on one output stream. `AudioContextBuilder::build_mixer` allocates
+  a fixed voice pool. Callbacks scan the pool and mix active voices.
+  `AudioContext::play_sound` still replaces the current sound and incurs
+  no mixer work.
 - `audio-output-device` (granular, disabled by default): enables audio output
   device enumeration and callback-based audio output via `lambda::audio`. This
   feature enables `lambda-rs-platform/audio-device` internally. Expected
   runtime cost is proportional to the output callback workload and buffer size;
   no runtime cost is incurred unless an `AudioOutputDevice` is built and kept
   alive.
-- `audio-sound-buffer` (umbrella, disabled by default): enables
-  `lambda::audio::SoundBuffer` loading APIs by composing the granular decode
-  features below. This umbrella has no runtime cost unless a sound file is
-  decoded and loaded into memory.
 - `audio-playback` (granular, disabled by default): enables single-sound
   playback through an `AudioContext` with basic transport controls
   (`SoundInstance::{play,pause,stop}`), state queries, and looping. This
   feature composes `audio-output-device` and `audio-sound-buffer` and has no
-  runtime cost unless an `AudioContext` is built and kept alive.
+  runtime cost unless a context or mixer is built and kept alive.
 - `audio-sound-buffer-wav` (granular, disabled by default): enables WAV decode
   support for `SoundBuffer`. This feature enables
   `lambda-rs-platform/audio-decode-wav` internally. Runtime cost is incurred at
@@ -1130,6 +1137,10 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.90 (2026-12-26) — Add the audio mixer to the audio umbrella and
+  document its behavior and cost.
+- 0.1.89 (2026-12-26) — Describe the proposed audio mixer, its runtime
+  cost and the existing playback behavior it preserves.
 - 0.1.88 (2026-12-26) — Remove the slot check for the retired `SetScissors` command.
 - 0.1.87 (2026-12-26) — Clarify the remaining slot check for `SetScissors`.
 - 0.1.86 (2026-12-25) — Record the always-on viewport and scissor checks.

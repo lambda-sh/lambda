@@ -17,3 +17,8 @@ audio-sound-buffer = ["lambda-rs/audio-sound-buffer"]
 audio-sound-buffer-wav = ["lambda-rs/audio-sound-buffer-wav"]
 audio-sound-buffer-vorbis = ["lambda-rs/audio-sound-buffer-vorbis"]
 audio-playback = ["lambda-rs/audio-playback"]
+audio-mixer = ["lambda-rs/audio-mixer"]
+
+[[bin]]
+name = "audio_mixer"
+required-features = ["audio-mixer"]

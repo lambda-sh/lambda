@@ -3,13 +3,13 @@ title: "Specifications Index"
 document_id: "specs-index-2026-02-07"
 status: "living"
 created: "2026-02-07T00:00:00Z"
-last_updated: "2026-12-25T23:29:19Z"
-version: "0.1.13"
+last_updated: "2026-12-26T21:24:24Z"
+version: "0.1.14"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "e0b4e223598a8efd2ca9056cf6344a9c168220ae"
+repo_commit: "0f7ecf6da59a56156f5bd43203662d3acce788db"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["index", "specs", "docs"]
@@ -33,6 +33,7 @@ tags: ["index", "specs", "docs"]
 - Audio File Loading — [audio/audio-file-loading.md](audio/audio-file-loading.md)
 - Sound Playback and Transport Controls — [audio/sound-playback.md](audio/sound-playback.md)
 - Sound Instance Gain and Pitch Controls — [audio/sound-instance-gain-and-pitch.md](audio/sound-instance-gain-and-pitch.md)
+- Real-Time Audio Mixer — [audio/audio-mixer.md](audio/audio-mixer.md)
 
 ## Runtime / Events
 
@@ -53,6 +54,7 @@ tags: ["index", "specs", "docs"]
 
 ## Changelog
 
+- 0.1.14 (2026-12-26) — Index the real-time audio mixer specification.
 - 0.1.13 (2026-12-25) — Index the implemented viewport and scissor API.
 - 0.1.12 (2026-12-25) — Index the draft viewport and scissor specification.
 - 0.1.11 (2026-12-23) — Refresh dependency metadata for the graphics upgrade.

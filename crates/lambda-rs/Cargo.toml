@@ -146,13 +146,14 @@ input-mapping = []
 # ---------------------------------- AUDIO ------------------------------------
 
 # Umbrella features
-audio = ["audio-output-device", "audio-sound-buffer", "audio-playback"]
+audio = ["audio-output-device", "audio-sound-buffer", "audio-playback", "audio-mixer"]
 
 # Granular feature flags
 audio-output-device = ["lambda-rs-platform/audio-device"]
 audio-sound-buffer-wav = ["lambda-rs-platform/audio-decode-wav"]
 audio-sound-buffer-vorbis = ["lambda-rs-platform/audio-decode-vorbis"]
 audio-playback = ["audio-output-device", "audio-sound-buffer"]
+audio-mixer = ["audio-playback"]
 
 # Umbrella feature
 audio-sound-buffer = [

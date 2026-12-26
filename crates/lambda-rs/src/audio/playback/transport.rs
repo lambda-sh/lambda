@@ -79,6 +79,18 @@ impl<T, const CAPACITY: usize> CommandQueue<T, CAPACITY> {
     return Ok(());
   }
 
+  /// Snapshot the number of queued commands before the sole consumer drains.
+  ///
+  /// The mixer uses this count to defer later starts to the next callback.
+  ///
+  /// # Returns
+  /// The bounded count published before the tail load.
+  #[cfg(feature = "audio-mixer")]
+  pub(super) fn pending_command_count(&self) -> usize {
+    let head = self.head.load(Ordering::Relaxed);
+    return self.tail.load(Ordering::Acquire).wrapping_sub(head);
+  }
+
   /// Attempt to dequeue a value.
   ///
   /// # Returns
@@ -213,6 +225,26 @@ impl PlaybackSharedState {
     return playback_state_from_u8(value);
   }
 
+  /// Pause or resume a live voice without overwriting concurrent completion.
+  ///
+  /// # Arguments
+  /// - `playing` - Resume a paused voice when true, otherwise pause playback.
+  #[cfg(feature = "audio-mixer")]
+  pub(super) fn request_playing(&self, playing: bool) {
+    let (before, after) = if playing {
+      (PlaybackState::Paused, PlaybackState::Playing)
+    } else {
+      (PlaybackState::Playing, PlaybackState::Paused)
+    };
+    let _ = self.state.compare_exchange(
+      playback_state_to_u8(before),
+      playback_state_to_u8(after),
+      Ordering::AcqRel,
+      Ordering::Acquire,
+    );
+    return;
+  }
+
   /// Set the global/master volume.
   ///
   /// # Arguments
@@ -240,10 +272,6 @@ impl PlaybackSharedState {
   }
 
   /// Set the per-instance volume for the active playback slot.
-  ///
-  /// This is stored separately from master volume and is intended to model
-  /// `SoundInstance::set_volume` while the playback system supports only one
-  /// active sound at a time.
   ///
   /// # Arguments
   /// - `volume`: Instance volume where `1.0` is normal, `0.0` is silent, and
