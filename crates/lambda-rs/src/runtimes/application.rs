@@ -624,9 +624,6 @@ fn format_component_handler_failure(error: &String) -> String {
 /// - `listener_index`: Startup-built array of component indices by category.
 /// - `components`: Component stack addressed by those listener indices.
 /// - `report_error`: Callback for reporting handler or index failures.
-///
-/// # Returns
-/// Returns unit after dispatch completes or encounters an invalid index.
 fn dispatch_event(
   #[cfg(any(
     feature = "profiling-runtime-detail",
@@ -636,9 +633,86 @@ fn dispatch_event(
   event: &TranslatedEvent,
   listener_index: &[Vec<usize>; EVENT_CATEGORY_COUNT],
   components: &mut [Box<dyn Component<ComponentResult, String>>],
-  mut report_error: impl FnMut(String),
+  report_error: impl FnMut(String),
 ) {
   let mask = event.event.mask();
+  dispatch_listeners(
+    #[cfg(any(
+      feature = "profiling-runtime-detail",
+      feature = "profiling-render-detail"
+    ))]
+    profiler,
+    mask,
+    listener_index,
+    components,
+    |component| dispatch_event_to_component(event, mask, component),
+    report_error,
+  );
+}
+
+/// Delivers a visibility report without changing the public event enum.
+///
+/// # Arguments
+/// - `profiler`: Optional owner of detailed listener measurements.
+/// - `hidden`: True for occlusion, false when it clears.
+/// - `listener_index`: Category subscriptions captured at startup.
+/// - `components`: Live components in stack order.
+/// - `report_error`: Receives each delivery failure.
+fn dispatch_occlusion(
+  #[cfg(any(
+    feature = "profiling-runtime-detail",
+    feature = "profiling-render-detail"
+  ))]
+  profiler: Option<&crate::profiling::Profiler>,
+  hidden: bool,
+  listener_index: &[Vec<usize>; EVENT_CATEGORY_COUNT],
+  components: &mut [Box<dyn Component<ComponentResult, String>>],
+  report_error: impl FnMut(String),
+) {
+  dispatch_listeners(
+    #[cfg(any(
+      feature = "profiling-runtime-detail",
+      feature = "profiling-render-detail"
+    ))]
+    profiler,
+    EventMask::WINDOW,
+    listener_index,
+    components,
+    |component| {
+      if !component.event_mask().contains(EventMask::WINDOW) {
+        return Ok(());
+      }
+      return component
+        .on_window_occlusion_changed(hidden)
+        .map_err(|error| format_component_handler_failure(&error));
+    },
+    report_error,
+  );
+}
+
+/// Visits indexed subscribers and preserves per-listener profiling.
+///
+/// # Arguments
+/// - `profiler`: Optional owner of detailed listener measurements.
+/// - `mask`: Single event category identifying the subscriber list.
+/// - `listener_index`: Subscriber indices in stack order.
+/// - `components`: Stack addressed by the subscriber indices.
+/// - `notify`: Calls one handler and returns any diagnostic.
+/// - `report_error`: Receives index errors and individual handler failures.
+fn dispatch_listeners(
+  #[cfg(any(
+    feature = "profiling-runtime-detail",
+    feature = "profiling-render-detail"
+  ))]
+  profiler: Option<&crate::profiling::Profiler>,
+  mask: EventMask,
+  listener_index: &[Vec<usize>; EVENT_CATEGORY_COUNT],
+  components: &mut [Box<dyn Component<ComponentResult, String>>],
+  mut notify: impl FnMut(
+    &mut dyn Component<ComponentResult, String>,
+  ) -> Result<(), String>,
+  mut report_error: impl FnMut(String),
+) {
   let bucket = match event_listener_bucket(mask) {
     Ok(bucket) => bucket,
     Err(error) => return report_error(error),
@@ -661,7 +735,7 @@ fn dispatch_event(
         "runtime.component.event",
         Some(index),
       );
-      dispatch_event_to_component(event, mask, component.as_mut())
+      notify(component.as_mut())
     };
     if let Err(error) = result {
       report_error(error);
@@ -1043,6 +1117,17 @@ impl ApplicationRuntime {
             WinitWindowEvent::CloseRequested => shutdown(),
             WinitWindowEvent::Occluded(hidden) => {
               presentation.set_occluded(hidden);
+              dispatch_occlusion(
+                #[cfg(any(
+                  feature = "profiling-runtime-detail",
+                  feature = "profiling-render-detail"
+                ))]
+                profiler.as_ref(),
+                hidden,
+                &listener_index,
+                &mut component_stack,
+                &mut report_error,
+              );
               None
             }
 
@@ -1569,6 +1654,8 @@ mod tests {
     component_event_count: u32,
     /// Whether the window callback should return a test error.
     fail_window: bool,
+    /// Delivery log shared by all listeners in a visibility test.
+    visibility: std::rc::Rc<std::cell::RefCell<Vec<(EventMask, bool)>>>,
   }
 
   impl Component<ComponentResult, String> for RecordingComponent {
@@ -1588,6 +1675,30 @@ mod tests {
 
     fn event_mask(&self) -> EventMask {
       return self.mask;
+    }
+
+    /// Records visibility in call order, including failing subscribers.
+    ///
+    /// # Arguments
+    /// - `occluded`: True when hidden, false when restored.
+    ///
+    /// # Returns
+    /// Success after recording the notification for a healthy listener.
+    ///
+    /// # Errors
+    /// Returns the configured window failure after recording delivery.
+    ///
+    /// # Panics
+    /// Panics if the test holds another borrow of the shared log.
+    fn on_window_occlusion_changed(
+      &mut self,
+      occluded: bool,
+    ) -> Result<(), String> {
+      self.visibility.borrow_mut().push((self.mask, occluded));
+      if self.fail_window {
+        return Err("occlusion failure".into());
+      }
+      return Ok(());
     }
 
     fn on_window_event(&mut self, _event: &WindowEvent) -> Result<(), String> {
@@ -1769,6 +1880,51 @@ mod tests {
     let error = event_listener_bucket(EventMask::WINDOW | EventMask::KEYBOARD)
       .unwrap_err();
     assert!(error.contains("Unsupported event mask"));
+  }
+
+  /// A failing window handler cannot hide notifications from later listeners.
+  ///
+  /// # Panics
+  /// Panics if subscriptions, order, visibility or diagnostics differ.
+  #[test]
+  fn occlusion_reaches_only_window_listeners_even_after_failure() {
+    let visibility = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let first = EventMask::WINDOW;
+    let last = EventMask::WINDOW | EventMask::MOUSE;
+    let mut components: Vec<Box<dyn Component<ComponentResult, String>>> =
+      Vec::new();
+    for mask in [first, EventMask::MOUSE, last] {
+      components.push(Box::new(RecordingComponent {
+        mask,
+        visibility: visibility.clone(),
+        fail_window: mask == first,
+        ..Default::default()
+      }));
+    }
+    let listeners = build_event_listener_index(&components);
+    let mut errors = Vec::new();
+    for hidden in [true, false] {
+      dispatch_occlusion(
+        #[cfg(any(
+          feature = "profiling-runtime-detail",
+          feature = "profiling-render-detail"
+        ))]
+        None,
+        hidden,
+        &listeners,
+        &mut components,
+        |error| errors.push(error),
+      );
+    }
+
+    assert_eq!(
+      *visibility.borrow(),
+      [(first, true), (last, true), (first, false), (last, false)]
+    );
+    assert_eq!(errors.len(), 2);
+    assert!(errors
+      .iter()
+      .all(|error| error.contains("occlusion failure")));
   }
 
   #[test]

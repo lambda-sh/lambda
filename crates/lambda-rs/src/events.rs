@@ -21,7 +21,7 @@ impl EventMask {
   /// Empty mask (no categories).
   pub const NONE: Self = EventMask(0);
 
-  /// Window events (`Events::Window { .. }`).
+  /// Window events and the component's window occlusion callback.
   pub const WINDOW: Self = EventMask(1 << 0);
 
   /// Keyboard events (`Events::Keyboard { .. }`).

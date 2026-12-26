@@ -262,9 +262,14 @@ impl SessionReader {
 
     let mut captures = Vec::new();
     let mut next = 0;
-    for number in 1..=expected.max(files.last().copied().unwrap_or(0)) {
+    let last_number = expected.max(files.last().copied().unwrap_or(0));
+    let mut available = files.iter().copied().peekable();
+
+    for number in 1..=last_number {
       let path = folder.join(format!("{number}.lps"));
-      if !files.contains(&number) {
+      // Keep the next file across gaps, but consume a match even if its
+      // contents fail validation so later files remain reachable.
+      if available.next_if_eq(&number).is_none() {
         issues.push(ReadError::new(&path, "gap: missing complete segment"));
         continue;
       }

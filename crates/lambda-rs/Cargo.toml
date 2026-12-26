@@ -4,9 +4,19 @@ description = "A framework for building cross platform graphics & compute applic
 version = "2023.1.30"
 edition = "2021"
 rust-version.workspace = true
+exclude = [
+  "/build.rs",
+  "/benches/text_rendering/",
+  "/tests/text_benchmark/",
+  "/tests/text_public/",
+  "/tests/support/fonts.rs",
+]
 license = "MIT"
 keywords = ["graphics", "compute"]
 repository = "https://github.com/lambda-sh/lambda"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(lambda_text_fixtures)"] }
 
 [lib]
 name = "lambda"
@@ -15,6 +25,11 @@ path = "src/lib.rs"
 [[bench]]
 name = "profiler_overhead"
 harness = false
+
+[[bench]]
+name = "text_rendering"
+harness = false
+required-features = ["text"]
 
 # Isolate the test global allocator from the rest of the integration suite.
 [[test]]
@@ -42,6 +57,10 @@ harness = false
 [[example]]
 name = "profile_level"
 required-features = ["profiling-allocations"]
+
+[[example]]
+name = "text_overlay"
+required-features = ["text-rendering"]
 
 [[test]]
 name = "profiling_totals"
@@ -88,6 +107,13 @@ with-wgpu-vulkan=["with-wgpu", "lambda-rs-platform/wgpu-with-vulkan"]
 with-wgpu-metal=["with-wgpu", "lambda-rs-platform/wgpu-with-metal"]
 with-wgpu-dx12=["with-wgpu", "lambda-rs-platform/wgpu-with-dx12"]
 with-wgpu-gl=["with-wgpu", "lambda-rs-platform/wgpu-with-gl"]
+
+# ---------------------------------- TEXT -------------------------------------
+
+text = ["text-layout", "text-rendering", "text-markup"]
+text-layout = ["lambda-rs-platform/text-shaping"]
+text-rendering = ["text-layout", "lambda-rs-platform/text-rasterization"]
+text-markup = ["text-layout"]
 
 # -------------------------------- PROFILING ----------------------------------
 

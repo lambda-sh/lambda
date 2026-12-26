@@ -4,8 +4,12 @@ description = "Platform implementations for lambda-rs"
 version = "2023.1.30"
 edition = "2021"
 rust-version.workspace = true
+exclude = ["/build.rs"]
 resolver = "2"
 license = "MIT"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(lambda_text_fixtures)"] }
 
 [lib]
 name = "lambda_platform"
@@ -31,6 +35,17 @@ symphonia = { version = "=0.5.5", optional = true, default-features = false, fea
   "pcm",
 ] }
 rapier2d = { version = "=0.32.0", optional = true }
+icu_segmenter = { version = "=2.4.0", optional = true, default-features = false, features = ["compiled_data"] }
+# Pin the baked grapheme tables and Thai dictionary independently of ICU's
+# compatible patch releases. Use the dictionary constructor without LSTM.
+icu_segmenter_data = { version = "=2.4.0", optional = true }
+unicode-bidi = { version = "=0.3.18", optional = true }
+language-tags = { version = "=0.3.2", optional = true }
+harfrust = { version = "=0.16.2", optional = true }
+read-fonts = { version = "=0.47.0", optional = true }
+# Share HarfRust's font model and draw unhinted outlines in design units.
+skrifa = { version = "=0.50.0", optional = true, default-features = false, features = ["std"] }
+ab_glyph_rasterizer = { version = "=0.1.10", optional = true }
 
 # Force windows crate to 0.62 to unify wgpu-hal and gpu-allocator dependencies.
 # Both crates support this version range, but Cargo may resolve to different
@@ -62,6 +77,20 @@ wgpu-with-vulkan = ["wgpu"]
 wgpu-with-metal = ["wgpu", "wgpu/metal"]
 wgpu-with-dx12 = ["wgpu", "wgpu/dx12"]
 wgpu-with-gl = ["wgpu", "wgpu/webgl"]
+
+# ---------------------------------- TEXT -------------------------------------
+
+text = ["text-shaping", "text-rasterization"]
+text-shaping = [
+  "dep:icu_segmenter",
+  "dep:icu_segmenter_data",
+  "dep:unicode-bidi",
+  "dep:language-tags",
+  "dep:harfrust",
+  "dep:read-fonts",
+  "dep:skrifa",
+]
+text-rasterization = ["text-shaping", "wgpu", "dep:ab_glyph_rasterizer"]
 
 # -------------------------------- PROFILING ----------------------------------
 

@@ -72,7 +72,25 @@ pub(super) fn map_color_row(
     },
   );
   assert!(graphics.submit_raw([encoder.finish()]));
+  return map_submitted_buffer(graphics, staging);
+}
 
+/// Maps a submitted copy after bounded device polling.
+///
+/// # Arguments
+/// - `graphics` - Device that owns the staging buffer.
+/// - `staging` - Unmapped readback buffer with an accepted copy submission.
+///
+/// # Returns
+/// A mapped view of the entire buffer. Drop the view before unmapping.
+///
+/// # Panics
+/// Fails the test on a polling timeout, failed callback or mapping error.
+fn map_submitted_buffer(
+  graphics: &Gpu,
+  staging: &wgpu::Buffer,
+) -> wgpu::BufferView {
+  let device = graphics.device();
   let (sender, receiver) = std::sync::mpsc::channel();
   staging.map_async(wgpu::MapMode::Read, .., move |result| {
     sender.send(result).unwrap()
@@ -225,5 +243,170 @@ fn immediate_writes_follow_the_bound_layout() {
   }
 
   drop(row);
+  staging.unmap();
+}
+
+/// Compares tightly packed single-channel queue writes with aligned buffer
+/// copies, checking every neighboring texel in the readback region.
+///
+/// # Panics
+/// Fails if a required adapter is unavailable, validation accepts a bad
+/// region, transfers lose their pending state or any readback byte differs.
+#[cfg(feature = "text-rasterization")]
+#[test]
+fn text_atlas_upload_preserves_gutters_and_tracks_transfers() {
+  use crate::wgpu::texture::Texture;
+
+  let instance = InstanceBuilder::new().build();
+  let graphics = match GpuBuilder::new().build(&instance, None) {
+    Ok(graphics) => graphics,
+    Err(GpuBuildError::AdapterUnavailable)
+      if !matches!(
+        std::env::var("LAMBDA_REQUIRE_GPU_ADAPTER").as_deref(),
+        Ok("1" | "true" | "TRUE")
+      ) =>
+    {
+      eprintln!("Skipping atlas readback without a GPU adapter");
+      return;
+    }
+    Err(error) => panic!("Cannot create atlas test device: {error:?}"),
+  };
+  let adapter = graphics.adapter().get_info();
+  eprintln!(
+    "Atlas readback on {} via {:?}",
+    adapter.name, adapter.backend
+  );
+  let page = Texture::text_atlas_page(&graphics).unwrap();
+  assert_eq!(page.raw().width(), 1024);
+  assert_eq!(page.raw().height(), 1024);
+  assert_eq!(page.raw().format(), wgpu::TextureFormat::R8Unorm);
+  assert!(!graphics.try_flush_pending_uploads().unwrap());
+
+  let pixels: Vec<u8> = (1..=39).collect();
+  let neighbor = [199; 39];
+  page
+    .write_text_region(&graphics, [16, 1], [13, 3], &neighbor)
+    .unwrap();
+  page
+    .write_text_region(&graphics, [1, 1], [13, 3], &pixels)
+    .unwrap();
+  page
+    .write_text_region(&graphics, [1023, 1023], [1, 1], &[255])
+    .unwrap();
+  assert!(graphics.try_flush_pending_uploads().unwrap());
+  assert!(!graphics.try_flush_pending_uploads().unwrap());
+
+  // An accepted invalid upload would replace an existing texel or leave
+  // pending work even if a later submission never displayed the damage.
+  for (origin, size, length) in [
+    ([1, 1], [0, 3], 0),
+    ([1, 1], [13, 0], 0),
+    ([1, 1], [13, 3], 38),
+    ([1, 1], [13, 3], 40),
+    ([1, 1], [13, 3], 768),
+    ([1012, 1], [13, 3], 39),
+    ([1, 1022], [13, 3], 39),
+    ([u32::MAX, 1], [13, 3], 39),
+    ([1, u32::MAX], [13, 3], 39),
+  ] {
+    assert!(page
+      .write_text_region(&graphics, origin, size, &vec![0; length])
+      .is_err());
+  }
+
+  let color = TextureBuilder::new_2d(TextureFormat::RGBA8_UNORM)
+    .with_size(16, 4)
+    .build(&graphics)
+    .unwrap();
+  let format = TextureFormat::from_wgpu(wgpu::TextureFormat::R8Unorm);
+  let read_only = TextureBuilder::new_2d(format)
+    .with_size(16, 4)
+    .with_usage(TextureUsages::TEXTURE_BINDING)
+    .build(&graphics)
+    .unwrap();
+  let volume = TextureBuilder::new_3d(format)
+    .with_size_3d(16, 4, 2)
+    .build(&graphics)
+    .unwrap();
+  for invalid in [color, read_only, volume] {
+    assert!(invalid
+      .write_text_region(&graphics, [1, 1], [13, 3], &pixels)
+      .is_err());
+  }
+  assert!(!graphics.try_flush_pending_uploads().unwrap());
+
+  // Copy the same glyph into a third slot through a padded upload buffer.
+  let device = graphics.device();
+  let upload = device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("text atlas reference"),
+    size: 3 * 256,
+    usage: wgpu::BufferUsages::COPY_SRC,
+    mapped_at_creation: true,
+  });
+  {
+    let mut mapped = upload.get_mapped_range_mut(..).unwrap();
+    for row in 0..3 {
+      mapped
+        .slice(row * 256..row * 256 + 13)
+        .copy_from_slice(&pixels[row * 13..row * 13 + 13]);
+    }
+  }
+  upload.unmap();
+
+  let staging = device.create_buffer(&wgpu::BufferDescriptor {
+    label: Some("text atlas readback"),
+    size: 5 * 256,
+    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+    mapped_at_creation: false,
+  });
+  let mut encoder = device.create_command_encoder(&Default::default());
+  encoder.copy_buffer_to_texture(
+    wgpu::TexelCopyBufferInfo {
+      buffer: &upload,
+      layout: wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(256),
+        rows_per_image: Some(3),
+      },
+    },
+    wgpu::TexelCopyTextureInfo {
+      origin: wgpu::Origin3d { x: 31, y: 1, z: 0 },
+      ..page.raw().as_image_copy()
+    },
+    wgpu::Extent3d {
+      width: 13,
+      height: 3,
+      depth_or_array_layers: 1,
+    },
+  );
+  encoder.copy_texture_to_buffer(
+    page.raw().as_image_copy(),
+    wgpu::TexelCopyBufferInfo {
+      buffer: &staging,
+      layout: wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(256),
+        rows_per_image: Some(5),
+      },
+    },
+    wgpu::Extent3d {
+      width: 45,
+      height: 5,
+      depth_or_array_layers: 1,
+    },
+  );
+  assert!(graphics.submit_raw([encoder.finish()]));
+  let data = map_submitted_buffer(&graphics, &staging);
+  for row in 0..5 {
+    let mut expected = [0; 45];
+    if (1..4).contains(&row) {
+      let source = &pixels[(row - 1) * 13..row * 13];
+      expected[1..14].copy_from_slice(source);
+      expected[16..29].fill(199);
+      expected[31..44].copy_from_slice(source);
+    }
+    assert_eq!(&data[row * 256..row * 256 + 45], &expected, "row {row}");
+  }
+  drop(data);
   staging.unmap();
 }

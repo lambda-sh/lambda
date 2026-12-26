@@ -11,9 +11,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  pages: write
-  id-token: write
 
 defaults:
   run:
@@ -28,20 +25,23 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           # Fetch enough history for diff against base branch
           fetch-depth: 0
           lfs: true
+          persist-credentials: false
 
       - name: Install the workspace Rust toolchain
         run: rustup toolchain install --no-self-update --component llvm-tools-preview
 
       - name: Cache cargo builds
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
 
       - name: Install Linux deps for winit/wgpu
         run: |
@@ -64,29 +64,23 @@ jobs:
 
       - name: Generate full coverage JSON
         run: |
-          cargo llvm-cov --workspace \
+          cargo llvm-cov --locked --workspace \
             --exclude lambda-demos-audio \
             --exclude lambda-demos-minimal \
             --exclude lambda-demos-profiler \
             --exclude lambda-demos-render \
-            --features lambda-rs/with-vulkan,lambda-rs/audio-output-device \
+            --features lambda-rs/with-vulkan,lambda-rs/audio-output-device,lambda-rs/text,lambda-rs-platform/text \
             --json \
             --output-path coverage.json
+          jq -e '.data[0].totals.lines.count > 0' coverage.json
 
       - name: Generate HTML coverage report
         run: |
-          cargo llvm-cov --workspace \
-            --exclude lambda-demos-audio \
-            --exclude lambda-demos-minimal \
-            --exclude lambda-demos-profiler \
-            --exclude lambda-demos-render \
-            --features lambda-rs/with-vulkan,lambda-rs/audio-output-device \
-            --html \
-            --output-dir coverage-html \
-            --no-run
+          cargo llvm-cov report --workspace --html --output-dir coverage-html
+          test -s coverage-html/html/index.html
 
       - name: Get changed files in PR
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         id: changed
         run: |
           # Use GitHub's provided base/head SHAs for accurate diff
@@ -106,21 +100,25 @@ jobs:
           pct=$(printf "%.2f" "$pct_raw")
           covered=$(jq -r '(.data[0].totals.lines.covered // 0)' coverage.json)
           total=$(jq -r '(.data[0].totals.lines.count // 0)' coverage.json)
-          echo "pct=$pct" >> "$GITHUB_OUTPUT"
-          echo "covered=$covered" >> "$GITHUB_OUTPUT"
-          echo "total=$total" >> "$GITHUB_OUTPUT"
+          {
+            echo "pct=$pct"
+            echo "covered=$covered"
+            echo "total=$total"
+          } >> "$GITHUB_OUTPUT"
 
           # Extract per-file coverage as JSON for changed files
           jq -r '.data[0].files[] | "\(.filename)|\(.summary.lines.percent // 0)|\(.summary.lines.covered // 0)|\(.summary.lines.count // 0)"' coverage.json > file_coverage.txt
 
       - name: Build PR coverage comment
-        if: github.event_name == 'pull_request'
-        id: comment
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
           CHANGED_FILES: ${{ steps.changed.outputs.files }}
           RUN_ID: ${{ github.run_id }}
           REPO: ${{ github.repository }}
           COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
+          TOTAL_PCT: ${{ steps.cov.outputs.pct }}
+          LINES_COVERED: ${{ steps.cov.outputs.covered }}
+          LINES_TOTAL: ${{ steps.cov.outputs.total }}
         run: |
           # Base URL for GitHub Pages coverage (from main branch)
           PAGES_BASE="https://lambda-sh.github.io/lambda/coverage"
@@ -139,8 +137,8 @@ jobs:
             echo ""
             echo "| Metric | Value |"
             echo "|--------|-------|"
-            echo "| **Total Line Coverage** | ${{ steps.cov.outputs.pct }}% |"
-            echo "| **Lines Covered** | ${{ steps.cov.outputs.covered }} / ${{ steps.cov.outputs.total }} |"
+            echo "| **Total Line Coverage** | ${TOTAL_PCT}% |"
+            echo "| **Lines Covered** | ${LINES_COVERED} / ${LINES_TOTAL} |"
             echo ""
 
             # Calculate coverage for changed files
@@ -163,7 +161,7 @@ jobs:
                   # Format percentage to 2 decimal places
                   file_pct_fmt=$(printf "%.2f" "$file_pct")
                   # Create HTML filename (replace / with path structure, add .html)
-                  html_file=$(echo "$file" | sed 's|/|/|g').html
+                  html_file="${file}.html"
                   echo "| [\`${file}\`](${PAGES_BASE}/${html_file}) | ${file_pct_fmt}% | ${file_covered}/${file_total} |"
                   pr_covered=$((pr_covered + file_covered))
                   pr_total=$((pr_total + file_total))
@@ -188,55 +186,68 @@ jobs:
             echo "<sub>Last updated: ${TIMESTAMP} · Commit: [\`${SHORT_SHA}\`](https://github.com/${REPO}/commit/${COMMIT_SHA})</sub>"
           } > comment_body.md
 
-          # Store as output (handle multiline)
-          {
-            echo "body<<EOF"
-            cat comment_body.md
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Find existing coverage comment
-        if: github.event_name == 'pull_request'
-        id: find_comment
-        uses: actions/github-script@v7
+      - name: Upload PR coverage comment
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          script: |
-            const { owner, repo } = context.repo;
-            const issue_number = context.issue.number;
+          name: coverage-pr-comment
+          path: comment_body.md
+          if-no-files-found: error
+          retention-days: 1
 
-            const comments = await github.rest.issues.listComments({
-              owner,
-              repo,
-              issue_number,
-            });
+      - name: Upload coverage HTML as artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-html-report
+          path: coverage-html/
+          retention-days: 30
 
-            const botComment = comments.data.find(comment =>
-              comment.user.type === 'Bot' &&
-              comment.body.includes('### ✅ Coverage Report')
-            );
+      - name: Upload coverage JSON as artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-json
+          path: coverage.json
+          retention-days: 30
 
-            return botComment ? botComment.id : null;
-          result-encoding: string
+  comment-coverage:
+    name: Publish PR coverage comment
+    needs: coverage
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Download PR coverage comment
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: coverage-pr-comment
 
       - name: Create or update PR comment
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const fs = require('fs');
             const body = fs.readFileSync('comment_body.md', 'utf8');
             const { owner, repo } = context.repo;
             const issue_number = context.issue.number;
-            const existingCommentId = ${{ steps.find_comment.outputs.result }};
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+            });
+            const existingComment = comments.find(comment =>
+              comment.user.type === 'Bot' &&
+              comment.body.includes('### ✅ Coverage Report')
+            );
 
-            if (existingCommentId) {
+            if (existingComment) {
               await github.rest.issues.updateComment({
                 owner,
                 repo,
-                comment_id: existingCommentId,
+                comment_id: existingComment.id,
                 body,
               });
-              console.log(`Updated existing comment ${existingCommentId}`);
             } else {
               await github.rest.issues.createComment({
                 owner,
@@ -244,22 +255,7 @@ jobs:
                 issue_number,
                 body,
               });
-              console.log('Created new coverage comment');
             }
-
-      - name: Upload coverage HTML as artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-html-report
-          path: coverage-html/
-          retention-days: 30
-
-      - name: Upload coverage JSON as artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-json
-          path: coverage.json
-          retention-days: 30
 
   # Deploy HTML report to GitHub Pages on pushes to main
   deploy-coverage:
@@ -267,6 +263,10 @@ jobs:
     needs: coverage
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
 
     environment:
       name: github-pages
@@ -274,19 +274,19 @@ jobs:
 
     steps:
       - name: Download coverage HTML artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: coverage-html-report
           path: coverage-html
 
       - name: Setup Pages
-        uses: actions/configure-pages@v4
+        uses: actions/configure-pages@1f0c5cde4bc74cd7e1254d0cb4de8d49e9068c7d # v4
 
       - name: Upload to GitHub Pages
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: coverage-html
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

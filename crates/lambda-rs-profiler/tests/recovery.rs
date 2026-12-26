@@ -9,6 +9,7 @@ use std::{
     Path,
     PathBuf,
   },
+  sync::Mutex,
 };
 
 use lambda_profiler::{
@@ -40,7 +41,7 @@ enum Fault {
   Limit(u64),
 }
 
-/// Three complete files and one tail always fit the writer queue.
+/// Record three complete files and one tail within the writer queue limit.
 ///
 /// # Arguments
 /// - `root` - Temporary location for the recovery fixture.
@@ -50,11 +51,16 @@ enum Fault {
 /// The expected session directory, live snapshots and finalization result.
 ///
 /// # Panics
-/// If the fixture cannot prepare the failure or submit the test workload.
+/// If a previous recording panicked, setup fails or the workload is rejected.
 fn capture(
   root: &Path,
   fault: Fault,
 ) -> (PathBuf, Snapshots, Result<PathBuf, SessionError>) {
+  // Only one manual recording can be active in this process. Recovery
+  // itself can proceed concurrently in separate directories.
+  static RECORDING: Mutex<()> = Mutex::new(());
+  let _recording = RECORDING.lock().unwrap();
+
   let snapshots = Snapshots::default();
   let session = ManualSession::start_publishing(
     ManualConfig {
@@ -99,6 +105,77 @@ fn capture(
 
   drop(producer);
   return (directory, snapshots, session.stop().wait());
+}
+
+/// Recover a valid file beyond a stale checkpoint after two missing files.
+///
+/// # Panics
+/// If fixture setup fails, the scan skips the last file or gaps lose order.
+#[test]
+fn consecutive_gaps_before_an_unindexed_segment() {
+  let root = std::env::temp_dir()
+    .join(format!("lambda-recovery-gaps-{}", std::process::id()));
+  let (path, _, result) = capture(&root, Fault::None);
+  result.unwrap();
+
+  let mut checkpoint = SessionReader::open(&path).unwrap().index().clone();
+  checkpoint.captures.truncate(2);
+  fs::write(
+    path.join("index.json"),
+    serde_json::to_vec(&checkpoint).unwrap(),
+  )
+  .unwrap();
+  fs::remove_file(path.join("summary.json")).unwrap();
+  let segments = path.join("segments");
+  fs::remove_file(segments.join("2.lps")).unwrap();
+  fs::remove_file(segments.join("3.lps")).unwrap();
+
+  let recovered = SessionReader::recover(&path).unwrap();
+  assert_eq!(recovered.index().captures.len(), 2);
+  assert_eq!(recovered.frame(FrameId(1)).unwrap().events.len(), 1);
+  assert_eq!(recovered.frame(FrameId(7)).unwrap().events.len(), 1);
+
+  let gaps: Vec<_> = recovered
+    .issues()
+    .iter()
+    .filter(|issue| issue.path.starts_with(&segments))
+    .map(|issue| (issue.path.clone(), issue.reason.as_str()))
+    .collect();
+  assert_eq!(
+    gaps,
+    [
+      (segments.join("2.lps"), "gap: missing complete segment"),
+      (segments.join("3.lps"), "gap: missing complete segment"),
+      (segments.join("4.lps"), "gap: missing records [2, 6)"),
+    ]
+  );
+  fs::remove_dir_all(root).unwrap();
+}
+
+/// Report every missing checkpoint entry after the inventory runs out.
+///
+/// # Panics
+/// If setup fails, a missing file is overlooked or a lost capture survives.
+#[test]
+fn trailing_gaps_and_empty_inventory() {
+  let root = std::env::temp_dir()
+    .join(format!("lambda-recovery-tail-{}", std::process::id()));
+  let (path, _, result) = capture(&root, Fault::None);
+  result.unwrap();
+  let segments = path.join("segments");
+
+  for remaining in (0..4).rev() {
+    fs::remove_file(segments.join(format!("{}.lps", remaining + 1))).unwrap();
+
+    let recovered = SessionReader::recover(&path).unwrap();
+    assert_eq!(recovered.index().captures.len(), remaining);
+    assert_eq!(recovered.issues().len(), 4 - remaining);
+    for (issue, number) in recovered.issues().iter().zip(remaining + 1..=4) {
+      assert_eq!(issue.path, segments.join(format!("{number}.lps")));
+      assert_eq!(issue.reason, "gap: missing complete segment");
+    }
+  }
+  fs::remove_dir_all(root).unwrap();
 }
 
 /// A failed write must preserve cumulative aggregates and every published
