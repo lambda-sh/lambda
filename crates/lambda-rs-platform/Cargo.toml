@@ -41,6 +41,11 @@ windows = "0.62"
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { version = "0.2", optional = true }
 
+# Match the browser entropy and clock backends used by our dependencies.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+web-time = "1.1"
+
 [features]
 default = ["wgpu", "shader-backend-naga"]
 

@@ -1,13 +1,17 @@
 //! Create desktop windows on the active loop and forward native events.
 
-use std::{
-  sync::Arc,
-  time::{
-    Duration,
-    Instant,
-  },
+use std::sync::Arc;
+#[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+use std::time::{
+  Duration,
+  Instant,
 };
 
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+use web_time::{
+  Duration,
+  Instant,
+};
 use winit::{
   dpi::{
     LogicalSize,
