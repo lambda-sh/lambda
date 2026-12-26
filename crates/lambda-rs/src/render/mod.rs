@@ -1241,7 +1241,6 @@ impl RenderContext {
         RenderCommand::SetViewport { .. }
         | RenderCommand::SetViewportAndScissor { .. }
         | RenderCommand::SetScissor { .. }
-        | RenderCommand::SetViewports { .. }
         | RenderCommand::SetScissors { .. } => {
           if let Some(update) = cmd.rectangle_update(rp_encoder.size)? {
             let _replacement = rp_encoder.apply(update)?;
@@ -1847,10 +1846,6 @@ mod tests {
         RenderCommand::SetViewportAndScissor {
           viewport: viewport.clone(),
         },
-        RenderCommand::SetViewports {
-          start_at: 0,
-          viewports: vec![viewport.clone()],
-        },
         RenderCommand::SetScissors {
           start_at: 0,
           viewports: vec![viewport],
@@ -1938,7 +1933,6 @@ mod tests {
           "render.command.set_viewport",
           "render.command.set_scissor",
           "render.command.set_viewport_and_scissor",
-          "render.command.set_viewport",
           "render.command.set_scissor",
           "render.command.draw",
           "render.command.draw_indexed",

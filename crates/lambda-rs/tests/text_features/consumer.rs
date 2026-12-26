@@ -24,7 +24,6 @@ fn draws_text(command: &lambda::render::command::RenderCommand) -> bool {
     SetViewport { .. }
     | SetScissor { .. }
     | SetViewportAndScissor { .. }
-    | SetViewports { .. }
     | SetScissors { .. }
     | SetPipeline { .. }
     | BeginRenderPass { .. }

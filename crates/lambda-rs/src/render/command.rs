@@ -5,8 +5,8 @@
 //! pass explicitly. Resource and pipeline handles referenced by the commands
 //! MUST have been attached to the active `RenderContext`.
 //!
-//! Replace `SetViewports` with a paired reset. Use `SetViewport` to move
-//! the mapping while retaining the current clip.
+//! Use `SetViewportAndScissor` to reset both rectangles. Use `SetViewport`
+//! to move the mapping while retaining the current clip.
 //!
 //! ```
 //! use lambda::render::{command::RenderCommand::*, viewport::ViewportBuilder};
@@ -82,14 +82,6 @@ pub enum RenderCommand {
   SetViewportAndScissor {
     /// Mapping whose pixel bounds become the new clip.
     viewport: Viewport,
-  },
-  /// Set both rectangles from one legacy viewport.
-  #[deprecated(note = "Use SetViewportAndScissor to reset clipping")]
-  SetViewports {
-    /// Only slot zero is supported.
-    start_at: u32,
-    /// Exactly one viewport.
-    viewports: Vec<Viewport>,
   },
   /// Replace only the clip, ignoring any supplied depths.
   #[deprecated(note = "Use SetScissor with ScissorRect::from(&viewport)")]
@@ -191,7 +183,7 @@ impl RenderCommand {
   /// A borrowed update, or `None` for other commands.
   ///
   /// # Errors
-  /// Rejects unsupported slots and counts before examining an entry.
+  /// Rejects unsupported `SetScissors` slots and counts before reading a clip.
   #[allow(deprecated)]
   pub(super) fn rectangle_update(
     &self,
@@ -201,31 +193,19 @@ impl RenderCommand {
       Self::SetViewport { viewport } => Update::Viewport(viewport),
       Self::SetScissor { rect } => Update::Scissor("SetScissor", *rect),
       Self::SetViewportAndScissor { viewport } => Update::Both(viewport),
-      Self::SetViewports {
-        start_at,
-        viewports,
-      }
-      | Self::SetScissors {
+      Self::SetScissors {
         start_at,
         viewports,
       } => {
-        let paired = matches!(self, Self::SetViewports { .. });
-        let name = if paired {
-          "SetViewports"
-        } else {
-          "SetScissors"
-        };
+        let name = "SetScissors";
         let (0, [view]) = (*start_at, viewports.as_slice()) else {
           return Err(RenderPassError::Validation(format!(
             "{name}: slot {start_at}, count {} on {}x{} requires slot 0 and count 1",
             viewports.len(), size[0], size[1]
           )));
         };
-        if paired {
-          Update::Reset(name, view)
-        } else {
-          Update::Scissor(name, view.into())
-        }
+
+        Update::Scissor(name, view.into())
       }
       _ => return Ok(None),
     };
@@ -237,42 +217,35 @@ impl RenderCommand {
 mod tests {
   use super::*;
 
-  /// Checks shape precedence and legacy effects even with invalid depth.
+  /// Checks that one legacy scissor at slot zero changes only the clip.
   ///
   /// # Panics
-  /// Fails if legacy state, ignored depths or diagnostics change.
+  /// Fails if the command reads depth, changes the mapping or accepts an
+  /// unsupported slot or count without the expected diagnostic.
   #[test]
   #[allow(deprecated)]
-  fn legacy_slot_zero_only() {
-    let mut view = super::super::viewport::ViewportBuilder::new().build(8, 8);
+  fn legacy_scissors_require_one_entry_at_slot_zero() {
+    let mut viewport =
+      super::super::viewport::ViewportBuilder::new().build(8, 8);
+    viewport.min_depth = f32::NAN;
+
     for start_at in 0..=1 {
       for count in 0..=2 {
-        let valid = start_at == 0 && count == 1;
-        for paired in [true, false] {
-          view.min_depth = if valid && paired { 0.0 } else { f32::NAN };
-          let viewports = vec![view.clone(); count];
-          let command = if paired {
-            RenderCommand::SetViewports {
-              start_at,
-              viewports,
-            }
-          } else {
-            RenderCommand::SetScissors {
-              start_at,
-              viewports,
-            }
-          };
-          let result = command.rectangle_update([8, 8]);
-          if valid {
-            let (mapping, clip) =
-              result.unwrap().unwrap().checked([8, 8]).unwrap();
-            assert_eq!(mapping, paired.then_some(&view));
-            assert_eq!(clip, Some((&view).into()));
-          } else {
-            let message = result.err().unwrap().to_string();
-            let shape = format!("slot {start_at}, count {count}");
-            assert!(message.contains(&shape), "{message}");
-          }
+        let command = RenderCommand::SetScissors {
+          start_at,
+          viewports: vec![viewport.clone(); count],
+        };
+        let result = command.rectangle_update([8, 8]);
+
+        if start_at == 0 && count == 1 {
+          let (mapping, clip) =
+            result.unwrap().unwrap().checked([8, 8]).unwrap();
+          assert_eq!(mapping, None);
+          assert_eq!(clip, Some((&viewport).into()));
+        } else {
+          let message = result.err().unwrap().to_string();
+          let shape = format!("SetScissors: slot {start_at}, count {count}");
+          assert!(message.contains(&shape), "{message}");
         }
       }
     }

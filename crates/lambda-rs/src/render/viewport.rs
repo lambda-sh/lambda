@@ -81,7 +81,7 @@ pub(super) enum Update<'a> {
   Scissor(&'static str, ScissorRect),
   /// An explicit combined command changes both.
   Both(&'a Viewport),
-  /// Pass initialization or a legacy operation also resets the clip.
+  /// The named pass command initializes the mapping and matching clip.
   Reset(&'static str, &'a Viewport),
 }
 
