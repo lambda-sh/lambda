@@ -9,6 +9,8 @@ use std::{
 };
 
 use super::*;
+#[cfg(feature = "audio-mixer")]
+use crate::audio::AudioMixer;
 #[cfg(feature = "profiling-audio")]
 use crate::profiling::SnapshotWindow;
 use crate::{
@@ -27,6 +29,13 @@ use crate::{
 
 const FRAMES: usize = 480;
 const RATE: u32 = 48_000;
+
+/// Native-equivalent metadata for the in-memory writer.
+const FORMAT: AudioCallbackInfo = AudioCallbackInfo {
+  sample_rate: RATE,
+  channels: 2,
+  sample_format: AudioSampleFormat::F32,
+};
 
 /// Fixed stereo output buffer with two samples per callback frame.
 struct Output([f32; FRAMES * 2]);
@@ -93,12 +102,7 @@ fn render(
   controller: &mut PlaybackController<PLAYBACK_COMMAND_CAPACITY>,
   output: &mut Output,
 ) {
-  let info = AudioCallbackInfo {
-    sample_rate: RATE,
-    channels: 2,
-    sample_format: AudioSampleFormat::F32,
-  };
-  write_output(output, info, |writer, _| controller.render(writer));
+  write_output(output, FORMAT, |writer, _| controller.render(writer));
 }
 
 /// Verify replacement and restart through the real context and callback.
@@ -141,18 +145,125 @@ fn context_replaces_and_restarts_the_current_sound() {
   return;
 }
 
-#[cfg(feature = "profiling-audio")]
+#[cfg(any(feature = "profiling-audio", feature = "audio-mixer"))]
 mod audited {
   use std::process::Command;
 
   use super::*;
-  use crate::{
-    allocation_audit::OPERATIONS,
-    profiling::audio::callback::Callback,
-  };
+  use crate::allocation_audit::OPERATIONS;
+  #[cfg(feature = "profiling-audio")]
+  use crate::profiling::audio::callback::Callback;
+
+  /// Audit every callback phase after releasing the caller's sample owners.
+  ///
+  /// # Panics
+  /// Fails on heap traffic, incomplete retirement or a missing child check.
+  #[cfg(feature = "audio-mixer")]
+  #[test]
+  fn mixer_allocation() {
+    const CHILD: &str = "LAMBDA_AUDIO_PROBE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+      let output = Command::new(std::env::current_exe().unwrap())
+        .args(["mixer_allocation", "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+      assert!(
+        output.status.success()
+          && String::from_utf8_lossy(&output.stdout).contains("verified mixer"),
+        "{output:?}"
+      );
+      return;
+    }
+
+    OPERATIONS.set(Some(0));
+    drop(black_box(Box::new(1_u32)));
+    assert_eq!(OPERATIONS.replace(None), Some(2));
+
+    let audit = || {
+      let (mut mixer, mut renderer) =
+        AudioMixer::prepare(256, RATE, 2).unwrap();
+      let mut output = Output([0.0; FRAMES * 2]);
+      let mut callback = || {
+        OPERATIONS.set(Some(0));
+        write_output(&mut output, FORMAT, |writer, info| {
+          renderer.render(writer, info)
+        });
+        assert_eq!(OPERATIONS.replace(None), Some(0));
+      };
+
+      let buffer =
+        SoundBuffer::from_interleaved_samples_for_test(vec![0.25; 4], RATE, 2)
+          .unwrap();
+      let mut held = mixer.play(&buffer).unwrap().unwrap();
+      held.set_looping(true);
+      for index in 1..256 {
+        let mut sound = mixer.play(&buffer).unwrap().unwrap();
+        if index == 1 {
+          sound.pause();
+        }
+      }
+      drop(buffer);
+      assert_eq!(mixer.active_voice_count(), 256);
+      callback();
+      callback();
+      assert_eq!(mixer.active_voice_count(), 1);
+      held.pause();
+      callback();
+      // Audit the fully silent paused state separately from its fade.
+      callback();
+      assert_eq!(mixer.active_voice_count(), 1);
+      held.play();
+      callback();
+      held.stop();
+      drop(held);
+      callback();
+      assert_eq!(mixer.active_voice_count(), 0);
+
+      let mut reused = mixer
+        .play(
+          &SoundBuffer::from_interleaved_samples_for_test(
+            vec![0.5; 2],
+            RATE,
+            2,
+          )
+          .unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+      reused.set_looping(true);
+      callback();
+      drop(reused);
+      callback();
+      assert_eq!(mixer.active_voice_count(), 0);
+    };
+    audit();
+    #[cfg(feature = "profiling-audio")]
+    {
+      let profiler = ProfilerBuilder::new()
+        .with_streams(&[ProfileStream::Audio])
+        .build()
+        .unwrap();
+      let recording = profiler.start().unwrap();
+      audit();
+      recording.stop().unwrap().wait().unwrap();
+      assert_eq!(
+        profiler
+          .snapshot()
+          .unwrap()
+          .counter("audio.callbacks", SnapshotWindow::Cumulative)
+          .unwrap()
+          .value,
+        8.0
+      );
+    }
+    println!("verified mixer");
+    return;
+  }
 
   /// Isolate the session reservation and compare rendered bits even with
   /// a retained snapshot, a full command queue and a stale callback.
+  #[cfg(feature = "profiling-audio")]
   #[test]
   fn playback_is_unchanged() {
     const CHILD: &str = "LAMBDA_AUDIO_PROBE_CHILD";

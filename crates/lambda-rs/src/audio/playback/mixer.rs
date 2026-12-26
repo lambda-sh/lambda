@@ -769,6 +769,59 @@ mod tests {
     return;
   }
 
+  /// Race independent controls against submissions and slot reuse.
+  ///
+  /// # Panics
+  /// Fails if a completed sound revives or cross-talk changes the final mix.
+  #[test]
+  fn mixer_concurrency() {
+    let (mut mixer, mut renderer) = AudioMixer::prepare(3, 48_000, 2).unwrap();
+    let mut left = mixer.play(&stereo(&[0.5, 0.0])).unwrap().unwrap();
+    let mut right = mixer.play(&stereo(&[0.0, 0.25])).unwrap().unwrap();
+    left.set_looping(true);
+    right.set_looping(true);
+
+    let start = std::sync::Barrier::new(3);
+    let mut output = TestAudioOutput::new(2, 259);
+    std::thread::scope(|scope| {
+      scope.spawn(|| {
+        start.wait();
+        for _ in 0..10_000 {
+          left.pause();
+          left.play();
+          left.set_volume(0.5);
+        }
+      });
+      scope.spawn(|| {
+        start.wait();
+        for _ in 0..10_000 {
+          right.set_volume(2.0);
+          right.set_pitch(0.5);
+        }
+      });
+      start.wait();
+      let mut previous: Option<SoundInstance> = None;
+      for _ in 0..128 {
+        let next = mixer.play(&stereo(&[0.0; 2])).unwrap().unwrap();
+        if let Some(mut old) = previous.take() {
+          old.play();
+          old.stop();
+          assert!(old.is_stopped());
+        }
+        renderer.render(&mut output, STEREO);
+        assert!(next.is_stopped());
+        previous = Some(next);
+      }
+    });
+
+    renderer.render(&mut output, STEREO);
+    assert_eq!(&output.samples[512..514], &[0.25, 0.5]);
+    assert_eq!(mixer.active_voice_count(), 2);
+    drop(mixer);
+    assert!(left.is_stopped() && right.is_stopped());
+    return;
+  }
+
   /// Verify failed device setup, handle lifetime and pending teardown.
   ///
   /// # Panics
