@@ -3,13 +3,13 @@ title: "Real-Time Audio Mixer"
 document_id: "audio-mixer-2026-12-26"
 status: "living"
 created: "2026-12-26T00:04:22Z"
-last_updated: "2026-12-26T21:15:35Z"
-version: "0.2.1"
+last_updated: "2026-12-26T21:18:30Z"
+version: "0.2.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "80484188e90a33c3e24dde501a191ce140a4717b"
+repo_commit: "d51f9382b9165a66e85bb8af0a169f5e4bec562d"
 owners: ["lambda-sh"]
 reviewers: ["engine", "audio"]
 tags: ["spec", "audio", "mixer"]
@@ -25,6 +25,7 @@ tags: ["spec", "audio", "mixer"]
 - [Architecture Overview](#architecture-overview)
 - [Design](#design)
   - [API Surface](#api-surface)
+  - [Application Interaction](#application-interaction)
   - [Behavior](#behavior)
     - [Admission and controls](#admission-and-controls)
     - [Rendering](#rendering)
@@ -120,26 +121,81 @@ and supply an in-memory writer.
 
 ### API Surface
 
-Enable `lambda-rs/audio-mixer`. The public type is
-`lambda::audio::AudioMixer`. Its fields are private.
+Enable `lambda-rs/audio-mixer` to use `AudioMixer` and
+`AudioContextBuilder::build_mixer` through `lambda::audio`. Existing
+`AudioContext` callers need no changes.
 
-| Receiver              | Method signature                                                                     |
-| --------------------- | ------------------------------------------------------------------------------------ |
-| `AudioContextBuilder` | `build_mixer(self, max_voices: usize) -> Result<AudioMixer, AudioError>`             |
-| `AudioMixer`          | `play(&mut self, buffer: &SoundBuffer) -> Result<Option<SoundInstance>, AudioError>` |
-| `AudioMixer`          | `active_voice_count(&self) -> usize`                                                 |
-| `AudioMixer`          | `set_master_volume(&mut self, volume: f32)`                                          |
-| `AudioMixer`          | `master_volume(&self) -> f32`                                                        |
+Module layout
 
-The builder reuses `with_sample_rate`, `with_channels` and `with_label`.
-Defaults are 48,000 frames per second, two channels and master volume
-`1.0`. The caller supplies a capacity explicitly. The supported range is
-`1..=256` to bound setup storage and the maximum slot scan. A capacity
-of one still uses mixer admission and retirement rules.
+- [`crates/lambda-rs/src/audio/playback/context.rs`][context]
+  - Adds `build_mixer` to `AudioContextBuilder` and routes `SoundInstance`
+    controls to the owning playback.
+- [`crates/lambda-rs/src/audio/playback/mixer.rs`][mixer]
+  - Defines `AudioMixer` and manages independent voices on one stream.
+- [`crates/lambda-rs/src/audio/playback/mod.rs`](../../../crates/lambda-rs/src/audio/playback/mod.rs)
+  - Re-exports `AudioMixer` when `audio-mixer` is enabled.
+- [`crates/lambda-rs/src/audio/mod.rs`](../../../crates/lambda-rs/src/audio/mod.rs)
+  - Re-exports the playback types through `lambda::audio`.
 
-The following example keeps a loop handle and lets a short effect finish
-after its handle goes out of scope. Both files contain 48 kHz stereo audio.
-Run the example from a directory containing those files.
+Public API
+
+```rust
+impl AudioContextBuilder {
+  /// Open one output stream with space for up to `max_voices` sounds.
+  pub fn build_mixer(self, max_voices: usize)
+    -> Result<AudioMixer, AudioError>;
+}
+
+/// A mixer that owns one output device and a fixed pool of voice slots.
+pub struct AudioMixer {
+  // Private fields.
+}
+
+impl AudioMixer {
+  /// Start an independent sound or return `Ok(None)` at capacity.
+  pub fn play(
+    &mut self,
+    buffer: &SoundBuffer,
+  ) -> Result<Option<SoundInstance>, AudioError>;
+
+  /// Count pending, playing, paused and fading voices.
+  pub fn active_voice_count(&self) -> usize;
+
+  /// Set the linear gain applied to the mix before limiting.
+  pub fn set_master_volume(&mut self, volume: f32);
+
+  /// Read the current master gain.
+  pub fn master_volume(&self) -> f32;
+}
+```
+
+Defaults
+
+- The builder defaults to 48 kHz stereo. It honors the existing
+  `with_sample_rate`, `with_channels` and `with_label` settings.
+- A new mixer MUST start with zero occupied slots and master volume `1.0`.
+- Each sound starts at frame zero with looping off and volume and pitch
+  set to `1.0`.
+
+Notes
+
+- Callers MUST supply `max_voices` in `1..=256`. Even at capacity one,
+  a full mixer leaves the current sound playing.
+- With `audio-playback` alone, `AudioContext::play_sound` provides the
+  [single-sound API](sound-playback.md#api-surface). With `audio-mixer`,
+  `AudioMixer::play` can also return a `SoundInstance`. Both use the same
+  transport and [gain and pitch](sound-instance-gain-and-pitch.md#api-surface)
+  controls.
+- Mixer handles expire on stop or completion. The
+  [application example](#application-interaction) keeps a loop handle
+  and lets a one-shot finish after its handle drops.
+
+### Application Interaction
+
+Keep the engine handle to change its pitch while an impact plays.
+Dropping the impact handle lets the effect finish. Run this example
+from a directory containing `engine.ogg` and `impact.wav`, both encoded
+as 48 kHz stereo audio.
 
 ```rust
 use std::{
@@ -501,7 +557,7 @@ in the [integration suite](../../../crates/lambda-rs/tests/integration.rs).
   With both mixing and profiling enabled, both tests run and the mixer
   audit repeats during recording. `profiling-audio` alone leaves playback
   disabled.
-- **Feature coverage.** Compile the [example](#api-surface) with
+- **Feature coverage.** Compile the [example](#application-interaction) with
   `audio-mixer` and `audio`. With `audio-playback` alone, check that
   `AudioMixer` and `build_mixer` are unavailable. In all three builds,
   verify a successful `play_sound` replaces the old handle and the new
@@ -621,6 +677,8 @@ or completion, call `AudioMixer::play` again for a fresh handle.
 
 ## Changelog
 
+- 0.2.2 (2026-12-26) — Group public signatures by type, document module
+  exports and defaults, and separate the application example.
 - 0.2.1 (2026-12-26) — Clarify playback targets, device setup, bounded
   command intake and the independent allocation audits.
 - 0.2.0 (2026-12-26) — Record the mixer implementation, automated checks,
