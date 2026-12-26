@@ -15,10 +15,14 @@ use crate::audio::{
 
 /// A linear gain ramp used to de-click transport transitions.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct GainRamp {
-  current: f32,
+pub(super) struct GainRamp {
+  /// Linear multiplier for the next output frame.
+  pub(super) current: f32,
+  /// Final gain after the last step.
   target: f32,
+  /// Signed gain change per output frame.
   step: f32,
+  /// Output frames until the target becomes exact.
   frames_remaining: usize,
 }
 
@@ -27,7 +31,7 @@ impl GainRamp {
   ///
   /// # Returns
   /// A `GainRamp` initialized to silence.
-  fn silent() -> Self {
+  pub(super) fn silent() -> Self {
     return Self {
       current: 0.0,
       target: 0.0,
@@ -42,10 +46,7 @@ impl GainRamp {
   /// - `target`: Target gain in nominal range `[0.0, 1.0]`.
   /// - `frames`: Ramp duration in frames. When `0`, the gain changes
   ///   immediately.
-  ///
-  /// # Returns
-  /// `()` after updating the ramp parameters.
-  fn start(&mut self, target: f32, frames: usize) {
+  pub(super) fn start(&mut self, target: f32, frames: usize) {
     let target = target.clamp(0.0, 1.0);
 
     if frames == 0 || (self.current - target).abs() <= f32::EPSILON {
@@ -67,17 +68,14 @@ impl GainRamp {
   /// # Returns
   /// `true` if the current and target gain are both `0.0` with no remaining
   /// ramp frames.
-  fn is_silent(&self) -> bool {
+  pub(super) fn is_silent(&self) -> bool {
     return self.frames_remaining == 0
       && self.current.abs() <= f32::EPSILON
       && self.target.abs() <= f32::EPSILON;
   }
 
   /// Advance the ramp by one output frame.
-  ///
-  /// # Returns
-  /// `()` after advancing the ramp state.
-  fn advance_frame(&mut self) {
+  pub(super) fn advance_frame(&mut self) {
     if self.frames_remaining == 0 {
       return;
     }

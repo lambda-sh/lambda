@@ -7,6 +7,8 @@
 
 mod callback;
 mod context;
+#[cfg(test)]
+mod mixer;
 mod transport;
 
 use callback::PlaybackController;
