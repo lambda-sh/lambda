@@ -3,8 +3,8 @@
 use std::sync::{
   atomic::{
     AtomicBool,
-    AtomicU64,
     AtomicU8,
+    AtomicUsize,
     Ordering,
   },
   Arc,
@@ -30,7 +30,10 @@ pub use draw::DRAWS;
 const QUERIES: u32 = 2 * PASSES as u32;
 const POOL_QUERIES: u32 = SUBMISSIONS as u32 * QUERIES;
 const _: () = assert!(POOL_QUERIES <= wgpu::QUERY_SET_MAX_QUERIES);
-const _: () = assert!(SUBMISSIONS > 0 && SUBMISSIONS <= u64::BITS as usize);
+const _: () = assert!(SUBMISSIONS > 0 && SUBMISSIONS <= 64);
+const WORD_BITS: usize = usize::BITS as usize;
+#[cfg(not(target_pointer_width = "64"))]
+const WORD_COUNT: usize = SUBMISSIONS.div_ceil(WORD_BITS);
 const PENDING: u8 = 0;
 const MAPPED: u8 = 1;
 const FAILED: u8 = 2;
@@ -38,8 +41,13 @@ const FAILED: u8 = 2;
 /// Tracks exclusive ownership of the fixed submission slots.
 #[derive(Debug)]
 struct FreeSlots {
-  /// One bit per slot, set when that slot is available for acquisition.
-  available: AtomicU64,
+  /// One bit per slot, set when available. A 64-bit target uses one word.
+  #[cfg(target_pointer_width = "64")]
+  available: AtomicUsize,
+  /// Availability words used on narrower targets without requiring 64-bit
+  /// atomic support.
+  #[cfg(not(target_pointer_width = "64"))]
+  available: [AtomicUsize; WORD_COUNT],
 }
 
 impl FreeSlots {
@@ -49,21 +57,53 @@ impl FreeSlots {
   /// A bitmap with exactly `SUBMISSIONS` free slots.
   fn new() -> Self {
     return Self {
-      available: AtomicU64::new(u64::MAX >> (u64::BITS as usize - SUBMISSIONS)),
+      #[cfg(target_pointer_width = "64")]
+      available: AtomicUsize::new(usize::MAX >> (WORD_BITS - SUBMISSIONS)),
+      #[cfg(not(target_pointer_width = "64"))]
+      available: std::array::from_fn(|word| {
+        let valid_bits = (SUBMISSIONS - word * WORD_BITS).min(WORD_BITS);
+        return AtomicUsize::new(usize::MAX >> (WORD_BITS - valid_bits));
+      }),
     };
   }
 
   /// Claim a free slot, preferring the lowest available index.
   ///
+  /// Concurrent releases into a previously examined word can be observed by
+  /// the next acquisition.
+  ///
   /// # Returns
-  /// The exclusive slot index, or `None` when no slot is available.
+  /// The exclusive slot index, or `None` if no free slot was found.
   fn acquire(&self) -> Option<usize> {
-    let mut available = self.available.load(Ordering::Relaxed);
+    #[cfg(target_pointer_width = "64")]
+    return Self::claim_word(&self.available);
+
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+      for (index, word) in self.available.iter().enumerate() {
+        if let Some(bit) = Self::claim_word(word) {
+          return Some(index * WORD_BITS + bit);
+        }
+      }
+      return None;
+    }
+  }
+
+  /// Claim the lowest available bit in one atomic bitmap word.
+  ///
+  /// # Arguments
+  /// - `word` - Availability bits for one contiguous range of submission slots.
+  ///
+  /// # Returns
+  /// The claimed bit index relative to the word, or `None` if it is full.
+  #[inline(always)]
+  fn claim_word(word: &AtomicUsize) -> Option<usize> {
+    let mut available = word.load(Ordering::Relaxed);
     while available != 0 {
       // Claim only the selected bit so changes to unrelated slots do not
       // force a retry. Acquire ordering observes the previous owner's cleanup.
       let bit = available.isolate_lowest_one();
-      let previous = self.available.fetch_and(!bit, Ordering::Acquire);
+      let previous = word.fetch_and(!bit, Ordering::Acquire);
       if previous & bit != 0 {
         return Some(bit.trailing_zeros() as usize);
       }
@@ -79,9 +119,14 @@ impl FreeSlots {
   ///   `SUBMISSIONS`. The caller must release each acquisition exactly once.
   ///
   /// # Panics
-  /// May panic if `index` exceeds the bitmap's bit range.
+  /// May panic if `index` is outside the submission capacity.
   fn release(&self, index: usize) {
+    // Preserve the direct single-word release on 64-bit targets.
+    #[cfg(target_pointer_width = "64")]
     self.available.fetch_or(1 << index, Ordering::Release);
+    #[cfg(not(target_pointer_width = "64"))]
+    self.available[index / WORD_BITS]
+      .fetch_or(1 << (index % WORD_BITS), Ordering::Release);
   }
 }
 
@@ -216,7 +261,7 @@ impl Pool {
   /// A lease retains the device resources through its slot.
   ///
   /// # Returns
-  /// An exclusive lease on a free slot, or `None` if every slot is busy.
+  /// An exclusive lease on a free slot, or `None` if no slot could be claimed.
   pub(super) fn acquire(&self) -> Option<Readback> {
     let index = self.resources.free_slots.acquire()?;
     return Some(Readback {
@@ -485,7 +530,8 @@ fn elapsed(start: u64, end: u64, period: f32, metal: bool) -> Option<u64> {
 mod tests {
   use super::*;
 
-  /// Reuse available slots in index order, including the highest bitmap bit.
+  /// Reuse available slots in index order, including the 32-bit word boundary
+  /// and the highest bitmap bit.
   ///
   /// # Panics
   /// Fails if a slot is omitted, acquired twice, or returned out of order.
@@ -497,10 +543,10 @@ mod tests {
     }
     assert_eq!(free_slots.acquire(), None);
 
-    for index in [SUBMISSIONS - 1, 0, SUBMISSIONS / 2] {
+    for index in [SUBMISSIONS - 1, 0, SUBMISSIONS / 2, SUBMISSIONS / 2 - 1] {
       free_slots.release(index);
     }
-    for index in [0, SUBMISSIONS / 2, SUBMISSIONS - 1] {
+    for index in [0, SUBMISSIONS / 2 - 1, SUBMISSIONS / 2, SUBMISSIONS - 1] {
       assert_eq!(free_slots.acquire(), Some(index));
     }
     assert_eq!(free_slots.acquire(), None);
@@ -522,10 +568,13 @@ mod tests {
     const ROUNDS: usize = 128;
     const AVAILABLE: usize = 4;
     let free_slots = FreeSlots::new();
-    let occupied = AtomicU64::new(0);
-    for index in 0..SUBMISSIONS - AVAILABLE {
+    let occupied: [AtomicBool; SUBMISSIONS] =
+      std::array::from_fn(|_| AtomicBool::new(false));
+    for (index, slot) in
+      occupied.iter().take(SUBMISSIONS - AVAILABLE).enumerate()
+    {
       assert_eq!(free_slots.acquire(), Some(index));
-      occupied.fetch_or(1 << index, Ordering::Relaxed);
+      slot.store(true, Ordering::Relaxed);
     }
 
     let barrier = Barrier::new(WORKERS);
@@ -539,9 +588,8 @@ mod tests {
               barrier.wait();
               let slot = free_slots.acquire();
               if let Some(index) = slot {
-                let bit = 1 << index;
                 acquired += 1;
-                if occupied.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+                if occupied[index].swap(true, Ordering::Relaxed) {
                   duplicates += 1;
                 }
               }
@@ -549,7 +597,7 @@ mod tests {
               // Hold successful acquisitions until all callers have tried.
               barrier.wait();
               if let Some(index) = slot {
-                occupied.fetch_and(!(1 << index), Ordering::Relaxed);
+                occupied[index].store(false, Ordering::Relaxed);
                 free_slots.release(index);
               }
             }
@@ -591,7 +639,8 @@ mod tests {
 
     const WORKERS: usize = 8;
     let free_slots = FreeSlots::new();
-    let occupied = AtomicU64::new(0);
+    let occupied: [AtomicBool; SUBMISSIONS] =
+      std::array::from_fn(|_| AtomicBool::new(false));
     let barrier = Barrier::new(WORKERS);
 
     thread::scope(|scope| {
@@ -600,16 +649,15 @@ mod tests {
           barrier.wait();
           for _ in 0..1024 {
             let index = free_slots.acquire().unwrap();
-            let bit = 1 << index;
-            assert_eq!(occupied.fetch_or(bit, Ordering::Relaxed) & bit, 0);
-            occupied.fetch_and(!bit, Ordering::Relaxed);
+            assert!(!occupied[index].swap(true, Ordering::Relaxed));
+            occupied[index].store(false, Ordering::Relaxed);
             free_slots.release(index);
           }
         });
       }
     });
 
-    assert_eq!(occupied.load(Ordering::Relaxed), 0);
+    assert!(occupied.iter().all(|slot| !slot.load(Ordering::Relaxed)));
     for index in 0..SUBMISSIONS {
       assert_eq!(free_slots.acquire(), Some(index));
     }
