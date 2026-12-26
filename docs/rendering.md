@@ -3,13 +3,13 @@ title: "Lambda RS Rendering Guide"
 document_id: "rendering-guide-2025-09-24"
 status: "living"
 created: "2025-09-24T00:00:00Z"
-last_updated: "2026-12-26T18:09:36Z"
-version: "0.5.0"
+last_updated: "2026-12-26T18:12:39Z"
+version: "0.6.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "9c14dff06b4bee6ca6ee243c2bafdb2a849450ec"
+repo_commit: "ce665a73d35cf34c8b255c7326f2b329307f53a8"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "rendering", "wgpu", "shaders", "pipelines"]
@@ -290,12 +290,11 @@ presenting the list. Rebuild the list using the current dimensions.
 
 The [migration guide](specs/rendering/viewport-and-scissor.md#compatibility-and-migration)
 covers exhaustive matches and direct encoder calls. Handle setter errors
-with `?`. Replace the removed `SetViewports` command with
-`SetViewportAndScissor { viewport }` to retain its behavior. For multiple
-views, record an update and a draw for each.
+with `?`. For multiple views, record an update and a draw for each.
 
-The deprecated `SetScissors` command accepts one entry at slot zero.
-Replace it with `SetScissor { rect: ScissorRect::from(&bounds) }`.
+To migrate from the removed plural commands, replace `SetViewports`
+with `SetViewportAndScissor { viewport }` and `SetScissors` with
+`SetScissor { rect: ScissorRect::from(&viewport) }`.
 
 ## Submitting draw commands
 
@@ -475,6 +474,7 @@ distinct so applications can handle them separately.
 
 ## Changelog
 
+- 2026-12-26 (v0.6.0) — Document the replacement for the removed `SetScissors`.
 - 2026-12-26 (v0.5.0) — Update migration guidance after removing `SetViewports`.
 - 2026-12-25 (v0.4.0) — Show independent clipping, paired resets and retry.
 - 2026-12-25 (v0.3.5) — Show clipping with the current commands, explain

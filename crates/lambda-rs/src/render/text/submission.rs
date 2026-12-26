@@ -204,10 +204,7 @@ impl<'list> List<'list> {
             }
             Some(other) => {
               if let Some(current) = &mut view {
-                if let Some(update) = other
-                  .rectangle_update(current.size)
-                  .map_err(|error| error.to_string())?
-                {
+                if let Some(update) = other.rectangle_update() {
                   let (mapping, clip) = update
                     .checked(current.size)
                     .map_err(|error| error.to_string())?;

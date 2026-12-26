@@ -3,13 +3,13 @@ title: "Viewport and Scissor"
 document_id: "rendering-viewport-and-scissor-2026-12-23"
 status: "living"
 created: "2026-12-23T23:09:18Z"
-last_updated: "2026-12-26T18:09:36Z"
-version: "0.3.0"
+last_updated: "2026-12-26T18:12:39Z"
+version: "0.4.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "9c14dff06b4bee6ca6ee243c2bafdb2a849450ec"
+repo_commit: "ce665a73d35cf34c8b255c7326f2b329307f53a8"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "rendering", "viewport", "scissor"]
@@ -191,9 +191,6 @@ before changing either rectangle, including for a combined update.
    `0.0 <= min_depth <= max_depth <= 1.0`. Equal endpoints are valid.
    A scissor has no depth check.
 
-For [`SetScissors`](#compatibility-and-migration), check the slot and
-entry count first. Validate only the pixel bounds of its single entry.
-
 On failure return `RenderPassError::Validation` without applying any
 part of that command. Identify the command, offending values, violated
 rule, and destination dimensions. For example, a scissor starting at
@@ -233,9 +230,8 @@ With render detail recording active, retain one
 `render.command.set_viewport` event at pass initialization. Separate
 updates emit `render.command.set_viewport` or `render.command.set_scissor`.
 An explicit combined update emits one
-`render.command.set_viewport_and_scissor` event. The deprecated
-`SetScissors` command emits `render.command.set_scissor`. Preserve
-command order and pass attribution.
+`render.command.set_viewport_and_scissor` event. Preserve command
+order and pass attribution.
 
 ### Environment Variables
 
@@ -259,10 +255,10 @@ None.
 
 ## Performance Considerations
 
-Each singular command stores one rectangle inline. Validation MUST take
+Each rectangle update stores one rectangle inline. Validation MUST take
 constant work per update and allocate no heap memory on success. Draws
 MUST NOT repeat these checks. A pass stores its destination dimensions
-once. Only the deprecated `SetScissors` command requires a vector.
+once.
 
 ## Requirements Checklist
 
@@ -275,8 +271,8 @@ once. Only the deprecated `SetScissors` command requires a vector.
 - [x] Invalid updates leave both rectangles intact in every build.
   Callers can identify the error, correct the list, and retry without
   presenting or submitting any pass from the rejected list.
-- [x] `SetScissors` changes only the clip for one entry at slot zero.
-  Unsupported slots and entry counts produce actionable errors.
+- [x] Converting a viewport to a scissor copies its pixel bounds and
+  ignores its depth range.
 - [x] Render detail records each rectangle command once, in order under
   its pass.
 - [x] Successful validation takes constant work per update, allocates
@@ -326,20 +322,20 @@ once. Only the deprecated `SetScissors` command requires a vector.
   `RenderError::Configuration` with the command, invalid bounds, and
   new target size. Neither pass may reach the render queue or present.
   Rebuild the stale rectangle and verify both passes submit on retry.
-- **Legacy scissor.** Test `SetScissors` at slots zero and one with
-  zero, one, and two entries. Only one entry at slot zero succeeds.
-  Check that it changes only the clip even with invalid depth fields.
-  Other combinations must report the slot and count before reading
-  any entry.
+- **Scissor conversion.** Convert a viewport with valid bounds and
+  invalid depth. Expect the same bounds and a valid clip. A scissor
+  at x = 60 with width 8 must fit a 68-pixel target and fail on a
+  64-pixel target. The error must identify `SetScissor` and the target size.
 - **Caller compatibility.** Compile the [public example](#behavior)
   through the [integration suite](../../../crates/lambda-rs/tests/integration.rs)
   and check both migration paths in Rustdoc. Build the
   [OBJ loader](../../../tools/obj_loader/src/main.rs) and exercise the
   [downstream command match](../../../crates/lambda-rs/tests/text_features/consumer.rs)
-  with and without text in the consumer. Confirm that a caller using
-  `SetViewports` fails to compile and its replacement compiles.
-- **Render detail.** Capture pass initialization, each singular command,
-  and `SetScissors` in one pass. Compare the ordered
+  with and without text in the consumer. Confirm that the removed
+  `SetViewports` and `SetScissors` variants fail to compile and their
+  replacements compile.
+- **Render detail.** Capture pass initialization and each of the three
+  rectangle updates in one pass. Compare the ordered
   event names and parent scopes with the [profiling contract](#cargo-features).
   Expect one event per operation, including the combined update, and
   no command events when detail recording is off.
@@ -415,16 +411,15 @@ cargo run -p lambda-demos-render --bin offscreen_post
 ## Compatibility and Migration
 
 Both commands that begin a pass retain their signatures and initialize
-both rectangles. A pass supports one viewport at a time.
+both rectangles. A pass supports one viewport and one scissor at a time.
+Remove both plural variants from exhaustive matches on `RenderCommand`.
 
 - `RenderCommand::SetViewports` has been removed. Replace a single
   slot-zero update with `SetViewportAndScissor { viewport }` to preserve
   its behavior. Use `SetViewport { viewport }` to retain an existing clip.
-  Remove the old variant from exhaustive matches.
-- The deprecated `SetScissors` command MUST change only the clip.
-  Inside a pass it MUST require `start_at == 0` and exactly one entry.
-  Reject other inputs with a validation error reporting the supplied
-  slot and count. Migrate to `SetScissor { rect: ScissorRect::from(&viewport) }`.
+- `RenderCommand::SetScissors` has been removed. Replace a single
+  slot-zero update with `SetScissor { rect: ScissorRect::from(&viewport) }`
+  or pass an existing `ScissorRect` directly.
 - For multiple views, issue a state change followed by the corresponding
   draw for each view.
 - Direct encoder callers MUST handle the new results. Switch existing
@@ -436,6 +431,8 @@ both rectangles. A pass supports one viewport at a time.
 
 ## Changelog
 
+- 2026-12-26 (v0.4.0) — Remove `SetScissors` and document migration to a
+  single `ScissorRect`.
 - 2026-12-26 (v0.3.0) — Remove `SetViewports` and document how to preserve
   its combined viewport and scissor update.
 - 2026-12-25 (v0.2.0) — Document the implemented commands and verification.

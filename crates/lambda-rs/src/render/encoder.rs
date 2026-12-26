@@ -330,7 +330,7 @@ pub struct RenderPassEncoder<'pass> {
   /// Sample count for MSAA validation.
   sample_count: u32,
   /// Physical bounds for every rectangle update in this pass.
-  pub(super) size: [u32; 2],
+  size: [u32; 2],
   /// Destination color format when the pass has color output.
   destination_color_format: Option<TextureFormat>,
   /// Destination depth format when a depth attachment is present.
@@ -636,7 +636,7 @@ impl<'pass> RenderPassEncoder<'pass> {
     #[cfg(feature = "profiling-render-detail")]
     let _command = crate::profiling::render::operation(match update {
       Update::Both(_) => "render.command.set_viewport_and_scissor",
-      Update::Scissor(..) => "render.command.set_scissor",
+      Update::Scissor(_) => "render.command.set_scissor",
       _ => "render.command.set_viewport",
     });
     let (mapping, clip) = update.checked(self.size)?;
@@ -698,7 +698,7 @@ impl<'pass> RenderPassEncoder<'pass> {
     &mut self,
     rect: &ScissorRect,
   ) -> Result<(), RenderPassError> {
-    return self.apply(Update::Scissor("SetScissor", *rect)).map(drop);
+    return self.apply(Update::Scissor(*rect)).map(drop);
   }
 
   /// Sets the mapping and resets the clip to its pixel bounds.
@@ -1355,7 +1355,7 @@ mod tests {
       let view = ViewportBuilder::new().build(4, 4);
       for update in [
         Update::Viewport(&view),
-        Update::Scissor("SetScissor", (&view).into()),
+        Update::Scissor((&view).into()),
         Update::Both(&view),
       ] {
         let updates = [update; 1000];

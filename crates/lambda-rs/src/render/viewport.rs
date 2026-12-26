@@ -77,8 +77,8 @@ impl Viewport {
 pub(super) enum Update<'a> {
   /// Only the mapping changes.
   Viewport(&'a Viewport),
-  /// The named operation changes only the clip.
-  Scissor(&'static str, ScissorRect),
+  /// Only the absolute clip changes.
+  Scissor(ScissorRect),
   /// An explicit combined command changes both.
   Both(&'a Viewport),
   /// The named pass command initializes the mapping and matching clip.
@@ -104,7 +104,7 @@ impl<'a> Update<'a> {
     CHECKS.set(CHECKS.get() + 1);
 
     let (command, mapping, rect) = match self {
-      Self::Scissor(name, rect) => (name, None, rect),
+      Self::Scissor(rect) => ("SetScissor", None, rect),
       Self::Viewport(view) => ("SetViewport", Some(view), view.into()),
       Self::Both(view) => ("SetViewportAndScissor", Some(view), view.into()),
       Self::Reset(name, view) => (name, Some(view), view.into()),
@@ -202,7 +202,7 @@ mod tests {
       let mut view = ViewportBuilder::new().build(width, height);
       view.x = x;
       view.y = y;
-      let clip = Update::Scissor("clip", (&view).into());
+      let clip = Update::Scissor((&view).into());
       for update in [Update::Viewport(&view), Update::Both(&view), clip] {
         assert_eq!(update.checked([64, 32]).is_ok(), valid);
       }
@@ -230,7 +230,7 @@ mod tests {
       view.min_depth = min;
       view.max_depth = max;
       assert_eq!(Update::Viewport(&view).checked([1, 1]).is_ok(), valid);
-      let clip = Update::Scissor("clip", (&view).into());
+      let clip = Update::Scissor((&view).into());
       assert!(clip.checked([1, 1]).is_ok());
     }
   }

@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-26T18:09:36Z"
-version: "0.1.87"
+last_updated: "2026-12-26T18:12:39Z"
+version: "0.1.88"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "9c14dff06b4bee6ca6ee243c2bafdb2a849450ec"
+repo_commit: "ce665a73d35cf34c8b255c7326f2b329307f53a8"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -163,10 +163,10 @@ Always-on safeguards (debug and release)
 - Align pipeline `sample_count` to the active pass `sample_count`.
 - Clamp invalid MSAA sample counts to `1`.
 - In `lambda-rs`, validate [viewport and scissor](specs/rendering/viewport-and-scissor.md)
-  bounds and viewport depths at pass start and on updates. The deprecated
-  `SetScissors` command also requires one entry at slot zero. These
-  checks take constant work, allocate nothing on success and add no per-draw
-  checks. They run independently of `render-validation-encoder` and
+  bounds and viewport depths at pass start and on updates. `SetScissor`
+  checks only pixel bounds. Validation takes constant work per update,
+  allocates nothing on success and adds no per-draw checks. It runs
+  independently of `render-validation-encoder` and
   `render-validation-render-targets`. No new feature is required.
 
 Behavior by build type
@@ -1130,6 +1130,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.88 (2026-12-26) — Remove the slot check for the retired `SetScissors` command.
 - 0.1.87 (2026-12-26) — Clarify the remaining slot check for `SetScissors`.
 - 0.1.86 (2026-12-25) — Record the always-on viewport and scissor checks.
 - 0.1.85 (2026-12-25) — Distinguish the proposed rectangle checks from

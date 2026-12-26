@@ -15,7 +15,8 @@
 //! let preserve = SetViewport { viewport };
 //! ```
 //!
-//! Replace `SetScissors` with an absolute clip, ignoring depth.
+//! Use `SetScissor` with absolute pixel bounds. Converting a viewport
+//! to a scissor copies its bounds and ignores its depth range.
 //!
 //! ```
 //! use lambda::render::{command::RenderCommand, viewport::*};
@@ -25,13 +26,10 @@
 
 use std::ops::Range;
 
-use super::{
-  encoder::RenderPassError,
-  viewport::{
-    ScissorRect,
-    Update,
-    Viewport,
-  },
+use super::viewport::{
+  ScissorRect,
+  Update,
+  Viewport,
 };
 
 /// Engine-level index format for indexed drawing.
@@ -82,14 +80,6 @@ pub enum RenderCommand {
   SetViewportAndScissor {
     /// Mapping whose pixel bounds become the new clip.
     viewport: Viewport,
-  },
-  /// Replace only the clip, ignoring any supplied depths.
-  #[deprecated(note = "Use SetScissor with ScissorRect::from(&viewport)")]
-  SetScissors {
-    /// Only slot zero is supported.
-    start_at: u32,
-    /// Exactly one pixel rectangle.
-    viewports: Vec<Viewport>,
   },
   /// Bind a previously attached graphics pipeline by id.
   SetPipeline { pipeline: super::ResourceId },
@@ -176,40 +166,15 @@ pub enum RenderCommand {
 impl RenderCommand {
   /// Decodes the same state change for text preparation and encoding.
   ///
-  /// # Arguments
-  /// - `size` - Physical destination dimensions for diagnostics.
-  ///
   /// # Returns
-  /// A borrowed update, or `None` for other commands.
-  ///
-  /// # Errors
-  /// Rejects unsupported `SetScissors` slots and counts before reading a clip.
-  #[allow(deprecated)]
-  pub(super) fn rectangle_update(
-    &self,
-    size: [u32; 2],
-  ) -> Result<Option<Update<'_>>, RenderPassError> {
-    let update = match self {
-      Self::SetViewport { viewport } => Update::Viewport(viewport),
-      Self::SetScissor { rect } => Update::Scissor("SetScissor", *rect),
-      Self::SetViewportAndScissor { viewport } => Update::Both(viewport),
-      Self::SetScissors {
-        start_at,
-        viewports,
-      } => {
-        let name = "SetScissors";
-        let (0, [view]) = (*start_at, viewports.as_slice()) else {
-          return Err(RenderPassError::Validation(format!(
-            "{name}: slot {start_at}, count {} on {}x{} requires slot 0 and count 1",
-            viewports.len(), size[0], size[1]
-          )));
-        };
-
-        Update::Scissor(name, view.into())
-      }
-      _ => return Ok(None),
+  /// The requested rectangle change, or `None` for other commands.
+  pub(super) fn rectangle_update(&self) -> Option<Update<'_>> {
+    return match self {
+      Self::SetViewport { viewport } => Some(Update::Viewport(viewport)),
+      Self::SetScissor { rect } => Some(Update::Scissor(*rect)),
+      Self::SetViewportAndScissor { viewport } => Some(Update::Both(viewport)),
+      _ => None,
     };
-    return Ok(Some(update));
   }
 }
 
@@ -217,38 +182,26 @@ impl RenderCommand {
 mod tests {
   use super::*;
 
-  /// Checks that one legacy scissor at slot zero changes only the clip.
+  /// Checks that a scissor changes only the clip and reports invalid bounds.
   ///
   /// # Panics
-  /// Fails if the command reads depth, changes the mapping or accepts an
-  /// unsupported slot or count without the expected diagnostic.
+  /// Fails if the mapping changes or the error omits the command or target.
   #[test]
-  #[allow(deprecated)]
-  fn legacy_scissors_require_one_entry_at_slot_zero() {
-    let mut viewport =
-      super::super::viewport::ViewportBuilder::new().build(8, 8);
-    viewport.min_depth = f32::NAN;
+  fn scissor_changes_only_the_clip() {
+    let rect = ScissorRect {
+      x: 60,
+      y: 0,
+      width: 8,
+      height: 32,
+    };
+    let command = RenderCommand::SetScissor { rect };
+    let update = command.rectangle_update().unwrap();
 
-    for start_at in 0..=1 {
-      for count in 0..=2 {
-        let command = RenderCommand::SetScissors {
-          start_at,
-          viewports: vec![viewport.clone(); count],
-        };
-        let result = command.rectangle_update([8, 8]);
+    assert_eq!(update.checked([68, 32]).unwrap(), (None, Some(rect)));
 
-        if start_at == 0 && count == 1 {
-          let (mapping, clip) =
-            result.unwrap().unwrap().checked([8, 8]).unwrap();
-          assert_eq!(mapping, None);
-          assert_eq!(clip, Some((&viewport).into()));
-        } else {
-          let message = result.err().unwrap().to_string();
-          let shape = format!("SetScissors: slot {start_at}, count {count}");
-          assert!(message.contains(&shape), "{message}");
-        }
-      }
-    }
+    let message = update.checked([64, 32]).unwrap_err().to_string();
+    assert!(message.contains("SetScissor"), "{message}");
+    assert!(message.contains("64x32"), "{message}");
   }
 
   /// Ensures engine-facing index formats map to platform wgpu index formats.

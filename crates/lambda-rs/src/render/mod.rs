@@ -1237,12 +1237,10 @@ impl RenderContext {
             })?;
           rp_encoder.set_pipeline(pipeline_ref)?;
         }
-        #[allow(deprecated)]
         RenderCommand::SetViewport { .. }
         | RenderCommand::SetViewportAndScissor { .. }
-        | RenderCommand::SetScissor { .. }
-        | RenderCommand::SetScissors { .. } => {
-          if let Some(update) = cmd.rectangle_update(rp_encoder.size)? {
+        | RenderCommand::SetScissor { .. } => {
+          if let Some(update) = cmd.rectangle_update() {
             let _replacement = rp_encoder.apply(update)?;
             #[cfg(feature = "text-rendering")]
             if let Some(clip) = _replacement {
@@ -1803,7 +1801,6 @@ mod tests {
   /// If playback fails or the recorded operation names, ordering or nesting are
   /// incorrect.
   #[cfg(feature = "profiling-render-detail")]
-  #[allow(deprecated)]
   fn check_render_detail(
     context: &mut RenderContext,
     commands: &[RenderCommand],
@@ -1843,13 +1840,7 @@ mod tests {
         RenderCommand::SetScissor {
           rect: (&viewport).into(),
         },
-        RenderCommand::SetViewportAndScissor {
-          viewport: viewport.clone(),
-        },
-        RenderCommand::SetScissors {
-          start_at: 0,
-          viewports: vec![viewport],
-        },
+        RenderCommand::SetViewportAndScissor { viewport },
         RenderCommand::Draw {
           vertices: 0..3,
           instances: 0..3,
@@ -1933,7 +1924,6 @@ mod tests {
           "render.command.set_viewport",
           "render.command.set_scissor",
           "render.command.set_viewport_and_scissor",
-          "render.command.set_scissor",
           "render.command.draw",
           "render.command.draw_indexed",
         ]

@@ -14,7 +14,6 @@ mod panel {
 ///
 /// # Returns
 /// True for a text batch and false for every other command.
-#[allow(deprecated)]
 fn draws_text(command: &lambda::render::command::RenderCommand) -> bool {
   use lambda::render::command::RenderCommand::*;
 
@@ -24,7 +23,6 @@ fn draws_text(command: &lambda::render::command::RenderCommand) -> bool {
     SetViewport { .. }
     | SetScissor { .. }
     | SetViewportAndScissor { .. }
-    | SetScissors { .. }
     | SetPipeline { .. }
     | BeginRenderPass { .. }
     | BeginRenderPassTo { .. }
