@@ -17,7 +17,7 @@
 //! let mut encoder = CommandEncoder::new(&render_context, "frame-encoder");
 //! encoder.with_render_pass(
 //!   &pass,
-//!   RenderPassDestinationInfo { color_format: None, depth_format: None },
+//!   RenderPassDestinationInfo { size, color_format: None, depth_format: None },
 //!   &mut attachments,
 //!   depth,
 //!   |rp_encoder| {
@@ -55,7 +55,11 @@ use super::{
     TextureFormat,
   },
   validation,
-  viewport::Viewport,
+  viewport::{
+    ScissorRect,
+    Viewport,
+    ViewportScissorUpdate,
+  },
   RenderContext,
 };
 #[cfg(feature = "profiling-render")]
@@ -73,7 +77,11 @@ use crate::util;
 /// Destination metadata needed for render-target compatibility validation.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RenderPassDestinationInfo {
+  /// Physical attachment width and height, independent of sample count.
+  pub(crate) size: [u32; 2],
+  /// Color output format, absent in depth-only passes.
   pub(crate) color_format: Option<TextureFormat>,
+  /// Depth format, absent without a depth attachment.
   pub(crate) depth_format: Option<DepthFormat>,
 }
 
@@ -284,6 +292,13 @@ impl std::fmt::Debug for CommandEncoder {
 // RenderPassEncoder
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
+thread_local! {
+  /// Ordered platform setter arguments on this test thread.
+  pub(super) static SETTERS: std::cell::RefCell<Vec<(Option<Viewport>, Option<ScissorRect>)>> =
+    const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// High-level render pass encoder for recording render commands.
 ///
 /// Created by `CommandEncoder::with_render_pass()`. Records draw commands,
@@ -314,6 +329,8 @@ pub struct RenderPassEncoder<'pass> {
   has_stencil: bool,
   /// Sample count for MSAA validation.
   sample_count: u32,
+  /// Physical bounds for every rectangle update in this pass.
+  size: [u32; 2],
   /// Destination color format when the pass has color output.
   destination_color_format: Option<TextureFormat>,
   /// Destination depth format when a depth attachment is present.
@@ -407,6 +424,7 @@ impl<'pass> RenderPassEncoder<'pass> {
       has_depth_attachment,
       has_stencil,
       sample_count: pass.sample_count(),
+      size: destination_info.size,
       destination_color_format: destination_info.color_format,
       destination_depth_format: destination_info.depth_format,
       #[cfg(any(
@@ -601,27 +619,113 @@ impl<'pass> RenderPassEncoder<'pass> {
     return Ok(());
   }
 
-  /// Set the viewport for subsequent draw commands.
-  pub fn set_viewport(&mut self, viewport: &Viewport) {
+  /// Validates and applies changes to the viewport, scissor, or both.
+  ///
+  /// Render detail profiling records one event for the entire update.
+  ///
+  /// # Arguments
+  /// - `update` - Requested state change in destination pixels.
+  ///
+  /// # Returns
+  /// The replacement scissor, or `None` if the clip is unchanged.
+  ///
+  /// # Errors
+  /// Rejects invalid bounds or depth before issuing any setter.
+  pub(super) fn apply_viewport_scissor_update(
+    &mut self,
+    update: ViewportScissorUpdate<'_>,
+  ) -> Result<Option<ScissorRect>, RenderPassError> {
     #[cfg(feature = "profiling-render-detail")]
-    let _command =
-      crate::profiling::render::operation("render.command.set_viewport");
-    let (x, y, width, height, min_depth, max_depth) = viewport.viewport_f32();
-    self
-      .pass
-      .set_viewport(x, y, width, height, min_depth, max_depth);
+    let _command = crate::profiling::render::operation(match update {
+      ViewportScissorUpdate::Both(_) => {
+        "render.command.set_viewport_and_scissor"
+      }
+      ViewportScissorUpdate::Scissor(_) => "render.command.set_scissor",
+      _ => "render.command.set_viewport",
+    });
+    let (mapping, clip) = update.checked(self.size)?;
 
-    let (sx, sy, sw, sh) = viewport.scissor_u32();
-    self.pass.set_scissor_rect(sx, sy, sw, sh);
+    if let Some(viewport) = mapping {
+      let (x, y, width, height, min_depth, max_depth) = viewport.viewport_f32();
+      self
+        .pass
+        .set_viewport(x, y, width, height, min_depth, max_depth);
+      #[cfg(test)]
+      SETTERS.with_borrow_mut(|log| log.push((Some(viewport.clone()), None)));
+    }
+    if let Some(rect) = clip {
+      self.apply_clip(rect);
+    }
+    return Ok(clip);
   }
 
-  /// Set only the scissor rectangle.
-  pub fn set_scissor(&mut self, viewport: &Viewport) {
-    #[cfg(feature = "profiling-render-detail")]
-    let _command =
-      crate::profiling::render::operation("render.command.set_scissor");
-    let (x, y, width, height) = viewport.scissor_u32();
-    self.pass.set_scissor_rect(x, y, width, height);
+  /// Applies a checked scissor or a nonempty intersection prepared for text.
+  ///
+  /// # Arguments
+  /// - `rect` - Absolute pixel bounds already checked against this pass.
+  pub(super) fn apply_clip(&mut self, rect: ScissorRect) {
+    self
+      .pass
+      .set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
+    #[cfg(test)]
+    SETTERS.with_borrow_mut(|log| log.push((None, Some(rect))));
+  }
+
+  /// Maps subsequent draws without changing the clip.
+  ///
+  /// # Arguments
+  /// - `viewport` - Nonempty bounds in destination pixels.
+  ///
+  /// # Returns
+  /// Success after applying the change to this pass.
+  ///
+  /// # Errors
+  /// Rejects invalid bounds or depth without changing state.
+  pub fn set_viewport(
+    &mut self,
+    viewport: &Viewport,
+  ) -> Result<(), RenderPassError> {
+    return self
+      .apply_viewport_scissor_update(ViewportScissorUpdate::Viewport(viewport))
+      .map(drop);
+  }
+
+  /// Replaces the clip without changing the pixel or depth mapping.
+  ///
+  /// # Arguments
+  /// - `rect` - Nonempty bounds in destination pixels.
+  ///
+  /// # Returns
+  /// Success after applying the change to this pass.
+  ///
+  /// # Errors
+  /// Rejects invalid bounds without changing state.
+  pub fn set_scissor(
+    &mut self,
+    rect: &ScissorRect,
+  ) -> Result<(), RenderPassError> {
+    return self
+      .apply_viewport_scissor_update(ViewportScissorUpdate::Scissor(*rect))
+      .map(drop);
+  }
+
+  /// Sets the mapping and resets the clip to its pixel bounds.
+  ///
+  /// # Arguments
+  /// - `viewport` - Nonempty bounds in destination pixels.
+  ///
+  /// # Returns
+  /// Success after applying the change to this pass.
+  ///
+  /// # Errors
+  /// Rejects invalid bounds or depth without changing state.
+  pub fn set_viewport_and_scissor(
+    &mut self,
+    viewport: &Viewport,
+  ) -> Result<(), RenderPassError> {
+    return self
+      .apply_viewport_scissor_update(ViewportScissorUpdate::Both(viewport))
+      .map(drop);
   }
 
   /// Restores the caller's scissor and forgets bindings replaced by text.
@@ -632,8 +736,8 @@ impl<'pass> RenderPassEncoder<'pass> {
   /// # Arguments
   /// - `scissor` - Active target rectangle before the first text run.
   #[cfg(feature = "text-rendering")]
-  pub(super) fn finish_text(&mut self, scissor: &Viewport) {
-    self.set_scissor(scissor);
+  pub(super) fn finish_text(&mut self, scissor: ScissorRect) {
+    self.apply_clip(scissor);
     #[cfg(any(
       debug_assertions,
       feature = "render-validation-encoder",
@@ -1006,7 +1110,11 @@ mod tests {
       VertexAttribute,
       VertexElement,
     },
-    viewport::Viewport,
+    viewport::{
+      Viewport,
+      ViewportBuilder,
+      CHECKS,
+    },
   };
 
   /// Compile the triangle shader pair used by encoder tests.
@@ -1135,6 +1243,7 @@ mod tests {
       &mut encoder,
       &pass,
       RenderPassDestinationInfo {
+        size: [4, 4],
         color_format: Some(TextureFormat::Rgba8Unorm),
         depth_format: None,
       },
@@ -1213,6 +1322,7 @@ mod tests {
       &mut encoder,
       &pass,
       RenderPassDestinationInfo {
+        size: [1, 1],
         color_format: None,
         depth_format: Some(DepthFormat::Depth24Plus),
       },
@@ -1233,6 +1343,63 @@ mod tests {
   /// plus validation branches for bind group dynamic offsets and index buffers.
   #[test]
   fn render_pass_encoder_encodes_commands_and_validates_index_buffers() {
+    exercise_triangle(|_| {});
+  }
+
+  /// Measures each update independently and varies only the draw count.
+  ///
+  /// # Panics
+  /// Fails on a broken control, allocation, extra check or rejected draw.
+  #[test]
+  fn viewport_validation_cost() {
+    use std::hint::black_box;
+
+    use crate::allocation_audit::OPERATIONS;
+
+    OPERATIONS.set(Some(0));
+    let control = black_box(Box::new(black_box(1)));
+    assert_eq!(OPERATIONS.replace(None), Some(1));
+    drop(control);
+
+    exercise_triangle(|pass| {
+      let view = ViewportBuilder::new().build(4, 4);
+      for update in [
+        ViewportScissorUpdate::Viewport(&view),
+        ViewportScissorUpdate::Scissor((&view).into()),
+        ViewportScissorUpdate::Both(&view),
+      ] {
+        let updates = [update; 1000];
+        update.checked(pass.size).unwrap();
+
+        OPERATIONS.set(Some(0));
+        for item in &updates {
+          black_box(item).checked(pass.size).unwrap();
+        }
+        assert_eq!(OPERATIONS.replace(None), Some(0));
+
+        for draws in [1, 100] {
+          CHECKS.set(0);
+          for item in &updates {
+            pass.apply_viewport_scissor_update(*item).unwrap();
+            for _ in 0..draws {
+              pass.draw(0..3, 0..1).unwrap();
+            }
+          }
+          assert_eq!(CHECKS.get(), updates.len());
+        }
+      }
+      println!("verified zero allocations and 1000 checks at both draw counts");
+    });
+  }
+
+  /// Sets up a triangle pass and checks basic encoder invariants.
+  ///
+  /// # Arguments
+  /// - `probe` - Additional commands after binding the pipeline and index buffer.
+  ///
+  /// # Panics
+  /// Fails on unavailable required graphics resources or incorrect pass state.
+  fn exercise_triangle(probe: impl FnOnce(&mut RenderPassEncoder<'_>)) {
     let Some(gpu) = crate::render::gpu::create_test_gpu("lambda-encoder-test")
     else {
       return;
@@ -1279,6 +1446,7 @@ mod tests {
       &mut encoder,
       &pass,
       RenderPassDestinationInfo {
+        size: [4, 4],
         color_format: Some(TextureFormat::Rgba8Unorm),
         depth_format: None,
       },
@@ -1294,8 +1462,27 @@ mod tests {
       min_depth: 0.0,
       max_depth: 1.0,
     };
-    rp.set_viewport(&viewport);
-    rp.set_scissor(&viewport);
+    rp.set_viewport_and_scissor(&viewport).unwrap();
+    let mut moved = viewport.clone();
+    moved.width = 2;
+    moved.min_depth = 0.5;
+    rp.set_viewport(&moved).unwrap();
+    let clip = ScissorRect::from(&viewport);
+    rp.set_scissor(&clip).unwrap();
+
+    let mut invalid = moved.clone();
+    invalid.max_depth = f32::NAN;
+    let error = rp.set_viewport_and_scissor(&invalid).unwrap_err();
+    assert!(matches!(error, RenderPassError::Validation(_)));
+    assert_eq!(
+      SETTERS.take(),
+      [
+        (Some(viewport), None),
+        (None, Some(clip)),
+        (Some(moved), None),
+        (None, Some(clip))
+      ]
+    );
 
     rp.set_pipeline(&pipeline).expect("set pipeline");
 
@@ -1373,6 +1560,7 @@ mod tests {
     }
     rp.draw_indexed(0..3, 0, 0..1)
       .expect("draw within index capacity");
+    probe(&mut rp);
 
     drop(rp);
     let cb = encoder.finish();
@@ -1417,6 +1605,7 @@ mod tests {
       &mut encoder,
       &pass,
       RenderPassDestinationInfo {
+        size: [4, 4],
         color_format: Some(TextureFormat::Rgba8Unorm),
         depth_format: None,
       },
@@ -1487,6 +1676,7 @@ mod tests {
       &mut encoder,
       &pass,
       RenderPassDestinationInfo {
+        size: [4, 4],
         color_format: Some(TextureFormat::Rgba8Unorm),
         depth_format: None,
       },

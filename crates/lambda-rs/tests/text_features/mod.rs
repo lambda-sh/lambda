@@ -75,16 +75,18 @@ fn downstream_feature_boundaries() {
   fs::copy(root.join("../../Cargo.lock"), directory.join("Cargo.lock"))
     .unwrap();
 
-  let specification = fs::read_to_string(
-    root.join("../../docs/specs/rendering/text-rendering.md"),
-  )
-  .unwrap();
-  let (_, section) = specification
-    .split_once("#### Example")
-    .expect("specification example");
-  let (_, code) = section.split_once("```rust").expect("Rust example");
-  let (example, _) = code.split_once("```").expect("end of example");
-  fs::write(directory.join("example.rs"), example).unwrap();
+  for (spec, heading, output) in [
+    ("text-rendering", "#### Example", "example.rs"),
+    ("viewport-and-scissor", "### Behavior", "panel.rs"),
+  ] {
+    let path = root.join(format!("../../docs/specs/rendering/{spec}.md"));
+    let specification = fs::read_to_string(path).unwrap();
+    let (_, section) =
+      specification.split_once(heading).expect("example section");
+    let (_, code) = section.split_once("```rust").expect("Rust example");
+    let (example, _) = code.split_once("```").expect("end of example");
+    fs::write(directory.join(output), example).unwrap();
+  }
 
   for feature in ["", "layout", "typed", "complete", "unified"] {
     let tree = cargo(&directory, feature, &["tree", "--format", "{p} {f}"]);

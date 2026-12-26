@@ -103,56 +103,13 @@ fn render(
 
 #[cfg(feature = "profiling-audio")]
 mod audited {
-  use std::{
-    alloc::{
-      GlobalAlloc,
-      Layout,
-      System,
-    },
-    cell::Cell,
-    process::Command,
-  };
+  use std::process::Command;
 
   use super::*;
-  use crate::profiling::audio::callback::Callback;
-
-  // This allocator exists only in the test executable. Count operations
-  // on the callback thread alone, independently of worker allocations.
-  thread_local! {
-    static OPERATIONS: Cell<Option<usize>> = const { Cell::new(None) };
-  }
-
-  /// Test allocator that counts operations only on the audited thread.
-  struct Audit;
-  #[global_allocator]
-  static ALLOCATOR: Audit = Audit;
-
-  /// Record one allocator operation when the thread-local audit is enabled.
-  ///
-  /// # Returns
-  /// Leaves the count unchanged outside a measurement window.
-  fn count() {
-    let _ = OPERATIONS.try_with(|counter| {
-      if let Some(current) = counter.get() {
-        counter.set(Some(current + 1));
-      }
-    });
-  }
-
-  // SAFETY: The counter never allocates. All layouts and pointers pass
-  // unchanged to the system allocator, including its default realloc path.
-  unsafe impl GlobalAlloc for Audit {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-      count();
-      // SAFETY: Forward the valid layout provided by the caller.
-      return unsafe { System.alloc(layout) };
-    }
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-      count();
-      // SAFETY: This allocation came from System with the same layout.
-      unsafe { System.dealloc(pointer, layout) };
-    }
-  }
+  use crate::{
+    allocation_audit::OPERATIONS,
+    profiling::audio::callback::Callback,
+  };
 
   /// Isolate the session reservation and compare rendered bits even with
   /// a retained snapshot, a full command queue and a stale callback.

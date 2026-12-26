@@ -25,7 +25,7 @@ use crate::render::{
   gpu::Gpu,
   render_pass::RenderPass,
   texture::Texture,
-  viewport::Viewport,
+  viewport::ScissorRect,
 };
 
 /// Per-device storage reused across submissions, independent of public handles.
@@ -182,13 +182,11 @@ impl Resources {
       }
       if previous_clip != Some(run.clip) {
         let [left, top] = run.clip.start;
-        encoder.set_scissor(&Viewport {
+        encoder.apply_clip(ScissorRect {
           x: left,
           y: top,
           width: run.clip.end[0] - left,
           height: run.clip.end[1] - top,
-          min_depth: 0.0,
-          max_depth: 1.0,
         });
         previous_clip = Some(run.clip);
       }
@@ -345,7 +343,7 @@ impl Preparation {
     &self,
     encoder: &mut RenderPassEncoder<'_>,
     command: usize,
-    scissor: &Viewport,
+    scissor: impl Into<ScissorRect>,
   ) -> Result<usize, RenderPassError> {
     let start = self.runs.partition_point(|run| run.command < command);
     let remaining = &self.runs[start..];
@@ -358,7 +356,7 @@ impl Preparation {
       RenderPassError::Validation("missing text resources".into())
     })?;
     let result = resources.draw(encoder, &remaining[..count]);
-    encoder.finish_text(scissor);
+    encoder.finish_text(scissor.into());
     return result;
   }
 
@@ -395,4 +393,4 @@ impl Preparation {
 }
 
 #[cfg(all(test, lambda_text_fixtures))]
-mod tests;
+pub(super) mod tests;

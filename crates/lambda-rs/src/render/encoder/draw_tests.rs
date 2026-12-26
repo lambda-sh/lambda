@@ -163,6 +163,7 @@ fn headless_profiler_draws() {
           .with_render_pass(
             pass,
             RenderPassDestinationInfo {
+              size: [512, 512],
               color_format: Some(TextureFormat::Rgba8Unorm),
               depth_format: None,
             },

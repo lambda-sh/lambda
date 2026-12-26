@@ -154,12 +154,20 @@ fn preflight_preserves_every_mapping_and_the_next_eviction() {
   let mut invalid = first.clone();
   invalid.insert(
     1,
-    RenderCommand::SetViewports {
-      start_at: 0,
-      viewports: vec![ViewportBuilder::new().build(512, 512)],
+    RenderCommand::SetViewport {
+      viewport: ViewportBuilder::new().build(512, 512),
     },
   );
-  rejected(&mut renderer, invalid, &["command 2", "viewport"]);
+  rejected(&mut renderer, invalid, &["command 1", "SetViewport", "512"]);
+  let mut invalid = first.clone();
+  if let RenderCommand::BeginRenderPassTo { viewport, .. } = &mut invalid[0] {
+    viewport.width = 257;
+  }
+  rejected(
+    &mut renderer,
+    invalid,
+    &["command 0", "BeginRenderPassTo", "257"],
+  );
 
   let pass = RenderPassBuilder::new().without_color().build(
     renderer.gpu(),

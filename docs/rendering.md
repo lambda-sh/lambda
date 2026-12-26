@@ -3,13 +3,13 @@ title: "Lambda RS Rendering Guide"
 document_id: "rendering-guide-2025-09-24"
 status: "living"
 created: "2025-09-24T00:00:00Z"
-last_updated: "2026-12-25T20:34:26Z"
-version: "0.3.4"
+last_updated: "2026-12-26T18:12:39Z"
+version: "0.6.0"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "7a4b530565d45718e01dcef1dc0193889a2c4d40"
+repo_commit: "ce665a73d35cf34c8b255c7326f2b329307f53a8"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "rendering", "wgpu", "shaders", "pipelines"]
@@ -269,6 +269,33 @@ a vector of 32-bit words. Pass all 20 words to initialize this example
 in one command. See the [uniform buffer demo][uniforms] for the same
 transform in a bind group.
 
+## Viewport and Scissor
+
+The viewport maps the scene to physical pixels. The scissor clips draws
+without rescaling the scene. Measure both from the top left of the active
+destination. A pass starts with a scissor matching its viewport, so most
+draws need only the viewport on `BeginRenderPass` or `BeginRenderPassTo`.
+
+- Use `SetViewport` to move or resize the mapping while keeping a fixed clip.
+- Use `SetScissor` to replace just the clip. Its origin stays relative to
+  the destination even when the viewport moves.
+- Use `SetViewportAndScissor` to reset both, for example when returning
+  from a map inset to the full window.
+
+Both rectangles must be nonempty and fit the current destination. Viewport
+depths must be finite and satisfy `0 <= min_depth <= max_depth <= 1`.
+Omit draws for invisible panels. If a resize makes a command invalid,
+`try_render` returns `RenderError::Configuration` without submitting or
+presenting the list. Rebuild the list using the current dimensions.
+
+The [migration guide](specs/rendering/viewport-and-scissor.md#compatibility-and-migration)
+covers exhaustive matches and direct encoder calls. Handle setter errors
+with `?`. For multiple views, record an update and a draw for each.
+
+To migrate from the removed plural commands, replace `SetViewports`
+with `SetViewportAndScissor { viewport }` and `SetScissors` with
+`SetScissor { rect: ScissorRect::from(&viewport) }`.
+
 ## Submitting draw commands
 
 Record pipeline, viewport, scissor, buffer and immediate state inside
@@ -301,6 +328,46 @@ groups. A successful `true` result means Lambda called present. Empty
 lists and offscreen-only passes return `false`. An offscreen-only list
 skips surface acquisition and presentation. The [multipass demo][offscreen]
 samples the offscreen texture in a subsequent surface pass.
+
+The next example clips a triangle to the left half of the surface. Its size
+and position stay the same as in an unclipped draw. It assumes an attached
+pass and a pipeline using the [triangle vertex shader](../crates/lambda-rs/assets/shaders/triangle.vert),
+which generates positions from vertex indices without a vertex buffer.
+
+```rust
+use lambda::render::{
+  command::RenderCommand,
+  viewport::{ScissorRect, ViewportBuilder},
+  RenderContext,
+  ResourceId,
+};
+
+fn clipped_triangle(
+  context: &RenderContext,
+  render_pass: ResourceId,
+  pipeline: ResourceId,
+) -> Vec<RenderCommand> {
+  let (width, height) = context.surface_size();
+  if width == 0 || height == 0 {
+    return Vec::new();
+  }
+
+  let viewport = ViewportBuilder::new().build(width, height);
+  let left = ScissorRect { x: 0, y: 0, width: width.div_ceil(2), height };
+
+  return vec![
+    RenderCommand::BeginRenderPass { render_pass, viewport },
+    RenderCommand::SetPipeline { pipeline },
+    RenderCommand::SetScissor { rect: left },
+    RenderCommand::Draw { vertices: 0..3, instances: 0..1 },
+    RenderCommand::EndRenderPass,
+  ];
+}
+```
+
+Return the list from the component's `on_render` callback. For direct
+submission, pass it to `RenderContext::try_render` and handle the result.
+Remove `SetScissor` to draw the entire triangle.
 
 ## Text in a color pass
 
@@ -396,6 +463,9 @@ let Lambda regenerate affected images. Retained layouts remain valid.
 surface resize before notifying components. Rebuild viewports from the
 current drawable size and skip presentation while either dimension is zero.
 Direct loops receive physical dimensions in `WindowLoopEvent::Resized`.
+For [offscreen passes](specs/rendering/offscreen-render-targets-and-multipass.md),
+use `OffscreenTarget::size()` even after a window resize. The target
+retains its dimensions until the application replaces it.
 
 Lambda retries acquisition once after an outdated configuration or lost
 surface. It recreates a lost surface using the existing window. Suboptimal
@@ -404,6 +474,11 @@ distinct so applications can handle them separately.
 
 ## Changelog
 
+- 2026-12-26 (v0.6.0) — Document the replacement for the removed `SetScissors`.
+- 2026-12-26 (v0.5.0) — Update migration guidance after removing `SetViewports`.
+- 2026-12-25 (v0.4.0) — Show independent clipping, paired resets and retry.
+- 2026-12-25 (v0.3.5) — Show clipping with the current commands, explain
+  destination sizing, and link the proposed migration.
 - 2026-12-25 (v0.3.4) — Explain font ownership and the overlay font argument.
 - 2026-12-25 (v0.3.3) — Show how to supply font assets and register bold.
 - 2026-12-25 (v0.3.2) — Explain how to load the four bundled fonts.

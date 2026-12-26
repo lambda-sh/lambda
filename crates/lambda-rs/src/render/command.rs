@@ -4,10 +4,33 @@
 //! MUST start a render pass before any draw‑related commands and MUST end the
 //! pass explicitly. Resource and pipeline handles referenced by the commands
 //! MUST have been attached to the active `RenderContext`.
+//!
+//! Use `SetViewportAndScissor` to reset both rectangles. Use `SetViewport`
+//! to move the mapping while retaining the current clip.
+//!
+//! ```
+//! use lambda::render::{command::RenderCommand::*, viewport::ViewportBuilder};
+//! let viewport = ViewportBuilder::new().build(320, 240);
+//! let reset = SetViewportAndScissor { viewport: viewport.clone() };
+//! let preserve = SetViewport { viewport };
+//! ```
+//!
+//! Use `SetScissor` with absolute pixel bounds. Converting a viewport
+//! to a scissor copies its bounds and ignores its depth range.
+//!
+//! ```
+//! use lambda::render::{command::RenderCommand, viewport::*};
+//! let bounds = ViewportBuilder::new().with_coordinates(8, 4).build(32, 64);
+//! let clip = RenderCommand::SetScissor { rect: ScissorRect::from(&bounds) };
+//! ```
 
 use std::ops::Range;
 
-use super::viewport::Viewport;
+use super::viewport::{
+  ScissorRect,
+  Viewport,
+  ViewportScissorUpdate,
+};
 
 /// Engine-level index format for indexed drawing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,15 +66,20 @@ pub enum RenderDestination {
 /// configuration errors.
 #[derive(Debug, Clone)]
 pub enum RenderCommand {
-  /// Set one or more viewports starting at `start_at` slot.
-  SetViewports {
-    start_at: u32,
-    viewports: Vec<Viewport>,
+  /// Change the pixel and depth mapping while preserving the clip.
+  SetViewport {
+    /// New mapping inside the active destination.
+    viewport: Viewport,
   },
-  /// Set one or more scissor rectangles matching the current viewports.
-  SetScissors {
-    start_at: u32,
-    viewports: Vec<Viewport>,
+  /// Replace the clip without moving the viewport.
+  SetScissor {
+    /// Absolute pixel bounds inside the active destination.
+    rect: ScissorRect,
+  },
+  /// Map draws and reset clipping to the same rectangle.
+  SetViewportAndScissor {
+    /// Mapping whose pixel bounds become the new clip.
+    viewport: Viewport,
   },
   /// Bind a previously attached graphics pipeline by id.
   SetPipeline { pipeline: super::ResourceId },
@@ -135,9 +163,50 @@ pub enum RenderCommand {
   },
 }
 
+impl RenderCommand {
+  /// Decodes the same state change for text preparation and encoding.
+  ///
+  /// # Returns
+  /// The requested rectangle change, or `None` for other commands.
+  pub(super) fn rectangle_update(&self) -> Option<ViewportScissorUpdate<'_>> {
+    return match self {
+      Self::SetViewport { viewport } => {
+        Some(ViewportScissorUpdate::Viewport(viewport))
+      }
+      Self::SetScissor { rect } => Some(ViewportScissorUpdate::Scissor(*rect)),
+      Self::SetViewportAndScissor { viewport } => {
+        Some(ViewportScissorUpdate::Both(viewport))
+      }
+      _ => None,
+    };
+  }
+}
+
 #[cfg(test)]
 mod tests {
-  use super::IndexFormat;
+  use super::*;
+
+  /// Checks that a scissor changes only the clip and reports invalid bounds.
+  ///
+  /// # Panics
+  /// Fails if the mapping changes or the error omits the command or target.
+  #[test]
+  fn scissor_changes_only_the_clip() {
+    let rect = ScissorRect {
+      x: 60,
+      y: 0,
+      width: 8,
+      height: 32,
+    };
+    let command = RenderCommand::SetScissor { rect };
+    let update = command.rectangle_update().unwrap();
+
+    assert_eq!(update.checked([68, 32]).unwrap(), (None, Some(rect)));
+
+    let message = update.checked([64, 32]).unwrap_err().to_string();
+    assert!(message.contains("SetScissor"), "{message}");
+    assert!(message.contains("64x32"), "{message}");
+  }
 
   /// Ensures engine-facing index formats map to platform wgpu index formats.
   #[test]

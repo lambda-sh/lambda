@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-25T20:22:35Z"
-version: "0.1.84"
+last_updated: "2026-12-26T18:12:39Z"
+version: "0.1.88"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "601104b8d0ae266a8a8a923559fc36e62847d18e"
+repo_commit: "ce665a73d35cf34c8b255c7326f2b329307f53a8"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
@@ -162,6 +162,12 @@ Always-on safeguards (debug and release)
 - Clamp depth clear values to `[0.0, 1.0]`.
 - Align pipeline `sample_count` to the active pass `sample_count`.
 - Clamp invalid MSAA sample counts to `1`.
+- In `lambda-rs`, validate [viewport and scissor](specs/rendering/viewport-and-scissor.md)
+  bounds and viewport depths at pass start and on updates. `SetScissor`
+  checks only pixel bounds. Validation takes constant work per update,
+  allocates nothing on success and adds no per-draw checks. It runs
+  independently of `render-validation-encoder` and
+  `render-validation-render-targets`. No new feature is required.
 
 Behavior by build type
 - Debug (`debug_assertions`): all validations active regardless of features.
@@ -1124,6 +1130,11 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.88 (2026-12-26) — Remove the slot check for the retired `SetScissors` command.
+- 0.1.87 (2026-12-26) — Clarify the remaining slot check for `SetScissors`.
+- 0.1.86 (2026-12-25) — Record the always-on viewport and scissor checks.
+- 0.1.85 (2026-12-25) — Distinguish the proposed rectangle checks from
+  the existing optional encoder and render target checks.
 - 0.1.84 (2026-12-25) — Clarify that the demo owns its comparison fonts.
 - 0.1.83 (2026-12-25) — Document bundled font access with `text-layout`.
 - 0.1.82 (2026-12-25) — Clarify how unified text features affect command

@@ -3,13 +3,13 @@ title: "Specifications Index"
 document_id: "specs-index-2026-02-07"
 status: "living"
 created: "2026-02-07T00:00:00Z"
-last_updated: "2026-12-23T23:15:53Z"
-version: "0.1.11"
+last_updated: "2026-12-25T23:29:19Z"
+version: "0.1.13"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "96232d18aea07dac67cb5f37fa7ff9cd356c8571"
+repo_commit: "e0b4e223598a8efd2ca9056cf6344a9c168220ae"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["index", "specs", "docs"]
@@ -23,6 +23,7 @@ tags: ["index", "specs", "docs"]
 - Indexed Draws and Multiple Vertex Buffers — [rendering/indexed-draws-and-multiple-vertex-buffers.md](rendering/indexed-draws-and-multiple-vertex-buffers.md)
 - Depth, Stencil, and MSAA — [rendering/depth-stencil-msaa.md](rendering/depth-stencil-msaa.md)
 - Offscreen Render Targets and Multipass — [rendering/offscreen-render-targets-and-multipass.md](rendering/offscreen-render-targets-and-multipass.md)
+- Viewport and Scissor — [rendering/viewport-and-scissor.md](rendering/viewport-and-scissor.md)
 - Camera Interface and 2D Orthographic Camera — [rendering/camera-2d.md](rendering/camera-2d.md)
 - [GPU Text Rendering and Layout](rendering/text-rendering.md) (draft)
 
@@ -52,6 +53,8 @@ tags: ["index", "specs", "docs"]
 
 ## Changelog
 
+- 0.1.13 (2026-12-25) — Index the implemented viewport and scissor API.
+- 0.1.12 (2026-12-25) — Index the draft viewport and scissor specification.
 - 0.1.11 (2026-12-23) — Refresh dependency metadata for the graphics upgrade.
 - 0.1.10 (2026-12-22) — Index the GPU text rendering and layout proposal.
 - 0.1.9 (2026-12-21) — Index the profiler alongside input mapping and camera

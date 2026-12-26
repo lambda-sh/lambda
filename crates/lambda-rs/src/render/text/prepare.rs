@@ -25,7 +25,10 @@ use super::{
 use crate::{
   render::{
     camera::Camera,
-    viewport::Viewport,
+    viewport::{
+      ScissorRect,
+      Viewport,
+    },
   },
   text::shaping::{
     Glyph,
@@ -155,7 +158,7 @@ pub(in crate::render) struct BatchInput<'list> {
   /// Active physical viewport, including its target-relative origin.
   pub viewport: &'list Viewport,
   /// Most recent explicit scissor or the current viewport after a reset.
-  pub scissor: &'list Viewport,
+  pub scissor: ScissorRect,
   /// Immutable command snapshot.
   pub batch: &'list TextBatch,
 }
@@ -170,11 +173,11 @@ pub(super) struct Clip {
 }
 
 impl Clip {
-  /// Intersects with a target-relative viewport while ignoring its depths.
+  /// Intersects the current clip with an absolute pixel rectangle.
   ///
   /// # Arguments
   /// - `rectangle` - Half-open clip or scissor, possibly outside the target.
-  fn intersect(&mut self, rectangle: &Viewport) {
+  fn intersect(&mut self, rectangle: ScissorRect) {
     self.start[0] = self.start[0].max(rectangle.x);
     self.start[1] = self.start[1].max(rectangle.y);
     self.end[0] = self.end[0].min(rectangle.x.saturating_add(rectangle.width));
@@ -391,29 +394,11 @@ impl Preparation {
     for input in inputs {
       let input = input?;
       let viewport = input.viewport;
-      if viewport.width == 0
-        || viewport.height == 0
-        || viewport
-          .x
-          .checked_add(viewport.width)
-          .is_none_or(|end| end > input.target[0])
-        || viewport
-          .y
-          .checked_add(viewport.height)
-          .is_none_or(|end| end > input.target[1])
-        || !(0.0..=1.0).contains(&viewport.min_depth)
-        || !(viewport.min_depth..=1.0).contains(&viewport.max_depth)
-      {
-        return Err(format!(
-          "text command {} has invalid viewport {viewport:?} for target {:?}",
-          input.command, input.target
-        ));
-      }
       let mut clip = Clip {
         start: [0; 2],
         end: input.target,
       };
-      clip.intersect(viewport);
+      clip.intersect(viewport.into());
       clip.intersect(input.scissor);
       for (index, draw) in input.batch.draws.iter().enumerate() {
         self
@@ -508,7 +493,7 @@ impl Preparation {
       }
     }
     if let Some(rectangle) = &draw.clip {
-      clip.intersect(rectangle);
+      clip.intersect(rectangle.into());
     }
     if clip.start[0] >= clip.end[0] || clip.start[1] >= clip.end[1] {
       return Ok(());
