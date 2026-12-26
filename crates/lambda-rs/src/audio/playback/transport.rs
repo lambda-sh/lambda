@@ -213,6 +213,26 @@ impl PlaybackSharedState {
     return playback_state_from_u8(value);
   }
 
+  /// Pause or resume a live voice without overwriting concurrent completion.
+  ///
+  /// # Arguments
+  /// - `playing` - Resume a paused voice when true, otherwise pause playback.
+  #[cfg(test)]
+  pub(super) fn request_playing(&self, playing: bool) {
+    let (before, after) = if playing {
+      (PlaybackState::Paused, PlaybackState::Playing)
+    } else {
+      (PlaybackState::Playing, PlaybackState::Paused)
+    };
+    let _ = self.state.compare_exchange(
+      playback_state_to_u8(before),
+      playback_state_to_u8(after),
+      Ordering::AcqRel,
+      Ordering::Acquire,
+    );
+    return;
+  }
+
   /// Set the global/master volume.
   ///
   /// # Arguments
