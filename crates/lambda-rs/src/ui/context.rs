@@ -209,9 +209,15 @@ impl UiContext {
   ///
   /// # Errors
   /// Returns [`UiError::InvalidHandle`] for a foreign or expired identity.
+  ///
+  /// # Panics
+  /// Propagates a panic from the widget's destructor. The old handle has
+  /// already expired and the context can accept a new root.
   pub fn remove(&mut self, identity: WidgetId) -> Result<(), UiError> {
-    self.arena.remove(identity)?;
+    let removed = self.arena.remove(identity)?;
     self.root = None;
+    drop(removed);
+
     return Ok(());
   }
 }

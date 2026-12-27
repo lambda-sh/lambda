@@ -3,16 +3,25 @@
 //! The context keeps a widget's position in the interface separate from
 //! its identity. A [`WidgetHandle`] names a slot in this arena, so growing
 //! the slot table or changing a widget's position leaves its handle valid.
-//! Each occupied slot owns a boxed widget and tracks the work its edits
-//! have requested.
+//! Each occupied slot owns a widget in a stable cell on an adaptive
+//! [page](pages). A slider and a label can share a page if they fit the
+//! same size class. Their slots retain the concrete type information
+//! needed for edits and destruction.
 //!
 //! Removing a widget drops it and advances the slot's generation before
 //! reuse. If a new slider takes the old slider's slot, an edit through
 //! the old handle fails even though both widgets have the same type.
 //! The owner check also rejects handles from other contexts.
 
-use std::any::Any;
+use std::{
+  any::Any,
+  ptr::{
+    self,
+    NonNull,
+  },
+};
 
+use self::pages::Pages;
 use super::{
   next_identity,
   Invalidation,
@@ -22,12 +31,55 @@ use super::{
   WidgetId,
 };
 
+mod pages;
+
 /// A live widget and the work required after its most recent changes.
 struct Entry {
-  /// Sole owner of the concrete control.
-  widget: Box<dyn Widget>,
+  /// Sole owner of the initialized value, with its original vtable.
+  widget: NonNull<dyn Widget>,
+  /// Reservation returned with the pointer, including for zero-sized types.
+  page: usize,
   /// Work pending since insertion or the last layout pass.
   invalidation: Option<Invalidation>,
+}
+
+impl Drop for Entry {
+  /// Runs the concrete destructor while its backing allocation is live.
+  fn drop(&mut self) {
+    // SAFETY: Insertion initializes one value per entry. Both Arena and
+    // RemovedWidget drop entries before reclaiming their backing storage.
+    unsafe { ptr::drop_in_place(self.widget.as_ptr()) };
+  }
+}
+
+/// Keeps a removed cell reserved until its widget finishes dropping.
+///
+/// Fields drop in declaration order, including during unwinding. This
+/// lets the context clear its root before running application drop code.
+pub(super) struct RemovedWidget<'arena> {
+  /// Drops the widget while its page still belongs to the arena.
+  _entry: Entry,
+  /// Returns the vacated cell even if the destructor panics.
+  _release: ReleaseCell<'arena>,
+}
+
+/// Exclusive right to return one cell to its original owner.
+struct ReleaseCell<'arena> {
+  /// The page store borrowed from the arena that issued this reservation.
+  pages: &'arena mut Pages,
+  /// Index of the page containing this cell.
+  page: usize,
+  /// Start of the cell, used only to locate the hole within its page.
+  pointer: NonNull<u8>,
+}
+
+impl Drop for ReleaseCell<'_> {
+  /// Reclaims the cell after its entry has dropped.
+  fn drop(&mut self) {
+    // SAFETY: Removal takes the sole entry from its slot. The entry has
+    // dropped and the exclusive borrow keeps the owning pages in place.
+    unsafe { self.pages.release(self.page, self.pointer) };
+  }
 }
 
 /// Stable slot number with a new generation for every occupant.
@@ -42,10 +94,12 @@ struct Slot {
 pub(super) struct Arena {
   /// Unique across contexts, including those that have been dropped.
   owner: u64,
-  /// Addressable slots in allocation order, including retired slots.
+  /// Must drop before `pages` so every live entry can run its destructor.
   slots: Vec<Slot>,
   /// Vacant indices whose generations advanced successfully.
   available: Vec<usize>,
+  /// Stable widget allocations. Keep this field after `slots`.
+  pages: Pages,
 }
 
 impl Arena {
@@ -61,6 +115,7 @@ impl Arena {
       owner: next_identity()?,
       slots: Vec::new(),
       available: Vec::new(),
+      pages: Pages::default(),
     });
   }
 
@@ -71,6 +126,9 @@ impl Arena {
   ///
   /// # Returns
   /// A typed handle to the newly occupied slot.
+  ///
+  /// # Panics
+  /// Fails if the arena's internal lists identify an invalid slot or page.
   pub(super) fn insert<T: Widget>(&mut self, widget: T) -> WidgetHandle<T> {
     let index = self.available.pop().unwrap_or_else(|| {
       self.slots.push(Slot {
@@ -82,8 +140,15 @@ impl Arena {
     });
 
     let slot = &mut self.slots[index];
+    let (page, pointer) = self.pages.reserve::<T>();
+
+    // SAFETY: The reservation is exclusive, aligned and large enough
+    // for T. Zero-sized widgets require only an aligned non-null pointer.
+    unsafe { pointer.write(widget) };
+
     slot.entry = Some(Entry {
-      widget: Box::new(widget),
+      widget: pointer,
+      page,
       invalidation: Some(Invalidation::Layout),
     });
 
@@ -157,10 +222,10 @@ impl Arena {
     };
     let entry = slot.entry.as_mut().ok_or(error)?;
 
-    // The arena stores different controls as Box<dyn Widget>. Borrow the
-    // widget inside the box as dyn Any so downcast_mut can verify that
-    // its concrete type matches T before the edit receives &mut T.
-    let erased: &mut dyn Any = entry.widget.as_mut();
+    // SAFETY: The live entry owns the initialized cell. Its exclusive
+    // borrow prevents another edit or removal until the callback returns.
+    // Downcast through Any to check the concrete type before lending &mut T.
+    let erased: &mut dyn Any = unsafe { entry.widget.as_mut() };
     let widget = erased.downcast_mut::<T>().ok_or(error)?;
 
     let change = edit(widget);
@@ -169,29 +234,44 @@ impl Arena {
     return Ok(());
   }
 
-  /// Releases one widget and makes its previous handles stale.
+  /// Retires a slot and transfers its widget to a removal guard.
   ///
-  /// [`UiContext::remove`](super::UiContext::remove) clears the root only
-  /// after this operation succeeds. The arena manages slot reuse internally.
+  /// [`UiContext::remove`](super::UiContext::remove) clears the root after
+  /// validation and drops the guard before returning to the application.
   ///
   /// # Arguments
   /// - `identity` - Live widget to release.
   ///
   /// # Returns
-  /// Success once the slot is reusable or permanently retired.
+  /// A guard that destroys the widget and then returns its cell on drop.
   ///
   /// # Errors
   /// Returns [`UiError::InvalidHandle`] without removing a different widget.
-  pub(super) fn remove(&mut self, identity: WidgetId) -> Result<(), UiError> {
+  ///
+  /// # Panics
+  /// Fails if a validated live slot has no entry.
+  pub(super) fn remove(
+    &mut self,
+    identity: WidgetId,
+  ) -> Result<RemovedWidget<'_>, UiError> {
     let slot = self.resolve_live_slot_mut(identity, "remove")?;
-    slot.entry = None;
+    let entry = slot.entry.take().expect("validated live slot");
 
     if let Some(generation) = slot.generation.checked_add(1) {
       slot.generation = generation;
       self.available.push(identity.slot);
     }
 
-    return Ok(());
+    let release = ReleaseCell {
+      pages: &mut self.pages,
+      page: entry.page,
+      pointer: entry.widget.cast(),
+    };
+
+    return Ok(RemovedWidget {
+      _entry: entry,
+      _release: release,
+    });
   }
 }
 
