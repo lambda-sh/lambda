@@ -3,13 +3,13 @@ title: "Specifications Index"
 document_id: "specs-index-2026-02-07"
 status: "living"
 created: "2026-02-07T00:00:00Z"
-last_updated: "2026-12-26T21:24:24Z"
-version: "0.1.14"
+last_updated: "2026-12-27T02:04:39Z"
+version: "0.1.15"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "0f7ecf6da59a56156f5bd43203662d3acce788db"
+repo_commit: "43afb59dc7dbad3194fd1761081a053639646c7a"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["index", "specs", "docs"]
@@ -26,6 +26,10 @@ tags: ["index", "specs", "docs"]
 - Viewport and Scissor — [rendering/viewport-and-scissor.md](rendering/viewport-and-scissor.md)
 - Camera Interface and 2D Orthographic Camera — [rendering/camera-2d.md](rendering/camera-2d.md)
 - [GPU Text Rendering and Layout](rendering/text-rendering.md) (draft)
+
+## User Interface
+
+- [Lambda UI Framework](ui/ui-framework.md) (draft)
 
 ## Audio
 
@@ -54,6 +58,7 @@ tags: ["index", "specs", "docs"]
 
 ## Changelog
 
+- 0.1.15 (2026-12-27) — Index the draft UI framework specification.
 - 0.1.14 (2026-12-26) — Index the real-time audio mixer specification.
 - 0.1.13 (2026-12-25) — Index the implemented viewport and scissor API.
 - 0.1.12 (2026-12-25) — Index the draft viewport and scissor specification.

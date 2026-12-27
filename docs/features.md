@@ -3,20 +3,20 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-26T21:23:58Z"
-version: "0.1.90"
+last_updated: "2026-12-27T02:04:39Z"
+version: "0.1.91"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "becbbf4d9bb18c05a52502acd80c92c744b06fee"
+repo_commit: "43afb59dc7dbad3194fd1761081a053639646c7a"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
 ---
 
 ## Overview
-This guide covers rendering, validation, audio, physics, input, and profiling.
+This guide covers rendering, validation, audio, physics, input, UI, and profiling.
 Each crate lists its Cargo features, defaults, dependencies, and expected
 runtime costs.
 
@@ -24,6 +24,7 @@ runtime costs.
 - [Overview](#overview)
 - [Defaults](#defaults)
 - [lambda-rs](#lambda-rs)
+  - [UI features](#ui-features)
   - [Text features](#text-features)
   - [Profiling](#profiling)
 - [lambda-rs-platform](#lambda-rs-platform)
@@ -189,6 +190,23 @@ Usage examples
   - `cargo test -p lambda-rs --features render-validation-all`
 - Enable only MSAA validation in release:
   - `cargo test -p lambda-rs --features render-validation-msaa`
+
+### UI features
+
+The [UI framework specification](specs/ui/ui-framework.md#cargo-features)
+defines four `lambda-rs` features. All default to **off in debug and release**.
+
+- `ui` (umbrella) combines `ui-core`, `ui-rendering` and `ui-runtime`.
+  It adds no work beyond its members.
+- `ui-core` enables `text-layout`, retained widgets, measurement, manual
+  input dispatch and command recording. A context retains widget state,
+  layout caches and command capacity. Edits, dispatch and recording cost
+  CPU time when used.
+- `ui-rendering` enables `ui-core` and `text-rendering`. Preparing and
+  submitting visible draws uses CPU time, graphics resources and GPU time.
+- `ui-runtime` enables `ui-core` and optional runtime registration. A
+  registered context tracks display changes and routes input before
+  gameplay. It works with or without the existing `input-mapping` feature.
 
 ### Text features
 
@@ -1137,6 +1155,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.91 (2026-12-27) — Catalog the UI features and their costs.
 - 0.1.90 (2026-12-26) — Add the audio mixer to the audio umbrella and
   document its behavior and cost.
 - 0.1.89 (2026-12-26) — Describe the proposed audio mixer, its runtime
