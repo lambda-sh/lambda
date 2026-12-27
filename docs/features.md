@@ -3,16 +3,16 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-27T02:04:39Z"
-version: "0.1.91"
+last_updated: "2026-12-27T02:14:55Z"
+version: "0.1.92"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "43afb59dc7dbad3194fd1761081a053639646c7a"
+repo_commit: "e1119460d05cbda2dfa46ce97e5c23bfb97f6f17"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
-tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text"]
+tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text", "ui"]
 ---
 
 ## Overview
@@ -193,15 +193,16 @@ Usage examples
 
 ### UI features
 
-The [UI framework specification](specs/ui/ui-framework.md#cargo-features)
-defines four `lambda-rs` features. All default to **off in debug and release**.
+All `lambda-rs` UI features default to **off in debug and release**.
 
-- `ui` (umbrella) combines `ui-core`, `ui-rendering` and `ui-runtime`.
-  It adds no work beyond its members.
-- `ui-core` enables `text-layout`, retained widgets, measurement, manual
-  input dispatch and command recording. A context retains widget state,
-  layout caches and command capacity. Edits, dispatch and recording cost
-  CPU time when used.
+- `ui` (umbrella) enables `ui-core` with no additional runtime cost.
+- `ui-core` enables `text-layout` and exposes logical geometry in
+  `lambda::ui`. Constructing and checking geometry takes constant time
+  and requires no heap allocation.
+
+The [UI framework specification](specs/ui/ui-framework.md#cargo-features)
+also defines two features that are not yet available in Cargo.
+
 - `ui-rendering` enables `ui-core` and `text-rendering`. Preparing and
   submitting visible draws uses CPU time, graphics resources and GPU time.
 - `ui-runtime` enables `ui-core` and optional runtime registration. A
@@ -1155,6 +1156,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.92 (2026-12-27) — Document the initial UI feature set.
 - 0.1.91 (2026-12-27) — Catalog the UI features and their costs.
 - 0.1.90 (2026-12-26) — Add the audio mixer to the audio umbrella and
   document its behavior and cost.

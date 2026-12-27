@@ -115,6 +115,11 @@ text-layout = ["lambda-rs-platform/text-shaping"]
 text-rendering = ["text-layout", "lambda-rs-platform/text-rasterization"]
 text-markup = ["text-layout"]
 
+# ----------------------------------- UI --------------------------------------
+
+ui = ["ui-core"]
+ui-core = ["text-layout"]
+
 # -------------------------------- PROFILING ----------------------------------
 
 profiling-core = ["dep:lambda-rs-profiler", "lambda-rs-profiler/record"]

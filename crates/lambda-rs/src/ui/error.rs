@@ -1,0 +1,51 @@
+//! Failures reported by the user interface.
+
+use std::fmt;
+
+/// A rejected UI operation with the input that caused the failure.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum UiError {
+  /// A coordinate, dimension or computed edge cannot form valid geometry.
+  InvalidGeometry {
+    /// Coordinate, extent or edge being checked.
+    field: &'static str,
+    /// Offending value in logical pixels, before narrowing if applicable.
+    value: f64,
+  },
+  /// A layout setting is negative or nonfinite.
+  InvalidLayout {
+    /// Name of the offending setting.
+    field: &'static str,
+    /// Rejected distance in logical pixels.
+    value: f32,
+  },
+}
+
+impl fmt::Display for UiError {
+  /// Describes the invalid input and how to correct it.
+  ///
+  /// # Arguments
+  /// - `formatter` - Destination for the diagnostic.
+  ///
+  /// # Returns
+  /// Success after writing the diagnostic.
+  ///
+  /// # Errors
+  /// Propagates a write failure from `formatter`.
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    return match self {
+      Self::InvalidGeometry { field, value } => write!(
+        formatter,
+        "invalid {field} ({value} px), use finite f32 coordinates and \
+         nonnegative finite dimensions"
+      ),
+      Self::InvalidLayout { field, value } => write!(
+        formatter,
+        "{field} ({value} px) must be finite and nonnegative"
+      ),
+    };
+  }
+}
+
+impl std::error::Error for UiError {}
