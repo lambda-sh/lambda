@@ -1,12 +1,11 @@
 #![allow(clippy::needless_return)]
 
-//! Single-sound playback and transport controls.
-//!
-//! This module provides a minimal, backend-agnostic playback facade that
-//! supports one active `SoundBuffer` at a time.
+//! Single-sound playback and optional concurrent mixing.
 
 mod callback;
 mod context;
+#[cfg(feature = "audio-mixer")]
+mod mixer;
 mod transport;
 
 use callback::PlaybackController;
@@ -33,7 +32,7 @@ pub enum PlaybackState {
   Playing,
   /// The sound is currently paused.
   Paused,
-  /// The sound is stopped and positioned at the start.
+  /// A context sound can restart here. A mixer sound has expired.
   Stopped,
 }
 
@@ -42,3 +41,5 @@ pub use context::{
   AudioContextBuilder,
   SoundInstance,
 };
+#[cfg(feature = "audio-mixer")]
+pub use mixer::AudioMixer;

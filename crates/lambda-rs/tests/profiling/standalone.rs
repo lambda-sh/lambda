@@ -34,6 +34,9 @@ fn native_work() {
 
 /// A normal process exit must finish one session, including the final rolling
 /// window. Bad launch settings must preserve the application's own results.
+///
+/// # Panics
+/// Fails if the child process, session files or enabled scopes disagree.
 #[test]
 fn native_exit() {
   const CHILD: &str = "LAMBDA_TEST_NATIVE_EXIT";
@@ -91,7 +94,7 @@ fn native_exit() {
     let saved: serde_json::Value =
       serde_json::from_slice(&fs::read(trace).unwrap()).unwrap();
     assert_eq!(saved["lambda"]["gaps"], serde_json::json!([]));
-    for name in [
+    let expected_scopes = [
       #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
       "physics.step",
       #[cfg(all(
@@ -99,7 +102,9 @@ fn native_exit() {
         feature = "profiling-audio"
       ))]
       "audio.decode_wav",
-    ] {
+    ];
+
+    for name in expected_scopes {
       let scope = snapshot.scope(name, SnapshotWindow::Cumulative).unwrap();
       assert_eq!(scope.count, 2);
       let events = saved["traceEvents"].as_array().unwrap();
@@ -110,4 +115,5 @@ fn native_exit() {
     }
     fs::remove_dir_all(root).unwrap();
   }
+  return;
 }

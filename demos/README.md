@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-25T23:02:00Z"
-version: "0.4.11"
+last_updated: "2026-12-26T19:44:35Z"
+version: "0.4.12"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "de84ad3f53a4042f85151616af2611431507d253"
+repo_commit: "5f1b3508755d7e2b67e2689561946c3bf583c2cf"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -57,6 +57,19 @@ cargo run -p lambda-demos-audio --bin sine_wave
 cargo run -p lambda-demos-audio --bin sound_buffer
 cargo run -p lambda-demos-audio --bin play_sound
 ```
+
+For overlapping sounds, enable the demo's `audio-mixer` feature, which
+forwards `lambda-rs/audio-mixer`. Fetch the Git LFS audio fixtures and
+select a default output device that supports 48 kHz stereo.
+
+```sh
+cargo run -p lambda-demos-audio --features audio-mixer --bin audio_mixer
+```
+
+Listen for a quiet, low-pitched loop and four faster effects. The loop
+pauses and resumes while the effects continue. Master volume drops for
+both sounds. The last effect finishes after the loop stops. The demo
+prints `All voices retired` when all slots are free.
 
 Physics demos (requires `physics-2d`, enabled by default in the demo crate):
 
@@ -383,6 +396,7 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 0.4.12 (2026-12-26) — Document the opt-in audio mixer demo and device check.
 - 0.4.11 (2026-12-25) — Update native demo checks and benchmark script paths.
 - 0.4.10 (2026-12-25) — Use full font files and cycle all five Geist Pixel shapes.
 - 0.4.9 (2026-12-25) — Document external font loading and demo distribution.
