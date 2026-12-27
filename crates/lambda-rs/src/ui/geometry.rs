@@ -303,6 +303,10 @@ mod tests {
 
   /// Shared edges belong to exactly one adjacent control.
   ///
+  /// A point on the seam must hit the second rectangle only. Check the
+  /// other edges at fractional coordinates so rounding cannot hide a gap
+  /// or a double hit.
+  ///
   /// # Returns
   /// Success when the two controls partition their shared edge.
   ///
@@ -321,13 +325,18 @@ mod tests {
     assert!(!first.contains(Point::new(0.0, 4.25)?));
     assert!(!first.contains(Point::new(-0.51, 0.25)?));
     assert!(!first.contains(Point::new(0.0, 0.24)?));
+
     return Ok(());
   }
 
   /// Empty and malformed rectangles never claim a hit.
+  ///
+  /// Construct rectangles directly to bypass constructor validation.
+  /// Even at the origin, a zero extent or infinite width must miss.
   #[test]
   fn empty_or_invalid_bounds_miss() {
     let point = Point::default();
+
     for (width, height) in [(0.0, 1.0), (1.0, 0.0), (f32::INFINITY, 1.0)] {
       assert!(!Rect {
         width,
@@ -339,9 +348,14 @@ mod tests {
   }
 
   /// Limits distinguish a zero allocation from an unconstrained axis.
+  ///
+  /// A zero width limit must leave height unbounded. Default constraints
+  /// leave both axes unbounded, and a uniform inset sets all four sides
+  /// to the same distance.
   #[test]
   fn axes_are_independent() {
     let limits = Constraints::new(Some(0.0), None).unwrap();
+
     assert_eq!(limits.max_width(), Some(0.0));
     assert_eq!(limits.max_height(), None);
     assert_eq!(
@@ -352,10 +366,15 @@ mod tests {
   }
 
   /// Invalid lengths identify the failing dimension in every build.
+  ///
+  /// Check that the error names the offending inset or extent. Negative
+  /// and nonfinite sizes must fail across constructors, including when
+  /// only one axis has a limit.
   #[test]
   fn invalid_distances_are_rejected() {
     let error = Insets::new(1.0, 1.0, -2.0, 1.0).unwrap_err();
     assert!(error.to_string().contains("right inset"));
+
     let error = Rect::new(0.0, 0.0, -3.0, 1.0).unwrap_err();
     assert!(error.to_string().contains("width"));
 
@@ -374,18 +393,25 @@ mod tests {
     }
   }
 
-  /// Widened host coordinates and calculated edges must fit in a finite f32.
+  /// Host coordinates and calculated edges must fit in a finite `f32`.
+  ///
+  /// Reject invalid input on either axis while preserving signed fractions.
+  /// Finite origins and sizes can still overflow when added, so check the
+  /// computed right and bottom edges as well.
   #[test]
   fn conversion_and_edge_overflow_are_checked() {
     let largest = f32::MAX;
+
     for value in [f64::MAX, -f64::MAX, f64::NAN, f64::INFINITY] {
       assert!(Point::try_from([value, 0.0]).is_err());
       assert!(Point::try_from([0.0, value]).is_err());
     }
+
     assert_eq!(
       Point::try_from([-0.25, 1.5]).unwrap(),
       Point { x: -0.25, y: 1.5 }
     );
+
     assert!(Rect::new(largest, 0.0, largest, 1.0).is_err());
     assert!(Rect::new(0.0, largest, 1.0, largest).is_err());
   }

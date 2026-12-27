@@ -1,13 +1,27 @@
-//! Custom widgets and logical geometry for user interfaces.
+//! Custom widgets, logical geometry and drawing commands for user interfaces.
 //!
-//! Enable `ui-core` to work in logical pixels. The origin is at the
-//! top left. Increasing x moves right and increasing y moves down.
-//! A zero extent represents empty space. An unbounded measurement
-//! constraint is distinct from both zero and infinity.
+//! Enable the `ui-core` feature to use this module. You can work with
+//! widgets and record drawing commands without a window or graphics device.
 //!
-//! Implement [`Widget`] to measure, handle events and paint a control.
-//! [`UiRecorder`] collects commands from different widget types in order
-//! without a window or graphics device.
+//! # Working with a widget
+//!
+//! Implement [`Widget`] to describe how a control measures its content,
+//! responds to events and paints itself. The [`UiContext`] example shows
+//! how to mount a volume control as the root widget, change its value
+//! through a [`WidgetHandle`] and remove it. The context owns the widget.
+//! You can copy its handle without extending the widget's lifetime.
+//!
+//! You can also record an unmounted widget with [`UiRecorder::record`].
+//! The returned [`UiDrawList`] reports how many commands the widget issued.
+//! The recorder keeps the commands and their resources until you
+//! [clear it](UiRecorder::clear) or drop it.
+//!
+//! # Coordinates
+//!
+//! Layout and drawing use logical pixels. The origin is at the top left.
+//! Increasing x moves right and increasing y moves down. In [`Constraints`],
+//! a limit of `Some(0.0)` leaves no space on that axis. A limit of `None`
+//! lets the widget choose its own size.
 
 use std::sync::atomic::{
   AtomicU64,
@@ -75,3 +89,6 @@ fn next_identity() -> Result<u64, UiError> {
     })
     .map_err(|_| UiError::IdentityExhausted);
 }
+
+#[cfg(test)]
+mod test_widgets;

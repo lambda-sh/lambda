@@ -1,4 +1,16 @@
-//! Ownership of a live root and the scoped construction entry point.
+//! Mounting, editing and removing the root widget of a [`UiContext`].
+//!
+//! A new context starts empty. [`UiContext::mount_with`] gives the
+//! construction closure a [`UiBuilder`] for the duration of the call.
+//! If construction succeeds, the context takes ownership of the widget
+//! and returns a typed [`WidgetHandle`]. A failed build leaves the
+//! context empty. An occupied context rejects a second mount before the
+//! construction closure runs.
+//!
+//! [`UiContext::update`] lends the concrete widget to an edit closure.
+//! The closure reports whether the change affects appearance alone or
+//! could also change layout. [`UiContext::remove`] drops the widget and
+//! invalidates all copies of its handle, freeing the context for reuse.
 
 use super::{
   arena::Arena,
@@ -41,9 +53,18 @@ pub struct UiBuilder<'build> {
 
 /// Owns widgets for one interface on the thread that created it.
 ///
-/// The context currently supports a single root. Removing that root
-/// leaves the context ready for a new mount. Handles from the previous
-/// mount cannot access the replacement.
+/// Create an empty context with [`UiContext::builder`] and mount one root
+/// with [`mount_with`](Self::mount_with). Keep the returned [`WidgetHandle`]
+/// to [edit the widget](Self::update) without borrowing the context
+/// between edits. To replace the root, [remove it](Self::remove) first.
+/// All copies of its handle then expire.
+///
+/// # Example
+///
+/// Changing the volume alters the width of the fill inside the track.
+/// The track still measures 120 by 12 logical pixels, so the edit requests
+/// [`Invalidation::Paint`]. A change to the track's preferred size would
+/// request [`Invalidation::Layout`].
 ///
 /// ```
 /// use lambda::ui::{
@@ -136,8 +157,10 @@ impl UiContext {
       arena: &mut self.arena,
     };
     let (widget, value) = build(&mut builder)?;
+
     let handle = builder.arena.insert(widget);
     self.root = Some(handle.id());
+
     return Ok((handle, value));
   }
 
@@ -173,7 +196,7 @@ impl UiContext {
     handle: WidgetHandle<T>,
     edit: impl FnOnce(&mut T) -> Invalidation,
   ) -> Result<(), UiError> {
-    return self.arena.update(handle, edit);
+    return self.arena.update_widget(handle, edit);
   }
 
   /// Removes the live root and invalidates its handles.

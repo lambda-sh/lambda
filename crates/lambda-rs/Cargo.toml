@@ -15,6 +15,9 @@ license = "MIT"
 keywords = ["graphics", "compute"]
 repository = "https://github.com/lambda-sh/lambda"
 
+[package.metadata.docs.rs]
+features = ["ui-core"]
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(lambda_text_fixtures)"] }
 

@@ -64,6 +64,10 @@ pub trait Widget: Any {
 
   /// Observes one event on its route. The default leaves it unclaimed.
   ///
+  /// Check [`PropagationContext::is_handled`] before acting on an event.
+  /// If this widget handles it, call [`PropagationContext::mark_handled`]
+  /// so later handlers can see that the action has already run.
+  ///
   /// # Arguments
   /// - `_event` - Immutable data shared with the other handlers.
   /// - `_context` - Phase, claim and invalidation access for this call only.
@@ -76,6 +80,10 @@ pub trait Widget: Any {
 
   /// Records the widget's appearance in paint order.
   ///
+  /// Call [`UiRenderContext::draw_list`] once, append the widget's draws
+  /// and return the finished list. For an empty widget, return
+  /// `context.draw_list().finish()`.
+  ///
   /// # Arguments
   /// - `context` - Shared recording storage borrowed for this callback.
   ///
@@ -85,4 +93,4 @@ pub trait Widget: Any {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;

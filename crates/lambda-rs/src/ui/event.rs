@@ -131,20 +131,31 @@ impl Invalidation {
   }
 }
 
-/// Temporary handler access to the mutable state of a single event.
+/// The state a widget can access during one event handler call.
 ///
-/// Handlers share the handled flag across all phases. Each widget records
-/// its own invalidation independently of whether it claims the input.
+/// Access ends when [`Widget::on_event`](super::Widget::on_event) returns.
+/// The [target](Self::target) stays fixed for the event, while the
+/// [current widget](Self::current) and [phase](Self::phase) describe
+/// this particular call.
+///
+/// If an ancestor [claims the event](Self::mark_handled) during capture,
+/// later handlers still run and [`is_handled()`](Self::is_handled) returns
+/// true. A slider can check that flag before changing its value to avoid
+/// acting on the same key press twice. A handler can independently
+/// [request a repaint or layout](Self::invalidate) for its own widget.
 pub struct PropagationContext<'event> {
-  /// Destination chosen when the route began.
+  /// Widget chosen to receive the event before capture began.
   pub(super) target: WidgetId,
-  /// Recipient of this particular callback.
+  /// Widget whose handler is running, which can be an ancestor of the target.
   pub(super) current: WidgetId,
-  /// This callback's location on the route.
+  /// Whether the handler runs during capture, at the target or during bubbling.
   pub(super) phase: EventPhase,
-  /// A claim remains visible to all later handlers on this route.
+  /// Borrows the event's shared flag for this call. It starts false for
+  /// a new event. Once a handler sets it to true, it stays true through
+  /// the remaining phases and suppresses the event's default action.
   pub(super) handled: &'event mut bool,
-  /// Strongest update requested for this widget, or `None` if unchanged.
+  /// Work requested by this handler for `current`. Starts at `None` for
+  /// each call. A layout request takes precedence over any paint request.
   pub(super) invalidation: Option<Invalidation>,
 }
 
@@ -173,7 +184,7 @@ impl PropagationContext<'_> {
     return self.phase;
   }
 
-  /// Reads the shared claim for this event.
+  /// Checks whether this handler or an earlier one has claimed the event.
   ///
   /// # Returns
   /// True once any handler claims the event, false while still unclaimed.
@@ -183,6 +194,7 @@ impl PropagationContext<'_> {
 
   /// Claims the event without suppressing subsequent handlers.
   ///
+  /// Call this after acting on an event to suppress its default action.
   /// Repeated calls leave the original claim in place.
   pub fn mark_handled(&mut self) {
     *self.handled = true;
@@ -194,5 +206,20 @@ impl PropagationContext<'_> {
   /// - `change` - Work requested. A layout request takes priority over paint.
   pub fn invalidate(&mut self, change: Invalidation) {
     change.merge_into(&mut self.invalidation);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::InputRoute;
+
+  /// Only gameplay-owned input should reach the host's gameplay callbacks.
+  ///
+  /// Check both route values so a UI action cannot also trigger gameplay
+  /// and an unclaimed event remains available to the application.
+  #[test]
+  fn only_gameplay_input_is_forwarded() {
+    assert!(InputRoute::Gameplay.forward_to_gameplay());
+    assert!(!InputRoute::Ui.forward_to_gameplay());
   }
 }

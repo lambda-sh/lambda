@@ -1,4 +1,15 @@
-//! Context-owned widget storage with checked slot reuse.
+//! Stores the widgets owned by one [`UiContext`](super::UiContext).
+//!
+//! The context keeps a widget's position in the interface separate from
+//! its identity. A [`WidgetHandle`] names a slot in this arena, so growing
+//! the slot table or changing a widget's position leaves its handle valid.
+//! Each occupied slot owns a boxed widget and tracks the work its edits
+//! have requested.
+//!
+//! Removing a widget drops it and advances the slot's generation before
+//! reuse. If a new slider takes the old slider's slot, an edit through
+//! the old handle fails even though both widgets have the same type.
+//! The owner check also rejects handles from other contexts.
 
 use std::any::Any;
 
@@ -27,7 +38,7 @@ struct Slot {
   entry: Option<Entry>,
 }
 
-/// Private ownership table. Moving a widget in the hierarchy keeps its slot.
+/// Slot table for the widgets in one [`UiContext`](super::UiContext).
 pub(super) struct Arena {
   /// Unique across contexts, including those that have been dropped.
   owner: u64,
@@ -66,13 +77,16 @@ impl Arena {
         generation: 1,
         entry: None,
       });
+
       return self.slots.len() - 1;
     });
+
     let slot = &mut self.slots[index];
     slot.entry = Some(Entry {
       widget: Box::new(widget),
       invalidation: Some(Invalidation::Layout),
     });
+
     return WidgetHandle::new(WidgetId {
       owner: self.owner,
       slot: index,
@@ -80,7 +94,7 @@ impl Arena {
     });
   }
 
-  /// Resolves the complete identity before allowing a mutation.
+  /// Borrows the live slot matching a widget's owner, index and generation.
   ///
   /// # Arguments
   /// - `identity` - Non-owning widget ID supplied by the caller.
@@ -91,7 +105,7 @@ impl Arena {
   ///
   /// # Errors
   /// Returns [`UiError::InvalidHandle`] for foreign, missing or stale IDs.
-  fn resolve(
+  fn resolve_live_slot_mut(
     &mut self,
     identity: WidgetId,
     operation: &'static str,
@@ -103,6 +117,7 @@ impl Arena {
         reason: "the widget belongs to a different context",
       });
     }
+
     return self
       .slots
       .get_mut(identity.slot)
@@ -116,7 +131,7 @@ impl Arena {
       });
   }
 
-  /// Invokes a typed edit only after identity and type checks succeed.
+  /// Edits the widget named by a typed handle and records the work it needs.
   ///
   /// # Arguments
   /// - `handle` - Handle issued for this type and allocation.
@@ -127,26 +142,37 @@ impl Arena {
   ///
   /// # Errors
   /// Returns [`UiError::InvalidHandle`] before calling `edit` on a mismatch.
-  pub(super) fn update<T: Widget>(
+  pub(super) fn update_widget<T: Widget>(
     &mut self,
     handle: WidgetHandle<T>,
     edit: impl FnOnce(&mut T) -> Invalidation,
   ) -> Result<(), UiError> {
     let identity = handle.id();
-    let slot = self.resolve(identity, "update")?;
+    let slot = self.resolve_live_slot_mut(identity, "update")?;
+
     let error = UiError::InvalidHandle {
       operation: "update",
       identity,
       reason: "the widget type does not match the handle",
     };
     let entry = slot.entry.as_mut().ok_or(error)?;
-    let widget: &mut dyn Any = entry.widget.as_mut();
-    let change = edit(widget.downcast_mut::<T>().ok_or(error)?);
+
+    // The arena stores different controls as Box<dyn Widget>. Borrow the
+    // widget inside the box as dyn Any so downcast_mut can verify that
+    // its concrete type matches T before the edit receives &mut T.
+    let erased: &mut dyn Any = entry.widget.as_mut();
+    let widget = erased.downcast_mut::<T>().ok_or(error)?;
+
+    let change = edit(widget);
     change.merge_into(&mut entry.invalidation);
+
     return Ok(());
   }
 
   /// Releases one widget and makes its previous handles stale.
+  ///
+  /// [`UiContext::remove`](super::UiContext::remove) clears the root only
+  /// after this operation succeeds. The arena manages slot reuse internally.
   ///
   /// # Arguments
   /// - `identity` - Live widget to release.
@@ -157,12 +183,14 @@ impl Arena {
   /// # Errors
   /// Returns [`UiError::InvalidHandle`] without removing a different widget.
   pub(super) fn remove(&mut self, identity: WidgetId) -> Result<(), UiError> {
-    let slot = self.resolve(identity, "remove")?;
+    let slot = self.resolve_live_slot_mut(identity, "remove")?;
     slot.entry = None;
+
     if let Some(generation) = slot.generation.checked_add(1) {
       slot.generation = generation;
       self.available.push(identity.slot);
     }
+
     return Ok(());
   }
 }

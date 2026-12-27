@@ -1,4 +1,8 @@
-//! Widget-local groups in shared, reusable recording storage.
+//! Collects drawing commands from successive [`Widget::render`] calls.
+//!
+//! Each widget appends its commands to the same [`UiRecorder`]. A
+//! [`UiDrawList`] identifies the range written by one callback. Ranges
+//! preserve paint order even when a widget has nothing to draw.
 
 use std::ops::Range;
 
@@ -14,8 +18,8 @@ use crate::{
   text::TextLayout,
 };
 
-/// One logical draw in the order issued by the widget.
-enum Command {
+/// One drawing operation issued by a widget in logical coordinates.
+enum UiDrawCommand {
   /// A solid fill in straight linear color.
   Fill {
     /// Logical destination before clipping.
@@ -39,7 +43,7 @@ enum Command {
   },
 }
 
-impl Command {
+impl UiDrawCommand {
   /// Checks draw inputs, including geometry from struct literals.
   ///
   /// # Returns
@@ -53,11 +57,13 @@ impl Command {
         if !color.iter().all(|value| (0.0..=1.0).contains(value)) {
           return Err("fill components must be finite and in 0..=1");
         }
+
         *bounds
       }
       Self::Image { bounds, .. } => *bounds,
       Self::Text { layout, origin } => {
         let [width, height] = layout.size();
+
         Rect {
           x: origin.x,
           y: origin.y,
@@ -75,15 +81,18 @@ impl Command {
 
 /// Reusable storage for recording individual widgets without a GPU.
 ///
-/// Widgets share one sequence of commands. Clear it between recordings
-/// to release resource references while retaining the allocated capacity.
+/// Call [`record`](Self::record) once per widget in paint order. The
+/// recorder owns the commands, including references to prepared text and
+/// images, so the widget can be dropped after recording. Call
+/// [`clear`](Self::clear) to release those references and reuse the
+/// allocated storage for the next frame.
 pub struct UiRecorder {
   /// Process-wide owner for rejecting groups from other recorders.
   identity: u64,
   /// Callback sequence, never reset when command storage is cleared.
   group: u64,
   /// Owned commands in paint order across all successful callbacks.
-  commands: Vec<Command>,
+  commands: Vec<UiDrawCommand>,
 }
 
 impl UiRecorder {
@@ -102,13 +111,17 @@ impl UiRecorder {
     });
   }
 
-  /// Appends a single widget's commands to the recording.
+  /// Calls [`Widget::render`] and validates the widget's drawing commands.
+  ///
+  /// The widget must return the one list it built during this call.
+  /// If validation fails, the recorder discards everything this widget
+  /// appended and keeps all earlier widgets' commands in order.
   ///
   /// # Arguments
   /// - `widget` - Control to paint. Its borrow ends with this call.
   ///
   /// # Returns
-  /// The accepted group, including an empty group for a widget with no ink.
+  /// The accepted list, which is empty if the widget drew nothing.
   ///
   /// # Errors
   /// Returns [`UiError::InvalidDraw`] for an invalid command, multiple lists
@@ -118,16 +131,25 @@ impl UiRecorder {
     return self.record_with(|context| widget.render(context));
   }
 
-  /// Limits the writes from a callback to one validated group.
+  /// Runs a render callback and keeps its commands only if validation succeeds.
+  ///
+  /// Assign a fresh group number even for an empty list. Two callbacks
+  /// can produce the same range, so both the recorder identity and the
+  /// group number must match. Save the starting index before calling
+  /// `render` so a rejected list or command can be rolled back without
+  /// disturbing earlier widgets. A rejected callback consumes its number.
   ///
   /// # Arguments
-  /// - `render` - Widget callback with temporary access to this recorder.
+  /// - `render` - Callback that borrows this recorder to build one list.
   ///
   /// # Returns
   /// The accepted range in paint order.
   ///
   /// # Errors
-  /// Rejects a spent sequence, malformed input or an unrelated group.
+  /// Returns [`UiError::IdentityExhausted`] before invoking `render` if no
+  /// group number remains. Returns [`UiError::InvalidDraw`] if the callback
+  /// opens zero or multiple lists, returns a different callback's list
+  /// or appends an invalid command.
   fn record_with(
     &mut self,
     render: impl FnOnce(&mut UiRenderContext<'_>) -> UiDrawList,
@@ -136,6 +158,7 @@ impl UiRecorder {
       .group
       .checked_add(1)
       .ok_or(UiError::IdentityExhausted)?;
+
     let start = self.commands.len();
     let mut context = UiRenderContext {
       recorder: self,
@@ -150,7 +173,7 @@ impl UiRecorder {
     } else {
       self.commands[start..]
         .iter()
-        .try_for_each(Command::validate)
+        .try_for_each(UiDrawCommand::validate)
     };
 
     if let Err(reason) = validation {
@@ -160,6 +183,7 @@ impl UiRecorder {
         reason,
       });
     }
+
     return Ok(list);
   }
 
@@ -169,7 +193,7 @@ impl UiRecorder {
   }
 }
 
-/// A widget's temporary access to the recorder during [`Widget::render`].
+/// A widget's access to the shared recorder for one [`Widget::render`] call.
 pub struct UiRenderContext<'draw> {
   /// Storage shared by successive callbacks.
   recorder: &'draw mut UiRecorder,
@@ -178,12 +202,23 @@ pub struct UiRenderContext<'draw> {
 }
 
 impl UiRenderContext<'_> {
-  /// Starts the only draw list for this widget.
+  /// Marks where this widget's commands begin in the shared recorder.
+  ///
+  /// Call this once in [`Widget::render`]. Each draw on the returned
+  /// builder appends directly to the recorder in paint order. Return
+  /// [`finish()`](UiDrawListBuilder::finish) to identify the commands
+  /// appended since this call. A widget with nothing to paint can return
+  /// `context.draw_list().finish()` immediately.
+  ///
+  /// Opening a second list causes [`UiRecorder::record`] to reject all
+  /// commands from this callback, even if the first list was empty.
   ///
   /// # Returns
-  /// A builder borrowing storage until [`UiDrawListBuilder::finish`].
+  /// A builder that borrows the recorder exclusively until it is finished
+  /// or dropped.
   pub fn draw_list(&mut self) -> UiDrawListBuilder<'_> {
     self.lists = self.lists.saturating_add(1);
+
     return UiDrawListBuilder {
       start: self.recorder.commands.len(),
       recorder: self.recorder,
@@ -207,7 +242,10 @@ impl UiDrawListBuilder<'_> {
   /// - `bounds` - Destination in logical pixels.
   /// - `color` - Straight linear red, green, blue and alpha in `0..=1`.
   pub fn fill_rect(&mut self, bounds: Rect, color: [f32; 4]) {
-    self.recorder.commands.push(Command::Fill { bounds, color });
+    self
+      .recorder
+      .commands
+      .push(UiDrawCommand::Fill { bounds, color });
   }
 
   /// Maps the entire texture into a rectangle.
@@ -216,7 +254,7 @@ impl UiDrawListBuilder<'_> {
   /// - `texture` - Texture whose shared allocation the recording retains.
   /// - `bounds` - Unclipped destination in logical pixels.
   pub fn draw_image(&mut self, texture: &Texture, bounds: Rect) {
-    self.recorder.commands.push(Command::Image {
+    self.recorder.commands.push(UiDrawCommand::Image {
       _texture: texture.clone(),
       bounds,
     });
@@ -228,7 +266,7 @@ impl UiDrawListBuilder<'_> {
   /// - `layout` - Immutable text layout retained by the recording.
   /// - `origin` - Logical top-left position of the layout.
   pub fn draw_text(&mut self, layout: &TextLayout, origin: Point) {
-    self.recorder.commands.push(Command::Text {
+    self.recorder.commands.push(UiDrawCommand::Text {
       layout: layout.clone(),
       origin,
     });
