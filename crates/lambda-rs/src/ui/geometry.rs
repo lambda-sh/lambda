@@ -354,6 +354,11 @@ mod tests {
   /// Invalid lengths identify the failing dimension in every build.
   #[test]
   fn invalid_distances_are_rejected() {
+    let error = Insets::new(1.0, 1.0, -2.0, 1.0).unwrap_err();
+    assert!(error.to_string().contains("right inset"));
+    let error = Rect::new(0.0, 0.0, -3.0, 1.0).unwrap_err();
+    assert!(error.to_string().contains("width"));
+
     for value in [-1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
       assert!(matches!(
         Extent::new(1.0, value),

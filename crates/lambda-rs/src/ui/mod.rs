@@ -14,12 +14,20 @@ use std::sync::atomic::{
   Ordering,
 };
 
+mod arena;
+mod context;
 mod draw;
 mod error;
 mod event;
 mod geometry;
+mod handle;
 mod widget;
 
+pub use context::{
+  UiBuilder,
+  UiContext,
+  UiContextBuilder,
+};
 pub use draw::{
   UiDrawList,
   UiDrawListBuilder,
@@ -42,6 +50,10 @@ pub use geometry::{
   Insets,
   Point,
   Rect,
+};
+pub use handle::{
+  WidgetHandle,
+  WidgetId,
 };
 pub use widget::Widget;
 

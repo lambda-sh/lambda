@@ -1,6 +1,9 @@
 //! Host input and the per-handler view of a propagating event.
 
-use super::Point;
+use super::{
+  Point,
+  WidgetId,
+};
 use crate::events::{
   Button,
   Key,
@@ -116,11 +119,27 @@ pub enum Invalidation {
   Layout,
 }
 
+impl Invalidation {
+  /// Preserves the strongest outstanding request for a widget.
+  ///
+  /// # Arguments
+  /// - `pending` - Previous request, or `None` when the widget was clean.
+  pub(super) fn merge_into(self, pending: &mut Option<Self>) {
+    if *pending != Some(Self::Layout) {
+      *pending = Some(self);
+    }
+  }
+}
+
 /// Temporary handler access to the mutable state of a single event.
 ///
 /// Handlers share the handled flag across all phases. Each widget records
 /// its own invalidation independently of whether it claims the input.
 pub struct PropagationContext<'event> {
+  /// Destination chosen when the route began.
+  pub(super) target: WidgetId,
+  /// Recipient of this particular callback.
+  pub(super) current: WidgetId,
   /// This callback's location on the route.
   pub(super) phase: EventPhase,
   /// A claim remains visible to all later handlers on this route.
@@ -130,6 +149,22 @@ pub struct PropagationContext<'event> {
 }
 
 impl PropagationContext<'_> {
+  /// Identifies the destination of the event.
+  ///
+  /// # Returns
+  /// The same target ID during capture, target and bubble.
+  pub fn target(&self) -> WidgetId {
+    return self.target;
+  }
+
+  /// Identifies the widget currently handling the event.
+  ///
+  /// # Returns
+  /// The target during its own callback or an ancestor during propagation.
+  pub fn current(&self) -> WidgetId {
+    return self.current;
+  }
+
   /// Identifies the current phase.
   ///
   /// # Returns
@@ -158,8 +193,6 @@ impl PropagationContext<'_> {
   /// # Arguments
   /// - `change` - Work requested. A layout request takes priority over paint.
   pub fn invalidate(&mut self, change: Invalidation) {
-    if self.invalidation != Some(Invalidation::Layout) {
-      self.invalidation = Some(change);
-    }
+    change.merge_into(&mut self.invalidation);
   }
 }

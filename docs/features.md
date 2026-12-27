@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-27T02:14:55Z"
-version: "0.1.92"
+last_updated: "2026-12-27T02:24:38Z"
+version: "0.1.93"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "e1119460d05cbda2dfa46ce97e5c23bfb97f6f17"
+repo_commit: "2478fa7772cb922d815586261a0e0be3fb5d64ac"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text", "ui"]
@@ -196,9 +196,11 @@ Usage examples
 All `lambda-rs` UI features default to **off in debug and release**.
 
 - `ui` (umbrella) enables `ui-core` with no additional runtime cost.
-- `ui-core` enables `text-layout` and exposes logical geometry in
-  `lambda::ui`. Constructing and checking geometry takes constant time
-  and requires no heap allocation.
+- `ui-core` enables `text-layout` and exposes geometry, `Widget`,
+  `UiRecorder` and `UiContext` in `lambda::ui`. A context owns one root
+  widget. It allocates storage on mount and checks handles in constant
+  time. Recording costs CPU time per draw and retains references to
+  textures and shaped text. Clearing the recorder reuses its capacity.
 
 The [UI framework specification](specs/ui/ui-framework.md#cargo-features)
 also defines two features that are not yet available in Cargo.
@@ -1156,6 +1158,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.93 (2026-12-27) — Describe widget ownership and recording costs.
 - 0.1.92 (2026-12-27) — Document the initial UI feature set.
 - 0.1.91 (2026-12-27) — Catalog the UI features and their costs.
 - 0.1.90 (2026-12-26) — Add the audio mixer to the audio umbrella and

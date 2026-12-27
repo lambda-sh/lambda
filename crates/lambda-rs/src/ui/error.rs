@@ -2,12 +2,30 @@
 
 use std::fmt;
 
+use super::WidgetId;
+
 /// A rejected UI operation with the input that caused the failure.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum UiError {
   /// Allocating another identity would reuse a previously issued one.
   IdentityExhausted,
+  /// A widget lookup failed before a caller's edit could run.
+  InvalidHandle {
+    /// Context operation that requested the lookup.
+    operation: &'static str,
+    /// Handle identity supplied by the caller.
+    identity: WidgetId,
+    /// Whether the owner, live allocation or widget type was wrong.
+    reason: &'static str,
+  },
+  /// The requested operation would violate a tree invariant.
+  InvalidTree {
+    /// Rejected tree operation.
+    operation: &'static str,
+    /// Rule the caller must satisfy before retrying.
+    reason: &'static str,
+  },
   /// The current widget's draw group could not be recorded.
   InvalidDraw {
     /// One-based callback number in the recorder, including failed attempts.
@@ -44,6 +62,16 @@ impl fmt::Display for UiError {
   /// Propagates a write failure from `formatter`.
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     return match self {
+      Self::InvalidHandle {
+        operation,
+        identity,
+        reason,
+      } => {
+        write!(formatter, "cannot {operation} {identity:?}: {reason}")
+      }
+      Self::InvalidTree { operation, reason } => {
+        write!(formatter, "cannot {operation}: {reason}")
+      }
       Self::IdentityExhausted => {
         formatter.write_str("UI identity space exhausted")
       }

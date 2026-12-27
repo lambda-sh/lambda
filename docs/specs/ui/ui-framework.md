@@ -3,13 +3,13 @@ title: "Lambda UI Framework"
 document_id: "ui-framework-2026-12-26"
 status: "draft"
 created: "2026-12-26T22:19:08Z"
-last_updated: "2026-12-27T02:05:19Z"
-version: "0.1.2"
+last_updated: "2026-12-27T02:24:38Z"
+version: "0.1.3"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "43afb59dc7dbad3194fd1761081a053639646c7a"
+repo_commit: "2478fa7772cb922d815586261a0e0be3fb5d64ac"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "ui", "runtime", "input", "rendering"]
@@ -67,6 +67,13 @@ application builds the menu once and edits it through stable handles.
 `UiContext` keeps focus on the slider as its position changes.
 
 ## Scope
+
+The [current API](../../../crates/lambda-rs/src/ui/mod.rs) supports
+one root widget, typed updates and removal. Use the
+[single-root example](../../../crates/lambda-rs/src/ui/context.rs) to
+try it. `UiRecorder` can record individual widgets without a window.
+The full settings menu also needs containers, layout, input dispatch
+and rendering. The checklist tracks those remaining requirements.
 
 | Issue                                                  | First release                                                                                                   |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
@@ -664,9 +671,10 @@ path. Manual routing returns the error to its host.
 
 ### Cargo Features
 
-The [UI features](../../features.md#ui-features) are opt-in. The table
-lists debug and release defaults in that order. Only granular features
-gate implementation code.
+The [UI features](../../features.md#ui-features) are opt-in. Today `ui`
+enables `ui-core`, which enables `text-layout`. The table lists the full
+first release feature set and its debug and release defaults, in that
+order. Only granular features gate implementation code.
 
 | Crate                | Feature              | Status             | Default   | Behavior and cost                                                                                                 |
 | -------------------- | -------------------- | ------------------ | --------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -796,14 +804,18 @@ the relevant source, test or benchmark report from the checked item.
 
 - [ ] The same container can measure and draw different widget types through
   `dyn Widget`. [UI-01a](#public-api-tests)
-- [ ] A typed handle permits updates only to its widget type.
-  [UI-01b](#public-api-tests)
+- [x] A typed handle permits updates only to its widget type.
+  [UI-01b](#public-api-tests) —
+  [typed updates and compile-fail example](../../../crates/lambda-rs/src/ui/context.rs),
+  [checked lookup tests](../../../crates/lambda-rs/src/ui/arena/tests.rs).
 - [ ] A failed mount leaves the context unchanged and invalidates every
   provisional ID. [UI-01c](#tree-and-recorder-unit-tests)
 - [ ] Moving a live widget preserves its identity and focus.
   [UI-02a](#public-api-tests)
 - [ ] A removed widget's handles cannot access a replacement or a widget in
   another context. [UI-02b](#tree-and-recorder-unit-tests)
+  [Root removal and slot reuse](../../../crates/lambda-rs/src/ui/arena/tests.rs)
+  are covered. Repeat with descendants when subtree removal is available.
 - [ ] Edits requested by a handler take effect between events.
   [UI-02c](#runtime-tests)
 - [ ] An invalid structural edit rejects the whole batch.
@@ -1167,6 +1179,7 @@ translates those groups into the existing `RenderCommand` stream.
 
 ## Changelog
 
+- 2026-12-27 (v0.1.3) — Link the single-root API and typed handle tests.
 - 2026-12-27 (v0.1.2) — Specify child conversions, queued edits, manual
   input state and the lifetime of a recorded frame.
 - 2026-12-27 (v0.1.1) — Clarify widget responsibilities and give each

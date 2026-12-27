@@ -95,7 +95,19 @@ fn rejected_draws_preserve_prior_commands_and_allow_retry() {
     return context.draw_list().finish();
   });
   assert!(matches!(duplicate, Err(UiError::InvalidDraw { .. })));
+  assert!(duplicate.unwrap_err().to_string().contains("one draw list"));
   assert_eq!(recorder.record(&slider).unwrap().range, 2..4);
+}
+
+/// Exhausting the callback sequence cannot alias a previously issued group.
+#[test]
+fn exhausted_recorder_rejects_a_new_callback() {
+  let mut recorder = UiRecorder::new().unwrap();
+  recorder.group = u64::MAX;
+  let result = recorder.record_with(|_| panic!("exhausted recorder ran"));
+  let error = result.unwrap_err();
+  assert_eq!(error, UiError::IdentityExhausted);
+  assert!(error.to_string().contains("exhausted"));
 }
 
 /// The recorder keeps prepared text usable after the widget drops its copy.

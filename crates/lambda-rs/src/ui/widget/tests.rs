@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::ui::{
+  arena::Arena,
   EventPhase,
   InputRoute,
   Invalidation,
@@ -183,8 +184,12 @@ fn heterogeneous_widgets_share_a_recorder() {
 /// The default handler observes without claiming or scheduling an update.
 #[test]
 fn default_event_handler_leaves_the_route_unchanged() {
+  let mut arena = Arena::new().unwrap();
+  let target = arena.insert(Heading::default()).id();
   let mut handled = false;
   let mut context = PropagationContext {
+    target,
+    current: target,
     phase: EventPhase::Target,
     handled: &mut handled,
     invalidation: None,
@@ -202,10 +207,19 @@ fn default_event_handler_leaves_the_route_unchanged() {
 /// A capture claim survives both subsequent phases and repeated claims.
 #[test]
 fn handlers_share_a_monotonic_claim() {
+  let mut arena = Arena::new().unwrap();
+  let parent = arena.insert(Heading::default()).id();
+  let target = arena.insert(Slider::default()).id();
   let mut handled = false;
   let event = UiEvent::FocusGained;
-  for phase in [EventPhase::Capture, EventPhase::Target, EventPhase::Bubble] {
+  for (phase, current) in [
+    (EventPhase::Capture, parent),
+    (EventPhase::Target, target),
+    (EventPhase::Bubble, parent),
+  ] {
     let mut context = PropagationContext {
+      target,
+      current,
       phase,
       handled: &mut handled,
       invalidation: None,
@@ -215,6 +229,8 @@ fn handlers_share_a_monotonic_claim() {
       context.mark_handled();
     }
     Slider::default().on_event(&event, &mut context);
+    assert_eq!(context.target(), target);
+    assert_eq!(context.current(), current);
     assert!(context.is_handled());
     assert_eq!(context.invalidation, None);
     context.invalidate(Invalidation::Paint);
