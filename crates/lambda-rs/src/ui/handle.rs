@@ -25,12 +25,17 @@ pub struct WidgetId {
 ///
 /// Keep the typed handle for [`UiContext::update`](super::UiContext::update)
 /// and pass [`Self::id`] to operations that accept any widget type.
-/// Neither copying nor formatting the handle requires those traits on `T`.
+/// Copying or cloning a handle gives you another handle to the same
+/// widget, even when `T` implements neither [`Copy`] nor [`Clone`].
+/// Formatting the handle only reads its ID.
 pub struct WidgetHandle<T: Widget> {
   /// Identity checked before every access.
   identity: WidgetId,
-  /// Invariance prevents coercing handles between different widget types.
-  widget: PhantomData<fn(T) -> T>,
+  /// Associates the handle with `T` without storing a widget or a function.
+  /// Using `T` as both input and output makes the handle invariant in `T`.
+  /// Even if one widget type is a subtype of another, their handles cannot
+  /// be substituted for each other.
+  widget_type: PhantomData<fn(T) -> T>,
 }
 
 impl<T: Widget> WidgetHandle<T> {
@@ -44,7 +49,7 @@ impl<T: Widget> WidgetHandle<T> {
   pub(super) fn new(identity: WidgetId) -> Self {
     return Self {
       identity,
-      widget: PhantomData,
+      widget_type: PhantomData,
     };
   }
 
@@ -57,11 +62,14 @@ impl<T: Widget> WidgetHandle<T> {
   }
 }
 
+/// A manual implementation avoids the `T: Copy` bound added by derive.
 impl<T: Widget> Copy for WidgetHandle<T> {}
 
+/// A manual implementation lets callers clone a handle even when its
+/// widget does not implement [`Clone`].
 #[expect(
   clippy::non_canonical_clone_impl,
-  reason = "Keep the explicit return required by the repository for *self."
+  reason = "Lambda requires explicit returns. Clippy expects a bare `*self`."
 )]
 impl<T: Widget> Clone for WidgetHandle<T> {
   /// Copies the handle without cloning its widget.

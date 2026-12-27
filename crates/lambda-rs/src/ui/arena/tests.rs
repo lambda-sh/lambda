@@ -25,19 +25,26 @@ fn mount_volume(context: &mut UiContext) -> WidgetHandle<Slider> {
   return volume;
 }
 
-/// Copying a handle gives two ways to edit the same live widget.
+/// Copying and cloning a handle preserve the identity of the live widget.
 ///
-/// The slider implements neither `Copy` nor `Clone`. Using both handles
-/// after assignment checks that only the handle needs to be copyable.
-/// The copy must report the original ID in its debug output and see the
-/// volume written through the original handle.
+/// The slider implements neither `Copy` nor `Clone`. Both assignment and
+/// an explicit clone must preserve the ID. The copy must report that ID
+/// in its debug output and the clone must see edits made through the
+/// original handle.
 #[test]
 fn copied_handles_update_the_same_root() {
   let mut context = UiContext::builder().build().unwrap();
   let volume = mount_volume(&mut context);
   let copy = volume;
 
+  #[expect(
+    clippy::clone_on_copy,
+    reason = "Exercise the handle's Clone implementation on a non-Clone widget."
+  )]
+  let cloned = volume.clone();
+
   assert_eq!(copy.id(), volume.id());
+  assert_eq!(cloned.id(), volume.id());
   assert!(format!("{copy:?}").contains(&format!("{:?}", volume.id())));
 
   context
@@ -48,7 +55,7 @@ fn copied_handles_update_the_same_root() {
     .unwrap();
 
   context
-    .update(copy, |control| {
+    .update(cloned, |control| {
       assert_eq!(control.value, 0.75);
       return Invalidation::Layout;
     })
