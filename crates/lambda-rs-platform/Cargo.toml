@@ -22,7 +22,7 @@ naga = { version = "=31.0.1", optional = true, default-features = false, feature
   "glsl-in",
   "wgsl-in",
 ] }
-rand = "=0.8.8"
+rand = "=0.10.5"
 obj-rs = "=0.7.4"
 wgpu = { version = "=31.0.1", optional = true, features = ["wgsl", "spirv"] }
 pollster = { version = "=0.4.0", optional = true }
