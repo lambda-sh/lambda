@@ -22,6 +22,7 @@ mod audio_loading;
 mod audio_mixer;
 
 mod camera_2d;
+mod fixed_step;
 mod window_public;
 
 #[cfg(feature = "input-mapping")]

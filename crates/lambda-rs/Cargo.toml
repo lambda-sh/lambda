@@ -58,6 +58,10 @@ required-features = ["profiling-allocator"]
 harness = false
 
 [[example]]
+name = "fixed_step"
+required-features = ["physics-2d"]
+
+[[example]]
 name = "profile_level"
 required-features = ["profiling-allocations"]
 

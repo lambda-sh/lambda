@@ -132,3 +132,86 @@ fn charges_failed_ticks_before_retaining_unstarted_work() {
     assert_eq!(drained.started, kept);
   }
 }
+
+/// Compare every report to repeated subtraction over sustained overload,
+/// intermittent failures, catch-up without elapsed time and uneven frames.
+#[test]
+fn agrees_with_subtraction_model() {
+  let interval = Duration::from_millis(20);
+  for (policy, maximum) in [
+    (TickRetention::Discard, 0),
+    (TickRetention::KeepUpTo(0), 0),
+    (TickRetention::KeepUpTo(2), 2),
+    (TickRetention::KeepAll, usize::MAX),
+  ] {
+    let mut clock = FixedStepSchedulerBuilder::new(interval)
+      .with_retention(policy)
+      .build()
+      .unwrap();
+    let mut pending = Duration::ZERO;
+    let frames = [205, 20, 17, 0, 3, 9, 51]
+      .into_iter()
+      .chain([205; 100])
+      .chain([0; 300]);
+
+    for (index, millis) in frames.enumerate() {
+      let elapsed = Duration::from_millis(millis);
+      let total = pending + elapsed;
+      let fail_second = index % 7 == 3;
+      let mut expected = FixedStepReport::default();
+      pending = total;
+      while pending >= interval && expected.started < 4 {
+        pending -= interval;
+        expected.started += 1;
+        if fail_second && expected.started == 2 {
+          break;
+        }
+        expected.completed += 1;
+      }
+
+      let mut kept = 0;
+      while pending >= interval {
+        pending -= interval;
+        if kept < maximum {
+          expected.retained += interval;
+          kept += 1;
+        } else {
+          expected.dropped += interval;
+        }
+      }
+      expected.remainder = pending;
+      pending += expected.retained;
+
+      let mut calls = 0;
+      let result = clock.advance(elapsed, |_| {
+        calls += 1;
+        if fail_second && calls == 2 {
+          return Err(index);
+        }
+        return Ok(());
+      });
+      assert_eq!(calls, expected.started);
+      let report = match result {
+        Ok(report) => {
+          assert_eq!(expected.completed, expected.started);
+          report
+        }
+        Err(FixedStepError::Tick { source, report }) => {
+          assert_eq!(source, index);
+          assert_eq!(expected.completed + 1, expected.started);
+          report
+        }
+        Err(error) => panic!("unexpected error: {error}"),
+      };
+      assert_eq!(report, expected, "{policy:?} frame {index}");
+      assert_eq!(
+        total,
+        interval * report.started
+          + report.dropped
+          + report.retained
+          + report.remainder
+      );
+    }
+    assert!(pending < interval);
+  }
+}
