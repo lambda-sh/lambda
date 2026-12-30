@@ -1,8 +1,9 @@
 //! Ordered edits to the retained tree.
 //!
 //! New allocations stay provisional while a batch checks each request
-//! against the preceding ones. Only changed nodes need private copies.
-//! A rejected batch drops those copies and releases its allocations.
+//! against the preceding ones. Appends accumulate separately from live
+//! siblings until an indexed edit requires a private copy of their order.
+//! A rejected batch discards the changes and releases its allocations.
 //! Single calls on the context use the same path as multi-edit batches.
 
 use std::{
@@ -78,8 +79,11 @@ struct Batch<'tree> {
   queue: Vec<Edit>,
   /// All new slots to retire if any request fails.
   provisional: Vec<WidgetId>,
-  /// New nodes and private copies of edited nodes.
+  /// New nodes and edits. For live nodes, `children` holds only appends
+  /// unless `reordered` marks it as a complete replacement.
   changed: HashMap<WidgetId, Node>,
+  /// Live parents with a complete private sibling list.
+  reordered: HashSet<WidgetId>,
   /// IDs already removed in the prospective tree.
   removed: HashSet<WidgetId>,
   /// Branches whose layout inputs change on success.
@@ -100,6 +104,7 @@ impl<'tree> Batch<'tree> {
       queue: Vec::new(),
       provisional: Vec::new(),
       changed: HashMap::new(),
+      reordered: HashSet::new(),
       removed: HashSet::new(),
       layout: HashSet::new(),
     };
@@ -137,7 +142,7 @@ impl<'tree> Batch<'tree> {
     return Ok(handle);
   }
 
-  /// Reads the most recent version of a node in this batch.
+  /// Reads prospective node metadata. Use `children` for the sibling list.
   ///
   /// # Arguments
   /// - `identity` - Full identity, including the generation.
@@ -169,7 +174,7 @@ impl<'tree> Batch<'tree> {
       .ok_or(error);
   }
 
-  /// Copies a node on its first write within this batch.
+  /// Stages node metadata without copying any existing children.
   ///
   /// # Arguments
   /// - `identity` - Widget to edit.
@@ -198,9 +203,71 @@ impl<'tree> Batch<'tree> {
       Entry::Occupied(entry) => entry.into_mut(),
       Entry::Vacant(entry) => {
         let original = self.context.nodes.get(&identity).ok_or(error)?;
-        entry.insert(original.clone())
+        entry.insert(Node {
+          children: Vec::new(),
+          ..*original
+        })
       }
     });
+  }
+
+  /// Visits the complete prospective child list without allocating.
+  ///
+  /// # Arguments
+  /// - `parent` - Parent whose ordered children are needed.
+  /// - `operation` - Operation for the diagnostic.
+  ///
+  /// # Returns
+  /// Unchanged siblings followed by appends, or the replacement order.
+  ///
+  /// # Errors
+  /// Rejects missing, foreign, stale or removed parents.
+  fn children(
+    &self,
+    parent: WidgetId,
+    operation: &'static str,
+  ) -> Result<impl Iterator<Item = WidgetId> + '_, UiError> {
+    let node = self.node(parent, operation)?;
+    let mut prefix = &[][..];
+    if self.changed.contains_key(&parent) && !self.reordered.contains(&parent) {
+      if let Some(original) = self.context.nodes.get(&parent) {
+        prefix = &original.children;
+      }
+    }
+    return Ok(prefix.iter().chain(&node.children).copied());
+  }
+
+  /// Materializes the sibling order once for positional edits.
+  ///
+  /// # Arguments
+  /// - `parent` - Parent being reordered.
+  /// - `operation` - Operation for the diagnostic.
+  ///
+  /// # Returns
+  /// Private siblings including all preceding appends.
+  ///
+  /// # Errors
+  /// Rejects missing, foreign, stale or removed parents.
+  fn reorder(
+    &mut self,
+    parent: WidgetId,
+    operation: &'static str,
+  ) -> Result<&mut Vec<WidgetId>, UiError> {
+    let replacement = if self.context.nodes.contains_key(&parent)
+      && !self.reordered.contains(&parent)
+    {
+      let order = self.children(parent, operation)?.collect();
+      self.reordered.insert(parent);
+      Some(order)
+    } else {
+      None
+    };
+
+    let children = &mut self.change(parent, operation)?.children;
+    if let Some(order) = replacement {
+      *children = order;
+    }
+    return Ok(children);
   }
 
   /// Finds the current parent and position of a non-root node.
@@ -227,10 +294,8 @@ impl<'tree> Batch<'tree> {
     };
     let parent = self.node(identity, operation)?.parent.ok_or(error)?;
     let index = self
-      .node(parent, operation)?
-      .children
-      .iter()
-      .position(|child| *child == identity)
+      .children(parent, operation)?
+      .position(|child| child == identity)
       .ok_or(error)?;
     return Ok((parent, index));
   }
@@ -240,7 +305,7 @@ impl<'tree> Batch<'tree> {
   /// # Arguments
   /// - `identity` - Detached or newly allocated subtree root.
   /// - `parent` - Prospective parent outside that subtree.
-  /// - `index` - Position from zero through the remaining sibling count.
+  /// - `index` - Position after detachment, or `None` to append.
   /// - `operation` - Operation for the diagnostic.
   ///
   /// # Returns
@@ -252,20 +317,24 @@ impl<'tree> Batch<'tree> {
     &mut self,
     identity: WidgetId,
     parent: WidgetId,
-    index: usize,
+    index: Option<usize>,
     operation: &'static str,
   ) -> Result<(), UiError> {
-    let children = &mut self.change(parent, operation)?.children;
-    if index > children.len() {
-      return Err(UiError::InvalidTree {
-        operation,
-        identity: parent,
-        index: Some(index),
-        reason: "index exceeds the child count after detachment",
-      });
+    if let Some(index) = index {
+      let children = self.reorder(parent, operation)?;
+      if index > children.len() {
+        return Err(UiError::InvalidTree {
+          operation,
+          identity: parent,
+          index: Some(index),
+          reason: "index exceeds the child count after detachment",
+        });
+      }
+      children.insert(index, identity);
+    } else {
+      self.change(parent, operation)?.children.push(identity);
     }
 
-    children.insert(index, identity);
     self.change(identity, operation)?.parent = Some(parent);
     self.layout.insert(parent);
     return Ok(());
@@ -291,11 +360,11 @@ impl<'tree> Batch<'tree> {
         let (parent, index, operation) = match placement {
           Placement::Before(anchor) => {
             let (parent, index) = self.position(anchor, "insert_before")?;
-            (parent, index, "insert_before")
+            (parent, Some(index), "insert_before")
           }
           Placement::End(parent) => {
-            let count = self.node(parent, "add_child")?.children.len();
-            (parent, count, "add_child")
+            self.node(parent, "add_child")?;
+            (parent, None, "add_child")
           }
         };
 
@@ -321,23 +390,20 @@ impl<'tree> Batch<'tree> {
           ancestor = self.node(candidate, "move_child")?.parent;
         }
 
-        self
-          .change(previous, "move_child")?
-          .children
-          .remove(position);
+        self.reorder(previous, "move_child")?.remove(position);
         self.layout.insert(previous);
-        self.attach(identity, parent, index, "move_child")?;
+        self.attach(identity, parent, Some(index), "move_child")?;
       }
       Edit::Remove(identity) => {
         if self.node(identity, "remove")?.parent.is_some() {
           let (parent, index) = self.position(identity, "remove")?;
-          self.change(parent, "remove")?.children.remove(index);
+          self.reorder(parent, "remove")?.remove(index);
           self.layout.insert(parent);
         }
 
         let mut pending = vec![identity];
         while let Some(current) = pending.pop() {
-          pending.extend_from_slice(&self.node(current, "remove")?.children);
+          pending.extend(self.children(current, "remove")?);
           self.removed.insert(current);
         }
       }
@@ -389,7 +455,22 @@ impl<'tree> Batch<'tree> {
       self.context.previous_focus_order.clear();
     }
 
-    self.context.nodes.extend(self.changed.drain());
+    for (identity, mut node) in self.changed.drain() {
+      match self.context.nodes.entry(identity) {
+        Entry::Occupied(mut entry) => {
+          if !self.reordered.contains(&identity) {
+            let original = &mut entry.get_mut().children;
+            original.append(&mut node.children);
+            node.children = mem::take(original);
+          }
+          entry.insert(node);
+        }
+        Entry::Vacant(entry) => {
+          entry.insert(node);
+        }
+      }
+    }
+
     for identity in &self.removed {
       self.context.nodes.remove(identity);
       if self.context.root == Some(*identity) {
@@ -704,6 +785,67 @@ mod tests {
       volume,
       balance,
     };
+  }
+
+  /// Appends with spare capacity and flag edits reuse the live allocation.
+  ///
+  /// # Panics
+  /// Fails if any edit replaces the sibling buffer or changes its order.
+  #[test]
+  fn appends_and_flags_reuse_sibling_storage() {
+    let Menu {
+      mut context, root, ..
+    } = menu();
+    let children = &mut context.nodes.get_mut(&root).unwrap().children;
+    children.reserve(64);
+    let storage = children.as_ptr();
+    let mut expected = children.clone();
+
+    for _ in 0..64 {
+      expected.push(context.add_child(root, Row::new()).unwrap().id());
+      assert_eq!(context.nodes[&root].children.as_ptr(), storage);
+    }
+    for active in [false, true] {
+      context.set_visible(root, active).unwrap();
+      assert_eq!(context.nodes[&root].children.as_ptr(), storage);
+      context.set_enabled(root, active).unwrap();
+      assert_eq!(context.nodes[&root].children.as_ptr(), storage);
+    }
+    assert_eq!(context.nodes[&root].children, expected);
+  }
+
+  /// A staged append can become an anchor, then a branch can be retired
+  /// with both its original children and further appends.
+  ///
+  /// # Panics
+  /// Fails if an edit sees stale siblings or leaves a detached allocation.
+  #[test]
+  fn indexed_edits_and_removal_see_staged_appends() {
+    let Menu {
+      mut context,
+      audio,
+      devices,
+      balance,
+      volume,
+      ..
+    } = menu();
+    let mut batch = Batch::new(&mut context);
+    let last = batch.insert(Placement::End(devices), Row::new()).unwrap();
+    let middle = batch
+      .insert(Placement::Before(last.id()), Row::new())
+      .unwrap();
+    let extra = batch.insert(Placement::End(audio), Row::new()).unwrap();
+    batch.queue.push(Edit::Remove(audio));
+    batch.commit().unwrap();
+
+    assert_eq!(
+      context.nodes[&devices].children,
+      [balance, middle.id(), last.id()]
+    );
+    for retired in [audio, volume.id(), extra.id()] {
+      assert!(!context.nodes.contains_key(&retired));
+      assert!(context.arena.widget(retired).is_none());
+    }
   }
 
   /// The first move creates the ancestor relationship or sibling count
