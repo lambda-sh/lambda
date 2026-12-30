@@ -23,6 +23,10 @@ pub enum UiError {
   InvalidTree {
     /// Rejected tree operation.
     operation: &'static str,
+    /// Widget involved in the invalid attachment or removal.
+    identity: WidgetId,
+    /// Zero-based child position, if the operation specifies one.
+    index: Option<usize>,
     /// Rule the caller must satisfy before retrying.
     reason: &'static str,
   },
@@ -40,11 +44,11 @@ pub enum UiError {
     /// Offending value in logical pixels, before narrowing if applicable.
     value: f64,
   },
-  /// A layout setting is negative or nonfinite.
+  /// A layout setting is nonfinite or outside its permitted range.
   InvalidLayout {
     /// Name of the offending setting.
     field: &'static str,
-    /// Rejected distance in logical pixels.
+    /// Rejected distance, fraction or weight.
     value: f32,
   },
 }
@@ -69,8 +73,17 @@ impl fmt::Display for UiError {
       } => {
         write!(formatter, "cannot {operation} {identity:?}: {reason}")
       }
-      Self::InvalidTree { operation, reason } => {
-        write!(formatter, "cannot {operation}: {reason}")
+      Self::InvalidTree {
+        operation,
+        identity,
+        index,
+        reason,
+      } => {
+        write!(formatter, "cannot {operation} {identity:?}")?;
+        if let Some(index) = index {
+          write!(formatter, " at child index {index}")?;
+        }
+        write!(formatter, ": {reason}")
       }
       Self::IdentityExhausted => {
         formatter.write_str("UI identity space exhausted")
@@ -83,6 +96,21 @@ impl fmt::Display for UiError {
         "invalid {field} ({value} px), use finite f32 coordinates and \
          nonnegative finite dimensions"
       ),
+      Self::InvalidLayout {
+        field: "percentage",
+        value,
+      } => {
+        write!(formatter, "percentage ({value}) must be between 0 and 1")
+      }
+      Self::InvalidLayout {
+        field: "grow weight",
+        value,
+      } => {
+        write!(
+          formatter,
+          "grow weight ({value}) must be finite and positive"
+        )
+      }
       Self::InvalidLayout { field, value } => write!(
         formatter,
         "{field} ({value} px) must be finite and nonnegative"

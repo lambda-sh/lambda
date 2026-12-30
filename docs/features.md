@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-27T02:24:38Z"
-version: "0.1.93"
+last_updated: "2026-12-30T01:57:30Z"
+version: "0.1.94"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "2478fa7772cb922d815586261a0e0be3fb5d64ac"
+repo_commit: "e1b1b4b8fe13b3bb49ee05536f33d9a9931da33e"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text", "ui"]
@@ -197,10 +197,12 @@ All `lambda-rs` UI features default to **off in debug and release**.
 
 - `ui` (umbrella) enables `ui-core` with no additional runtime cost.
 - `ui-core` enables `text-layout` and exposes geometry, `Widget`,
-  `UiRecorder` and `UiContext` in `lambda::ui`. A context owns one root
-  widget. It allocates storage on mount and checks handles in constant
-  time. Recording costs CPU time per draw and retains references to
-  textures and shaped text. Clearing the recorder reuses its capacity.
+  `UiRecorder` and `UiContext` in `lambda::ui`. A context owns one tree
+  of widgets, including nested rows and columns. Mounting allocates
+  widget storage and checks all child links before publishing the tree.
+  Handle checks take constant time. Recording costs CPU time per draw
+  and retains references to textures and shaped text. Clearing the
+  recorder reuses its capacity.
 
 The [UI framework specification](specs/ui/ui-framework.md#cargo-features)
 also defines two features that are not yet available in Cargo.
@@ -1158,6 +1160,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.94 (2026-12-30) — Describe nested UI construction and link checks.
 - 0.1.93 (2026-12-27) — Describe widget ownership and recording costs.
 - 0.1.92 (2026-12-27) — Document the initial UI feature set.
 - 0.1.91 (2026-12-27) — Catalog the UI features and their costs.
