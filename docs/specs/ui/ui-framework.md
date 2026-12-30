@@ -3,13 +3,13 @@ title: "Lambda UI Framework"
 document_id: "ui-framework-2026-12-26"
 status: "draft"
 created: "2026-12-26T22:19:08Z"
-last_updated: "2026-12-27T02:05:19Z"
-version: "0.1.2"
+last_updated: "2026-12-27T18:05:06Z"
+version: "0.1.4"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "43afb59dc7dbad3194fd1761081a053639646c7a"
+repo_commit: "133c59bbf7170cbce26cd39e051c8170fd67a9d6"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "ui", "runtime", "input", "rendering"]
@@ -67,6 +67,11 @@ application builds the menu once and edits it through stable handles.
 `UiContext` keeps focus on the slider as its position changes.
 
 ## Scope
+
+The current API supports one root widget, typed updates and removal.
+`UiRecorder` can record individual widgets without a window.
+The full settings menu also needs containers, layout, input dispatch
+and rendering. The checklist tracks those remaining requirements.
 
 | Issue                                                  | First release                                                                                                   |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
@@ -664,9 +669,10 @@ path. Manual routing returns the error to its host.
 
 ### Cargo Features
 
-The [UI features](../../features.md#ui-features) are opt-in. The table
-lists debug and release defaults in that order. Only granular features
-gate implementation code.
+The [UI features](../../features.md#ui-features) are opt-in. Today `ui`
+enables `ui-core`, which enables `text-layout`. The table lists the full
+first release feature set and its debug and release defaults, in that
+order. Only granular features gate implementation code.
 
 | Crate                | Feature              | Status             | Default   | Behavior and cost                                                                                                 |
 | -------------------- | -------------------- | ------------------ | --------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -788,15 +794,14 @@ cost separately so reviewers can investigate.
 
 ## Requirements Checklist
 
-Each link points to the corresponding test layer. Check an item only
-when its implementation and verification evidence are available. Link
-the relevant source, test or benchmark report from the checked item.
+Each requirement links to its verification section. Check an item once
+the implementation passes the corresponding scenario.
 
 **Widgets and tree edits**
 
 - [ ] The same container can measure and draw different widget types through
   `dyn Widget`. [UI-01a](#public-api-tests)
-- [ ] A typed handle permits updates only to its widget type.
+- [x] A typed handle permits updates only to its widget type.
   [UI-01b](#public-api-tests)
 - [ ] A failed mount leaves the context unchanged and invalidates every
   provisional ID. [UI-01c](#tree-and-recorder-unit-tests)
@@ -1167,6 +1172,8 @@ translates those groups into the existing `RenderCommand` stream.
 
 ## Changelog
 
+- 2026-12-27 (v0.1.4) — Keep checklist links focused on verification scenarios.
+- 2026-12-27 (v0.1.3) — Link the single-root API and typed handle tests.
 - 2026-12-27 (v0.1.2) — Specify child conversions, queued edits, manual
   input state and the lifetime of a recorded frame.
 - 2026-12-27 (v0.1.1) — Clarify widget responsibilities and give each

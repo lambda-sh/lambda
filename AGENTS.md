@@ -67,6 +67,10 @@ focused on higher-level abstractions.
   `cargo clippy --workspace --all-targets -- -D warnings` before sending
   changes.
 - Module and file names MUST remain `snake_case`.
+- Rust modules with their own directory MUST use `<module>/mod.rs` as
+  the entry point, even when the only child file is `tests.rs`. Keep
+  standalone modules in `<module>.rs`. When creating a directory for an
+  existing module, move its file to `<module>/mod.rs`.
 - Public types MUST use `UpperCamelCase`.
 - Constants MUST use `SCREAMING_SNAKE_CASE`.
 - Use explicit return statements.
