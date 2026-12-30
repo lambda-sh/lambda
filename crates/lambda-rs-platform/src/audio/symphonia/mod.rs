@@ -7,11 +7,15 @@
 
 use std::{
   fmt,
-  io::Cursor,
+  fs::File,
+  io::{
+    self,
+    Cursor,
+    SeekFrom,
+  },
+  path::Path,
 };
 
-#[cfg(feature = "audio-decode-vorbis")]
-use symphonia::core::codecs::CODEC_TYPE_VORBIS;
 use symphonia::core::{
   audio::{
     AudioBufferRef,
@@ -26,9 +30,17 @@ use symphonia::core::{
     FormatOptions,
     FormatReader,
   },
-  io::MediaSourceStream,
-  meta::MetadataOptions,
-  probe::Hint,
+  io::{
+    MediaSource,
+    MediaSourceStream,
+  },
+};
+#[cfg(feature = "audio-decode-wav")]
+use symphonia::default::formats::WavReader;
+#[cfg(feature = "audio-decode-vorbis")]
+use symphonia::{
+  core::codecs::CODEC_TYPE_VORBIS,
+  default::formats::OggReader,
 };
 
 /// Default maximum decoded sample payload in bytes (128 MiB).
@@ -54,6 +66,8 @@ pub enum AudioDecodeError {
   InvalidData { details: String },
   /// A platform or backend error prevented decoding.
   DecodeFailed { details: String },
+  /// A source read, seek, or open operation failed.
+  Io { details: String },
   /// The decoded sample payload exceeds the configured budget.
   DecodeLimitExceeded {
     /// Maximum accepted decoded bytes.
@@ -75,6 +89,9 @@ impl fmt::Display for AudioDecodeError {
       Self::DecodeFailed { details } => {
         return write!(formatter, "audio decode failed: {details}");
       }
+      Self::Io { details } => {
+        return write!(formatter, "audio I/O error: {details}");
+      }
       Self::DecodeLimitExceeded {
         maximum_bytes,
         attempted_bytes,
@@ -87,49 +104,24 @@ impl fmt::Display for AudioDecodeError {
 
 impl std::error::Error for AudioDecodeError {}
 
-/// Build a `symphonia` probe hint from a list of likely filename extensions.
+/// Map a source error to a vendor-free audio error.
 ///
 /// # Arguments
-/// - `extensions`: A list of likely filename extensions (without a leading
-///   period) used to guide `symphonia`'s format probe.
+/// - `source_description`: Human-readable source format.
+/// - `error`: Error while reading or seeking the source.
 ///
 /// # Returns
-/// A probe hint configured with all provided extensions.
-fn hint_for_decode(extensions: &[&str]) -> Hint {
-  let mut hint_value = Hint::new();
-  for extension in extensions {
-    hint_value.with_extension(extension);
+/// Invalid data for premature end of source, or an I/O error otherwise.
+fn map_source_error(
+  source_description: &str,
+  error: io::Error,
+) -> AudioDecodeError {
+  let details = format!("{source_description}: {error}");
+  if error.kind() == io::ErrorKind::UnexpectedEof {
+    return AudioDecodeError::InvalidData { details };
   }
-  return hint_value;
-}
 
-/// Map probe-time `symphonia` errors into backend-agnostic decode errors.
-///
-/// # Arguments
-/// - `source_description`: A human-readable description used to contextualize
-///   error messages (for example, `"WAV"` or `"OGG Vorbis"`).
-/// - `error`: The `symphonia` probe error.
-///
-/// # Returns
-/// A stable, vendor-free decode error.
-fn map_probe_error(source_description: &str, error: Error) -> AudioDecodeError {
-  match error {
-    Error::Unsupported(_) => {
-      return AudioDecodeError::UnsupportedFormat {
-        details: format!("unsupported or unrecognized {source_description}"),
-      };
-    }
-    Error::IoError(_) => {
-      return AudioDecodeError::InvalidData {
-        details: format!("failed to read {source_description} bytes"),
-      };
-    }
-    other => {
-      return AudioDecodeError::DecodeFailed {
-        details: format!("{source_description} probe error: {other}"),
-      };
-    }
-  }
+  return AudioDecodeError::Io { details };
 }
 
 /// Map packet read or decode-time `symphonia` errors into decode errors.
@@ -159,10 +151,8 @@ fn map_read_or_decode_error(
         details: format!("{source_description} decode error: {error}"),
       };
     }
-    Error::IoError(_) => {
-      return AudioDecodeError::InvalidData {
-        details: format!("{source_description} read error: {error}"),
-      };
+    Error::IoError(error) => {
+      return map_source_error(source_description, error);
     }
     other => {
       return AudioDecodeError::DecodeFailed {
@@ -172,51 +162,94 @@ fn map_read_or_decode_error(
   }
 }
 
-/// Probe the container format for an in-memory audio buffer.
-///
-/// `symphonia` expects a `MediaSourceStream`. This wrapper creates an owned
-/// cursor backed by `bytes` so the probe can seek without borrowing the input.
+/// Construct a seekable media source from owned container bytes.
 ///
 /// # Arguments
-/// - `bytes`: The complete container bytes.
-/// - `source_description`: A human-readable description used to contextualize
-///   error messages.
-/// - `extensions`: A list of filename extensions used as a probe hint.
+/// - `bytes`: Complete encoded container bytes to copy.
 ///
 /// # Returns
-/// A `FormatReader` capable of reading packets from the probed container.
+/// An owned seekable source positioned at its first byte.
 ///
 /// # Errors
-/// Returns [`AudioDecodeError::UnsupportedFormat`] when the container cannot be
-/// recognized. Returns [`AudioDecodeError::InvalidData`] when the bytes are
-/// recognized but no tracks can be read.
-fn probe_format(
+/// Returns `DecodeFailed` if the encoded bytes cannot be allocated.
+fn source_from_bytes(
   bytes: &[u8],
-  source_description: &str,
-  extensions: &[&str],
-) -> Result<Box<dyn FormatReader>, AudioDecodeError> {
-  let hint_value = hint_for_decode(extensions);
+) -> Result<Box<dyn MediaSource>, AudioDecodeError> {
+  let mut owned = Vec::new();
+  owned.try_reserve_exact(bytes.len()).map_err(|error| {
+    AudioDecodeError::DecodeFailed {
+      details: format!("failed to allocate encoded audio source: {error}"),
+    }
+  })?;
+  owned.extend_from_slice(bytes);
 
-  let cursor = Cursor::new(bytes.to_vec());
-  let media_source =
-    MediaSourceStream::new(Box::new(cursor), Default::default());
+  return Ok(Box::new(Cursor::new(owned)));
+}
 
-  let probe_result = symphonia::default::get_probe()
-    .format(
-      &hint_value,
-      media_source,
-      &FormatOptions::default(),
-      &MetadataOptions::default(),
-    )
-    .map_err(|error| map_probe_error(source_description, error))?;
-
-  if probe_result.format.tracks().is_empty() {
-    return Err(AudioDecodeError::InvalidData {
-      details: "no audio tracks found".to_string(),
+/// Open a regular seekable file directly as a media source.
+///
+/// # Arguments
+/// - `path`: Path to the encoded audio file.
+///
+/// # Returns
+/// An open seekable source that reads from disk as needed.
+///
+/// # Errors
+/// Returns `Io` if the file cannot be opened, or `UnsupportedFormat` if the
+/// input is not a seekable regular file.
+fn source_from_file(
+  path: &Path,
+) -> Result<Box<dyn MediaSource>, AudioDecodeError> {
+  let file = File::open(path).map_err(|error| AudioDecodeError::Io {
+    details: error.to_string(),
+  })?;
+  if !file.is_seekable() {
+    return Err(AudioDecodeError::UnsupportedFormat {
+      details: "audio file must be seekable".to_string(),
     });
   }
 
-  return Ok(probe_result.format);
+  return Ok(Box::new(file));
+}
+
+/// Require an exact container signature and rewind the source.
+///
+/// # Arguments
+/// - `source`: Seekable container input.
+/// - `offset`: Signature offset from the beginning of the source in bytes.
+/// - `signature`: Expected four-byte container identifier.
+/// - `source_description`: Human-readable expected format name.
+///
+/// # Returns
+/// `Ok(())` when the signature matches and the source is rewound.
+///
+/// # Errors
+/// Returns an I/O error for a failed seek or read, `InvalidData` for an
+/// incomplete signature, or `UnsupportedFormat` for an incorrect signature.
+fn check_signature(
+  source: &mut dyn MediaSource,
+  offset: u64,
+  signature: &[u8; 4],
+  source_description: &str,
+) -> Result<(), AudioDecodeError> {
+  source
+    .seek(SeekFrom::Start(offset))
+    .map_err(|error| map_source_error(source_description, error))?;
+  let mut header = [0; 4];
+  source
+    .read_exact(&mut header)
+    .map_err(|error| map_source_error(source_description, error))?;
+
+  if &header != signature {
+    return Err(AudioDecodeError::UnsupportedFormat {
+      details: format!("expected {source_description} container"),
+    });
+  }
+
+  source
+    .seek(SeekFrom::Start(0))
+    .map_err(|error| map_source_error(source_description, error))?;
+  return Ok(());
 }
 
 /// Reserve capacity for additional decoded samples within the byte budget.
@@ -600,7 +633,51 @@ pub fn decode_wav_bytes_with_limit(
   bytes: &[u8],
   maximum_bytes: usize,
 ) -> Result<DecodedAudio, AudioDecodeError> {
-  let mut format = probe_format(bytes, "WAV", &["wav"])?;
+  return decode_wav_source(source_from_bytes(bytes)?, maximum_bytes);
+}
+
+/// Decode a WAV file directly within a decoded sample budget.
+///
+/// # Arguments
+/// - `path`: Path to a complete encoded WAV file.
+/// - `maximum_bytes`: Maximum decoded interleaved sample bytes.
+///
+/// # Returns
+/// Fully decoded audio from the file.
+///
+/// # Errors
+/// Returns an error for I/O failure, unsupported or malformed input,
+/// decoding failure, or an exceeded budget.
+#[cfg(feature = "audio-decode-wav")]
+pub fn decode_wav_file_with_limit(
+  path: &Path,
+  maximum_bytes: usize,
+) -> Result<DecodedAudio, AudioDecodeError> {
+  return decode_wav_source(source_from_file(path)?, maximum_bytes);
+}
+
+/// Decode a seekable WAV container.
+///
+/// # Arguments
+/// - `source`: Owned, seekable encoded source.
+/// - `maximum_bytes`: Maximum decoded interleaved sample bytes.
+///
+/// # Returns
+/// Fully decoded audio from the selected track.
+///
+/// # Errors
+/// Returns an error for I/O failure, unsupported or malformed input,
+/// decoding failure, or an exceeded budget.
+#[cfg(feature = "audio-decode-wav")]
+fn decode_wav_source(
+  mut source: Box<dyn MediaSource>,
+  maximum_bytes: usize,
+) -> Result<DecodedAudio, AudioDecodeError> {
+  check_signature(&mut *source, 0, b"RIFF", "WAV")?;
+  check_signature(&mut *source, 8, b"WAVE", "WAV")?;
+  let stream = MediaSourceStream::new(source, Default::default());
+  let mut format = WavReader::try_new(stream, &FormatOptions::default())
+    .map_err(|error| map_read_or_decode_error("WAV", error))?;
   let (track_id, codec_params) = match format.default_track() {
     Some(track) => (track.id, track.codec_params.clone()),
     None => {
@@ -615,7 +692,7 @@ pub fn decode_wav_bytes_with_limit(
     .map_err(|error| map_read_or_decode_error("WAV", error))?;
 
   return decode_track_to_interleaved_f32(
-    &mut *format,
+    &mut format,
     track_id,
     &mut *decoder,
     "WAV",
@@ -664,7 +741,50 @@ pub fn decode_ogg_vorbis_bytes_with_limit(
   bytes: &[u8],
   maximum_bytes: usize,
 ) -> Result<DecodedAudio, AudioDecodeError> {
-  let mut format = probe_format(bytes, "OGG Vorbis", &["ogg", "oga"])?;
+  return decode_ogg_vorbis_source(source_from_bytes(bytes)?, maximum_bytes);
+}
+
+/// Decode a Ogg Vorbis file directly within a decoded sample budget.
+///
+/// # Arguments
+/// - `path`: Path to a complete encoded Ogg Vorbis file.
+/// - `maximum_bytes`: Maximum decoded interleaved sample bytes.
+///
+/// # Returns
+/// Fully decoded audio from the file.
+///
+/// # Errors
+/// Returns an error for I/O failure, unsupported or malformed input,
+/// decoding failure, or an exceeded budget.
+#[cfg(feature = "audio-decode-vorbis")]
+pub fn decode_ogg_vorbis_file_with_limit(
+  path: &Path,
+  maximum_bytes: usize,
+) -> Result<DecodedAudio, AudioDecodeError> {
+  return decode_ogg_vorbis_source(source_from_file(path)?, maximum_bytes);
+}
+
+/// Decode a seekable Ogg Vorbis container.
+///
+/// # Arguments
+/// - `source`: Owned, seekable encoded source.
+/// - `maximum_bytes`: Maximum decoded interleaved sample bytes.
+///
+/// # Returns
+/// Fully decoded audio from the selected track.
+///
+/// # Errors
+/// Returns an error for I/O failure, unsupported or malformed input,
+/// decoding failure, or an exceeded budget.
+#[cfg(feature = "audio-decode-vorbis")]
+fn decode_ogg_vorbis_source(
+  mut source: Box<dyn MediaSource>,
+  maximum_bytes: usize,
+) -> Result<DecodedAudio, AudioDecodeError> {
+  check_signature(&mut *source, 0, b"OggS", "OGG Vorbis")?;
+  let stream = MediaSourceStream::new(source, Default::default());
+  let mut format = OggReader::try_new(stream, &FormatOptions::default())
+    .map_err(|error| map_read_or_decode_error("OGG Vorbis", error))?;
   let (track_id, codec_params) = match format.default_track() {
     Some(track) => (track.id, track.codec_params.clone()),
     None => {
@@ -685,7 +805,7 @@ pub fn decode_ogg_vorbis_bytes_with_limit(
     .map_err(|error| map_read_or_decode_error("OGG Vorbis", error))?;
 
   return decode_track_to_interleaved_f32(
-    &mut *format,
+    &mut format,
     track_id,
     &mut *decoder,
     "OGG Vorbis",
@@ -697,8 +817,6 @@ pub fn decode_ogg_vorbis_bytes_with_limit(
 
 #[cfg(test)]
 mod tests {
-  use std::io;
-
   use symphonia::core::audio::{
     AsAudioBufferRef,
     AudioBuffer,
@@ -707,26 +825,6 @@ mod tests {
   };
 
   use super::*;
-
-  /// Probe-time error mapping MUST produce stable vendor-free variants.
-  #[test]
-  fn probe_error_mapping_produces_vendor_free_errors() {
-    let unsupported = map_probe_error("WAV", Error::Unsupported("container"));
-    assert!(matches!(
-      unsupported,
-      AudioDecodeError::UnsupportedFormat { .. }
-    ));
-
-    let io_error = map_probe_error(
-      "WAV",
-      Error::IoError(io::Error::new(io::ErrorKind::UnexpectedEof, "eof")),
-    );
-    assert!(matches!(io_error, AudioDecodeError::InvalidData { .. }));
-
-    let other = map_probe_error("WAV", Error::LimitError("limit"));
-    assert!(matches!(other, AudioDecodeError::DecodeFailed { .. }));
-    return;
-  }
 
   /// Decode-time error mapping MUST produce stable vendor-free variants.
   #[test]
@@ -750,6 +848,22 @@ mod tests {
 
     let other = map_read_or_decode_error("OGG Vorbis", Error::LimitError("x"));
     assert!(matches!(other, AudioDecodeError::DecodeFailed { .. }));
+    return;
+  }
+
+  /// A non-EOF source error must remain distinguishable from invalid audio.
+  #[test]
+  fn source_io_failure_retains_error_kind() {
+    let error = map_read_or_decode_error(
+      "WAV",
+      Error::IoError(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "read denied",
+      )),
+    );
+    assert!(
+      matches!(error, AudioDecodeError::Io { details } if details.contains("read denied"))
+    );
     return;
   }
 

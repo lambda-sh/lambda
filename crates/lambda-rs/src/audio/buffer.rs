@@ -107,14 +107,17 @@ impl SoundBuffer {
     path: &Path,
     options: SoundBufferLoadOptions,
   ) -> Result<Self, AudioError> {
-    let bytes = std::fs::read(path).map_err(|error| {
-      return AudioError::Io {
-        path: Some(path.to_path_buf()),
-        details: error.to_string(),
-      };
-    })?;
-
-    return Self::from_wav_bytes_with_options(&bytes, options);
+    #[cfg(feature = "profiling-core")]
+    crate::profiling::native::setup();
+    #[cfg(feature = "profiling-audio")]
+    let _measurement = crate::profiling::audio::phase("audio.decode_wav");
+    let decoded =
+      lambda_platform::audio::symphonia::decode_wav_file_with_limit(
+        path,
+        options.max_decoded_bytes(),
+      )
+      .map_err(|error| map_decode_error(error, Some(path)))?;
+    return Self::from_decoded(decoded);
   }
 
   /// Decode WAV container bytes into an in-memory sound buffer.
@@ -166,7 +169,7 @@ impl SoundBuffer {
         bytes,
         options.max_decoded_bytes(),
       )
-      .map_err(map_decode_error)?;
+      .map_err(|error| map_decode_error(error, None))?;
     return Self::from_decoded(decoded);
   }
 
@@ -211,14 +214,17 @@ impl SoundBuffer {
     path: &Path,
     options: SoundBufferLoadOptions,
   ) -> Result<Self, AudioError> {
-    let bytes = std::fs::read(path).map_err(|error| {
-      return AudioError::Io {
-        path: Some(path.to_path_buf()),
-        details: error.to_string(),
-      };
-    })?;
-
-    return Self::from_ogg_bytes_with_options(&bytes, options);
+    #[cfg(feature = "profiling-core")]
+    crate::profiling::native::setup();
+    #[cfg(feature = "profiling-audio")]
+    let _measurement = crate::profiling::audio::phase("audio.decode_ogg");
+    let decoded =
+      lambda_platform::audio::symphonia::decode_ogg_vorbis_file_with_limit(
+        path,
+        options.max_decoded_bytes(),
+      )
+      .map_err(|error| map_decode_error(error, Some(path)))?;
+    return Self::from_decoded(decoded);
   }
 
   /// Decode OGG Vorbis container bytes into an in-memory sound buffer.
@@ -270,7 +276,7 @@ impl SoundBuffer {
         bytes,
         options.max_decoded_bytes(),
       )
-      .map_err(map_decode_error)?;
+      .map_err(|error| map_decode_error(error, None))?;
     return Self::from_decoded(decoded);
   }
 
@@ -423,11 +429,13 @@ impl SoundBuffer {
 ///
 /// # Arguments
 /// - `error`: The platform decode error.
+/// - `path`: The input file path, or `None` for byte loading.
 ///
 /// # Returns
 /// The equivalent public audio error.
 fn map_decode_error(
   error: lambda_platform::audio::symphonia::AudioDecodeError,
+  path: Option<&Path>,
 ) -> AudioError {
   match error {
     lambda_platform::audio::symphonia::AudioDecodeError::UnsupportedFormat {
@@ -444,6 +452,9 @@ fn map_decode_error(
       details,
     } => {
       return AudioError::DecodeFailed { details };
+    }
+    lambda_platform::audio::symphonia::AudioDecodeError::Io { details } => {
+      return AudioError::Io { path: path.map(Path::to_path_buf), details };
     }
     lambda_platform::audio::symphonia::AudioDecodeError::DecodeLimitExceeded { maximum_bytes, attempted_bytes } => {
       return AudioError::DecodeLimitExceeded { maximum_bytes, attempted_bytes };
@@ -512,6 +523,7 @@ mod tests {
       lambda_platform::audio::symphonia::AudioDecodeError::UnsupportedFormat {
         details: "wav".to_string(),
       },
+      None,
     );
     assert!(matches!(unsupported, AudioError::UnsupportedFormat { .. }));
 
@@ -519,6 +531,7 @@ mod tests {
       lambda_platform::audio::symphonia::AudioDecodeError::InvalidData {
         details: "bad".to_string(),
       },
+      None,
     );
     assert!(matches!(invalid, AudioError::InvalidData { .. }));
 
@@ -526,6 +539,7 @@ mod tests {
       lambda_platform::audio::symphonia::AudioDecodeError::DecodeFailed {
         details: "boom".to_string(),
       },
+      None,
     );
     assert!(matches!(failed, AudioError::DecodeFailed { .. }));
     return;

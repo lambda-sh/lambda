@@ -104,3 +104,60 @@ fn vorbis_load_reports_decoded_budget() {
   ));
   return;
 }
+
+/// File and byte loading must return identical decoded WAV data.
+#[cfg(feature = "audio-sound-buffer-wav")]
+#[test]
+fn wav_file_matches_bytes_and_reports_missing_path() {
+  let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    .join("../lambda-rs-platform/assets/audio/tone_s16_mono_44100.wav");
+  let bytes = std::fs::read(&path).unwrap();
+  assert_eq!(
+    SoundBuffer::from_wav_file(&path).unwrap(),
+    SoundBuffer::from_wav_bytes(&bytes).unwrap()
+  );
+
+  let missing = path.with_extension("missing");
+  let result = SoundBuffer::from_wav_file(&missing);
+  assert!(
+    matches!(result, Err(AudioError::Io { path: Some(path), .. }) if path == missing)
+  );
+  return;
+}
+
+/// File and byte loading must return identical decoded Vorbis data.
+#[cfg(feature = "audio-sound-buffer-vorbis")]
+#[test]
+fn vorbis_file_matches_bytes() {
+  let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    .join("../lambda-rs-platform/assets/audio/slash_vorbis_stereo_48000.ogg");
+  let bytes = std::fs::read(&path).unwrap();
+  assert_eq!(
+    SoundBuffer::from_ogg_file(&path).unwrap(),
+    SoundBuffer::from_ogg_bytes(&bytes).unwrap()
+  );
+  return;
+}
+
+/// Loading with the wrong format must not silently select another codec.
+#[cfg(all(
+  feature = "audio-sound-buffer-wav",
+  feature = "audio-sound-buffer-vorbis"
+))]
+#[test]
+fn mismatched_containers_are_unsupported() {
+  let wav = wav_bytes(&[0, 1]);
+  let ogg = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lambda-rs-platform/assets/audio/slash_vorbis_stereo_48000.ogg"
+  ));
+  assert!(matches!(
+    SoundBuffer::from_ogg_bytes(&wav),
+    Err(AudioError::UnsupportedFormat { .. })
+  ));
+  assert!(matches!(
+    SoundBuffer::from_wav_bytes(ogg),
+    Err(AudioError::UnsupportedFormat { .. })
+  ));
+  return;
+}
