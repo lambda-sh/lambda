@@ -42,6 +42,7 @@ impl UiContextBuilder {
       arena: Arena::new()?,
       nodes: HashMap::new(),
       root: None,
+      previous_focus_order: Vec::new(),
     });
   }
 }
@@ -119,7 +120,11 @@ pub struct UiContext {
   /// Only published nodes, keyed by owner, slot and generation.
   pub(super) nodes: HashMap<WidgetId, Node>,
   /// The live root, or `None` before mounting and after removal.
-  root: Option<WidgetId>,
+  pub(super) root: Option<WidgetId>,
+  /// Eligible widgets before an edit that could disqualify a focus target.
+  /// Empty when no repair is needed.
+  /// Retired IDs retain their generations for subsequent focus repair.
+  pub(super) previous_focus_order: Vec<WidgetId>,
 }
 
 impl UiContext {
@@ -167,6 +172,7 @@ impl UiContext {
 
     self.nodes = builder.finish(handle.id())?;
     self.root = Some(handle.id());
+    self.previous_focus_order.clear();
 
     return Ok((handle, value));
   }
@@ -208,47 +214,10 @@ impl UiContext {
     handle: WidgetHandle<T>,
     edit: impl FnOnce(&mut T) -> Invalidation,
   ) -> Result<(), UiError> {
-    return self.arena.update_widget(handle, edit);
-  }
-
-  /// Removes a widget and every descendant, invalidating their handles.
-  ///
-  /// # Arguments
-  /// - `identity` - Live ID obtained from [`WidgetHandle::id`].
-  ///
-  /// # Returns
-  /// Success after release. Removing the root permits a new mount.
-  ///
-  /// # Errors
-  /// Returns [`UiError::InvalidHandle`] for a foreign or expired identity.
-  ///
-  /// # Panics
-  /// Propagates a destructor panic after retiring the subtree.
-  pub fn remove(&mut self, identity: WidgetId) -> Result<(), UiError> {
-    let node = self.nodes.get(&identity).ok_or(UiError::InvalidHandle {
-      operation: "remove",
-      identity,
-      reason: "use a live widget in this context",
-    })?;
-
-    if let Some(parent) = node.parent {
-      if let Some(node) = self.nodes.get_mut(&parent) {
-        node.children.retain(|child| *child != identity);
-      }
-    } else {
-      self.root = None;
+    let change = self.arena.update_widget(handle, edit)?;
+    if change == Invalidation::Layout {
+      self.invalidate_branch(handle.id());
     }
-
-    let mut retired = vec![identity];
-    let mut index = 0;
-    while index < retired.len() {
-      if let Some(node) = self.nodes.remove(&retired[index]) {
-        retired.extend(node.children);
-      }
-      index += 1;
-    }
-    self.arena.release_all(retired.into_iter());
-
     return Ok(());
   }
 }

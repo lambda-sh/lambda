@@ -28,6 +28,10 @@ pub(super) struct Node {
   pub(super) margin: Insets,
   /// Request along the main axis of the current parent.
   pub(super) size: Size,
+  /// Locally hidden branches take no layout space or input.
+  pub(super) hidden: bool,
+  /// Locally disabled branches retain geometry but reject input.
+  pub(super) disabled: bool,
 }
 
 /// Scope borrowed during [`mount_with`](super::UiContext::mount_with).
@@ -202,14 +206,18 @@ mod tests {
       Slider,
     },
     Column,
+    Constraints,
+    Extent,
     Invalidation,
     Overflow,
     Row,
     UiContext,
+    UiRecorder,
   };
 
   /// Owned descriptions and earlier allocations keep their declared order,
-  /// margins and size even when allocated in a different order.
+  /// margins and size even when allocated in a different order. Read the
+  /// mounted widgets through the arena and record them in sibling order.
   ///
   /// # Panics
   /// Fails if any attachment, setting or ordered child differs.
@@ -244,6 +252,21 @@ mod tests {
     assert_eq!(slider.parent, Some(row));
     assert_eq!(slider.margin, margin);
     assert_eq!(slider.size, Size::Grow(2.0));
+
+    let mut recorder = UiRecorder::new().unwrap();
+    for (identity, width, height, draws) in [
+      (root.id(), 0.0, 0.0, 0),
+      (row, 0.0, 0.0, 0),
+      (children[0], 120.0, 20.0, 0),
+      (children[1], 160.0, 12.0, 2),
+    ] {
+      let widget = context.arena.widget(identity).unwrap();
+      assert_eq!(
+        widget.measure(Constraints::default()),
+        Extent { width, height }
+      );
+      assert_eq!(recorder.record(widget).unwrap().len(), draws);
+    }
   }
 
   /// Attachments must form a single tree. Even a closure that fails after
@@ -360,7 +383,11 @@ mod tests {
     ] {
       let failed =
         context.mount_with(|_| Ok((Column::new().with_child(invalid), ())));
-      assert!(matches!(failed, Err(UiError::InvalidLayout { .. })));
+      let error = failed.unwrap_err();
+      let UiError::InvalidLayout { field, .. } = error else {
+        panic!("unexpected layout error {error}");
+      };
+      assert!(error.to_string().contains(field));
       assert!(context.nodes.is_empty());
     }
   }

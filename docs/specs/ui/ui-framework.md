@@ -3,13 +3,13 @@ title: "Lambda UI Framework"
 document_id: "ui-framework-2026-12-26"
 status: "draft"
 created: "2026-12-26T22:19:08Z"
-last_updated: "2026-12-30T01:57:30Z"
-version: "0.1.5"
+last_updated: "2026-12-30T02:03:50Z"
+version: "0.1.6"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "e1b1b4b8fe13b3bb49ee05536f33d9a9931da33e"
+repo_commit: "b987031e9fa583743e8b8b404db8103b71414314"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "ui", "runtime", "input", "rendering"]
@@ -69,9 +69,10 @@ application builds the menu once and edits it through stable handles.
 ## Scope
 
 The current API mounts a tree of rows, columns and application widgets
-atomically. It supports typed updates and subtree removal. `UiRecorder`
-can record individual widgets without a window. Automatic layout, input
-dispatch and rendering the complete tree remain in the checklist.
+atomically. It supports typed updates, insertion, moves, subtree removal,
+visibility and enablement. `UiRecorder` can record individual widgets
+without a window. Automatic layout, focus repair, input dispatch and
+rendering the complete tree remain in the checklist.
 
 | Issue                                                  | First release                                                                                                   |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
@@ -807,11 +808,11 @@ the implementation passes the corresponding scenario.
   provisional ID. [UI-01c](#tree-and-recorder-unit-tests)
 - [ ] Moving a live widget preserves its identity and focus.
   [UI-02a](#public-api-tests)
-- [ ] A removed widget's handles cannot access a replacement or a widget in
+- [x] A removed widget's handles cannot access a replacement or a widget in
   another context. [UI-02b](#tree-and-recorder-unit-tests)
 - [ ] Edits requested by a handler take effect between events.
   [UI-02c](#runtime-tests)
-- [ ] An invalid structural edit rejects the whole batch.
+- [x] An invalid structural edit rejects the whole batch.
   [UI-02d](#tree-and-recorder-unit-tests)
 
 **Layout and geometry**
@@ -908,7 +909,8 @@ same calls as the settings menu.
   Volume and the second fails type checking.
 - **Moving Volume (UI-02a).** Move the focused slider to a second column and
   remove the first. The original handle still updates the slider and its ID
-  remains focused.
+  remains focused. The [public tree tests](../../../crates/lambda-rs/tests/ui_public/tree.rs)
+  cover the handle and value. Focus verification follows input dispatch.
 - **Overlapping controls (UI-04c).** Overlap a knob and a rectangle. Check the
   left and top edges, then the exclusive right and bottom edges. A point
   inside the knob's bounds but outside its circular hit region reaches the
@@ -930,10 +932,12 @@ failures that an application cannot construct through the safe public API.
 - **Slot reuse (UI-02b).** Remove a subtree, reuse its slots and try the old
   IDs and typed handles. Also try a matching slot in a second context. Expect
   `InvalidHandle` before the edit closure runs. Force the final generation and
-  check that the slot retires.
+  check that the slot retires. See the [arena tests](../../../crates/lambda-rs/src/ui/arena/tests.rs)
+  and [subtree tests](../../../crates/lambda-rs/src/ui/edits.rs).
 - **Atomic edits (UI-02d).** Queue a valid move followed by a cycle or an
   invalid index. Expect `InvalidTree`, unchanged links and no live provisional
-  IDs. Retry the valid move alone and check its new parent.
+  IDs. Retry the valid move alone and check its new parent. See the
+  [ordered edit tests](../../../crates/lambda-rs/src/ui/edits.rs).
 - **Reentrant dispatch (UI-06c).** Dispatch from a callback. Expect
   `ReentrantDispatch`, one completion of the original route and a fresh flag
   on the next physical event.
@@ -1159,6 +1163,10 @@ that the window system delivered the change.
 
 ## Compatibility and Migration
 
+The `ui-core` error `UiError::InvalidTree` now includes the widget
+`identity` and an optional child `index`. Callers matching just the
+operation and reason can use `InvalidTree { operation, reason, .. }`.
+
 Existing applications keep their component callbacks and input order
 without any changes. To adopt the UI, enable `ui` and mount the widget
 tree. Register the context with the runtime or dispatch input directly
@@ -1173,6 +1181,7 @@ translates those groups into the existing `RenderCommand` stream.
 
 ## Changelog
 
+- 2026-12-30 (v0.1.6) — Record tree edits, slot reuse and rollback tests.
 - 2026-12-30 (v0.1.5) — Record atomic mounting and failed construction tests.
 - 2026-12-27 (v0.1.4) — Keep checklist links focused on verification scenarios.
 - 2026-12-27 (v0.1.3) — Link the single-root API and typed handle tests.

@@ -241,6 +241,53 @@ impl Arena {
       });
   }
 
+  /// Borrows a widget for read-only tree traversal.
+  ///
+  /// # Arguments
+  /// - `identity` - Non-owning ID from a published node.
+  ///
+  /// # Returns
+  /// The widget for this borrow, or `None` for a foreign or expired ID.
+  pub(super) fn widget(&self, identity: WidgetId) -> Option<&dyn Widget> {
+    let slot = self.slots.get(identity.slot)?;
+    if identity.owner != self.owner || identity.generation != slot.generation {
+      return None;
+    }
+
+    let entry = slot.entry.as_ref()?;
+    // SAFETY: The entry owns this initialized cell. The shared arena
+    // borrow prevents removal, cell reuse or a concurrent mutable edit.
+    return Some(unsafe { entry.widget.as_ref() });
+  }
+
+  /// Marks a surviving branch for layout after a structural edit.
+  ///
+  /// # Arguments
+  /// - `identity` - Widget or dependent ancestor in the published tree.
+  pub(super) fn invalidate_layout(&mut self, identity: WidgetId) {
+    if let Ok(slot) = self.resolve_live_slot_mut(identity, "invalidate") {
+      if let Some(entry) = &mut slot.entry {
+        entry.invalidation = Some(Invalidation::Layout);
+      }
+    }
+  }
+
+  /// Reads and clears pending work to simulate a completed layout pass.
+  ///
+  /// # Arguments
+  /// - `identity` - Widget whose work the test inspects.
+  ///
+  /// # Returns
+  /// Its pending work, or `None` for an invalid or clean slot.
+  #[cfg(test)]
+  pub(super) fn take_invalidation(
+    &mut self,
+    identity: WidgetId,
+  ) -> Option<Invalidation> {
+    let slot = self.resolve_live_slot_mut(identity, "inspect").ok()?;
+    return slot.entry.as_mut()?.invalidation.take();
+  }
+
   /// Edits the widget named by a typed handle and records the work it needs.
   ///
   /// # Arguments
@@ -248,7 +295,7 @@ impl Arena {
   /// - `edit` - One-time edit and its invalidation request.
   ///
   /// # Returns
-  /// Success after the edit and any pending invalidation are combined.
+  /// The edit's own request after merging it into pending work.
   ///
   /// # Errors
   /// Returns [`UiError::InvalidHandle`] before calling `edit` on a mismatch.
@@ -260,7 +307,7 @@ impl Arena {
     &mut self,
     handle: WidgetHandle<T>,
     edit: impl FnOnce(&mut T) -> Invalidation,
-  ) -> Result<(), UiError> {
+  ) -> Result<Invalidation, UiError> {
     let identity = handle.id();
     let slot = self.resolve_live_slot_mut(identity, "update")?;
 
@@ -280,7 +327,7 @@ impl Arena {
     let change = edit_widget(widget, identity, edit)?;
     change.merge_into(&mut entry.invalidation);
 
-    return Ok(());
+    return Ok(change);
   }
 
   /// Releases a complete set of detached widgets.

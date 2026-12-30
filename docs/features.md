@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-30T01:57:30Z"
-version: "0.1.94"
+last_updated: "2026-12-30T02:03:50Z"
+version: "0.1.95"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "e1b1b4b8fe13b3bb49ee05536f33d9a9931da33e"
+repo_commit: "b987031e9fa583743e8b8b404db8103b71414314"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text", "ui"]
@@ -200,7 +200,9 @@ All `lambda-rs` UI features default to **off in debug and release**.
   `UiRecorder` and `UiContext` in `lambda::ui`. A context owns one tree
   of widgets, including nested rows and columns. Mounting allocates
   widget storage and checks all child links before publishing the tree.
-  Handle checks take constant time. Recording costs CPU time per draw
+  Handle checks take constant time. Structural edits copy affected child
+  lists. Changes that can disqualify a focus target also walk the old
+  tree to preserve traversal order. Recording costs CPU time per draw
   and retains references to textures and shaped text. Clearing the
   recorder reuses its capacity.
 
@@ -1160,6 +1162,7 @@ when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
 
+- 0.1.95 (2026-12-30) — Document the cost of editing the live UI tree.
 - 0.1.94 (2026-12-30) — Describe nested UI construction and link checks.
 - 0.1.93 (2026-12-27) — Describe widget ownership and recording costs.
 - 0.1.92 (2026-12-27) — Document the initial UI feature set.

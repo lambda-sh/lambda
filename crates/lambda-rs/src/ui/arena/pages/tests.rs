@@ -13,6 +13,7 @@ use std::{
 use super::*;
 use crate::ui::{
   arena::Arena,
+  Column,
   Constraints,
   Extent,
   Invalidation,
@@ -322,6 +323,31 @@ fn a_panicking_destructor_leaves_the_context_reusable() {
 
   drop(context);
   assert_eq!(DROPS.get(), 2);
+}
+
+/// A destructor panic must not strand other widgets in a detached tree.
+///
+/// # Panics
+/// Fails if the context leaks a slot, drops a widget twice or blocks reuse.
+#[test]
+fn subtree_cleanup_completes_after_a_destructor_panics() {
+  DROPS.set(0);
+  let mut context = UiContext::builder().build().unwrap();
+  let (root, ()) = context
+    .mount_with(|_| {
+      let branch = Column::new()
+        .with_child(Probe(1_u8))
+        .with_child(Probe(FailingResource))
+        .with_child(Probe(2_u8));
+      return Ok((branch, ()));
+    })
+    .unwrap();
+
+  let result = catch_unwind(AssertUnwindSafe(|| context.remove(root.id())));
+  assert!(result.is_err());
+  assert_eq!(context.arena.live_count(), 0);
+  assert_eq!(DROPS.get(), 3);
+  context.mount_with(|_| Ok((Column::new(), ()))).unwrap();
 }
 
 /// A model entry with a type-specific check for one of several layouts.

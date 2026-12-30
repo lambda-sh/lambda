@@ -23,6 +23,10 @@
 //! [`UiBuilder::create`] for controls you need to edit later. Construction
 //! checks layout inputs and preserves sibling order without running layout.
 //!
+//! Use [`UiContext::insert_before`] to place a new control above an
+//! existing slider. [`UiContext::move_child`] preserves the slider's
+//! handle even when the application removes the original parent.
+//!
 //! # Coordinates
 //!
 //! Layout and drawing use logical pixels. The origin is at the top left.
@@ -40,6 +44,7 @@ mod builder;
 mod container;
 mod context;
 mod draw;
+mod edits;
 mod error;
 mod event;
 mod geometry;
