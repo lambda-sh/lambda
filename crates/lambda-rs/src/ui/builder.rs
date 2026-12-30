@@ -82,7 +82,9 @@ impl<'build> UiBuilder<'build> {
   ) -> Result<WidgetHandle<T>, UiError> {
     let children = match description(&mut widget) {
       Some(container) => {
-        container.validate()?;
+        container.validate().map_err(|error| {
+          return error.at_layout_operation("create", None, None);
+        })?;
         mem::take(&mut container.children)
       }
       None => Vec::new(),
@@ -115,7 +117,14 @@ impl<'build> UiBuilder<'build> {
     while let Some((parent, children)) = self.pending.pop() {
       let mut ordered = Vec::with_capacity(children.len());
       for (index, child) in children.into_iter().enumerate() {
-        let (identity, margin, size) = child.resolve(&mut self)?;
+        let (identity, margin, size) =
+          child.resolve(&mut self).map_err(|error| {
+            return error.at_layout_operation(
+              "attach",
+              Some(parent),
+              Some(index),
+            );
+          })?;
         let node =
           self
             .nodes
@@ -286,10 +295,7 @@ mod tests {
         escaped.push((volume, heading));
 
         if count == 1 {
-          return Err(UiError::InvalidLayout {
-            field: "test",
-            value: -1.0,
-          });
+          return Err(UiError::invalid_layout("test", -1.0));
         }
 
         let mut root = Column::new().with_child(heading.id());
@@ -367,6 +373,18 @@ mod tests {
   #[test]
   fn invalid_nested_inputs_abort_the_build() {
     let mut context = UiContext::builder().build().unwrap();
+    let invalid = Row::new().with_padding(-1.0);
+    assert_eq!(
+      context.mount_with(|_| Ok((invalid, ()))).unwrap_err(),
+      UiError::InvalidLayout {
+        operation: "create",
+        identity: None,
+        index: None,
+        field: "padding",
+        value: -1.0,
+      }
+    );
+
     for invalid in [
       Row::new().with_padding(-1.0),
       Row::new().with_spacing(f32::NAN),

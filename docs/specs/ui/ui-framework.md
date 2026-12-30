@@ -3,13 +3,13 @@ title: "Lambda UI Framework"
 document_id: "ui-framework-2026-12-26"
 status: "draft"
 created: "2026-12-26T22:19:08Z"
-last_updated: "2026-12-30T02:03:50Z"
-version: "0.1.6"
+last_updated: "2026-12-30T04:03:59Z"
+version: "0.1.7"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "b987031e9fa583743e8b8b404db8103b71414314"
+repo_commit: "c46f2093dae28b599e36d99e3767ede841418ee7"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "ui", "runtime", "input", "rendering"]
@@ -289,6 +289,11 @@ that escaped the closure. No partial tree receives input or draws.
 Existing state survives. The application owns external side effects.
 Separate allocation from attachment internally to permit detached widgets
 later without exposing a public detached constructor today.
+
+Discard unbuilt descendants iteratively, including siblings skipped after
+an error. If a typed update fails validation or its callback unwinds,
+restore the mounted row or column's previous settings and bounds.
+Application widgets own recovery for their own state.
 
 Outside dispatch, edits take effect before the call returns. During an
 event, handlers call `insert_before`, `add_child`, `move_child`, `remove`,
@@ -718,7 +723,10 @@ backend type is introduced.
 These are design estimates. For `N` nodes, depth `D`, `V` visited nodes
 and `C` recorded commands, expect constant-time checked slot lookup,
 `O(D)` propagation after picking and up to `O(N)` picking or traversal.
-A child-list insertion can shift its following siblings. A removal visits
+An append costs amortized constant time in sibling storage. Flag changes
+leave that storage intact. An indexed edit copies the affected live list
+once per batch and can shift later siblings. Losing eligibility can still
+require a traversal of the previous focus order. A removal visits
 the subtree and repairs affected links and references. Coalesce those
 repairs per edit batch. A fresh layout costs the nodes and child edges
 visited across measurement and arrangement passes plus text work.
@@ -1167,6 +1175,13 @@ The `ui-core` error `UiError::InvalidTree` now includes the widget
 `identity` and an optional child `index`. Callers matching just the
 operation and reason can use `InvalidTree { operation, reason, .. }`.
 
+`UiError::InvalidLayout` adds `operation`, `identity` and `index`.
+An `attach` failure identifies the immediate parent and zero-based
+child index. An `update` failure identifies the edited container.
+`create` and standalone `validate` failures have no identity or index.
+Match `InvalidLayout { field, value, .. }` to ignore location or call
+`UiError::invalid_layout(field, value)` to construct a standalone error.
+
 Existing applications keep their component callbacks and input order
 without any changes. To adopt the UI, enable `ui` and mount the widget
 tree. Register the context with the runtime or dispatch input directly
@@ -1181,6 +1196,8 @@ translates those groups into the existing `RenderCommand` stream.
 
 ## Changelog
 
+- 2026-12-30 (v0.1.7) — Document cleanup, rollback, edit costs and the
+  location of invalid child settings.
 - 2026-12-30 (v0.1.6) — Record tree edits, slot reuse and rollback tests.
 - 2026-12-30 (v0.1.5) — Record atomic mounting and failed construction tests.
 - 2026-12-27 (v0.1.4) — Keep checklist links focused on verification scenarios.

@@ -46,11 +46,65 @@ pub enum UiError {
   },
   /// A layout setting is nonfinite or outside its permitted range.
   InvalidLayout {
+    /// Operation that checked the setting.
+    operation: &'static str,
+    /// Parent for an attachment, edited widget for an update, or `None`
+    /// when validation precedes allocation.
+    identity: Option<WidgetId>,
+    /// Zero-based sibling position for an attachment, otherwise `None`.
+    index: Option<usize>,
     /// Name of the offending setting.
     field: &'static str,
     /// Rejected distance, fraction or weight.
     value: f32,
   },
+}
+
+impl UiError {
+  /// Reports an invalid setting before a widget identity is available.
+  ///
+  /// # Arguments
+  /// - `field` - Name of the rejected setting.
+  /// - `value` - Rejected distance, fraction or weight.
+  ///
+  /// # Returns
+  /// An unassociated [`UiError::InvalidLayout`] for standalone validation.
+  pub fn invalid_layout(field: &'static str, value: f32) -> Self {
+    return Self::InvalidLayout {
+      operation: "validate",
+      identity: None,
+      index: None,
+      field,
+      value,
+    };
+  }
+
+  /// Adds the location known to the caller of a layout validator.
+  ///
+  /// # Arguments
+  /// - `operation` - Construction or edit operation.
+  /// - `identity` - Edited widget or parent, absent before allocation.
+  /// - `index` - Zero-based child position, absent outside attachment.
+  ///
+  /// # Returns
+  /// The annotated layout failure or the original non-layout error.
+  pub(super) fn at_layout_operation(
+    self,
+    operation: &'static str,
+    identity: Option<WidgetId>,
+    index: Option<usize>,
+  ) -> Self {
+    if let Self::InvalidLayout { field, value, .. } = self {
+      return Self::InvalidLayout {
+        operation,
+        identity,
+        index,
+        field,
+        value,
+      };
+    }
+    return self;
+  }
 }
 
 impl fmt::Display for UiError {
@@ -97,24 +151,33 @@ impl fmt::Display for UiError {
          nonnegative finite dimensions"
       ),
       Self::InvalidLayout {
-        field: "percentage",
+        operation,
+        identity,
+        index,
+        field,
         value,
       } => {
-        write!(formatter, "percentage ({value}) must be between 0 and 1")
+        write!(formatter, "cannot {operation}")?;
+        if let Some(identity) = identity {
+          write!(formatter, " {identity:?}")?;
+        }
+        if let Some(index) = index {
+          write!(formatter, " at child index {index}")?;
+        }
+        match *field {
+          "percentage" => {
+            write!(formatter, ": percentage ({value}) must be between 0 and 1")
+          }
+          "grow weight" => write!(
+            formatter,
+            ": grow weight ({value}) must be finite and positive"
+          ),
+          _ => write!(
+            formatter,
+            ": {field} ({value} px) must be finite and nonnegative"
+          ),
+        }
       }
-      Self::InvalidLayout {
-        field: "grow weight",
-        value,
-      } => {
-        write!(
-          formatter,
-          "grow weight ({value}) must be finite and positive"
-        )
-      }
-      Self::InvalidLayout { field, value } => write!(
-        formatter,
-        "{field} ({value} px) must be finite and nonnegative"
-      ),
     };
   }
 }

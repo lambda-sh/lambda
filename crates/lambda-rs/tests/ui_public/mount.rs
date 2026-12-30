@@ -115,7 +115,16 @@ fn typed_updates_cannot_bypass_construction() {
     *column = Column::new().with_spacing(-2.0);
     return Invalidation::Layout;
   });
-  assert!(matches!(invalid, Err(UiError::InvalidLayout { .. })));
+  assert_eq!(
+    invalid,
+    Err(UiError::InvalidLayout {
+      operation: "update",
+      identity: Some(menu.id()),
+      index: None,
+      field: "spacing",
+      value: -2.0,
+    })
+  );
 
   let duplicate = interface.update(menu, |column| {
     *column = Column::new().with_child(volume.id());
@@ -139,4 +148,60 @@ fn typed_updates_cannot_bypass_construction() {
     })
     .unwrap();
   interface.remove(volume.id()).unwrap();
+}
+
+/// A rejected child identifies its immediate parent and sibling position,
+/// even when the enclosing row is itself a child of the root.
+///
+/// # Panics
+/// Fails if the diagnostic loses its location, field or offending value.
+#[test]
+fn nested_layout_errors_identify_the_failing_attachment() {
+  let mut interface = UiContext::builder().build().unwrap();
+  let margin = Insets {
+    left: -1.0,
+    ..Insets::default()
+  };
+  for (child, size, field) in [
+    (
+      Child::new(Column::new()).with_margin(margin),
+      Size::Content,
+      "left inset",
+    ),
+    (Child::new(Column::new()), Size::Percent(-1.0), "percentage"),
+    (Child::new(Column::new()), Size::Grow(-1.0), "grow weight"),
+    (
+      Child::new(Column::new().with_padding(-1.0)),
+      Size::Content,
+      "padding",
+    ),
+  ] {
+    let mut parent = None;
+    let error = interface
+      .mount_with(|builder| {
+        let row = Row::new()
+          .with_child(Column::new())
+          .with_sized_child(child, size);
+        let handle = builder.create(row)?;
+        parent = Some(handle.id());
+        return Ok((Column::new().with_child(handle.id()), ()));
+      })
+      .unwrap_err();
+
+    let identity = parent.unwrap();
+    assert_eq!(
+      error,
+      UiError::InvalidLayout {
+        operation: "attach",
+        identity: Some(identity),
+        index: Some(1),
+        field,
+        value: -1.0,
+      }
+    );
+    let message = error.to_string();
+    assert!(message.contains(&format!("attach {identity:?} at child index 1")));
+    assert!(message.contains(field));
+    assert!(message.contains("-1"));
+  }
 }

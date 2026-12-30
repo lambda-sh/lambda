@@ -143,16 +143,10 @@ impl Child {
     match self.size {
       Size::Fixed(value) => validate_distance("fixed size", value)?,
       Size::Percent(value) if !(0.0..=1.0).contains(&value) => {
-        return Err(UiError::InvalidLayout {
-          field: "percentage",
-          value,
-        });
+        return Err(UiError::invalid_layout("percentage", value));
       }
       Size::Grow(value) if !value.is_finite() || value <= 0.0 => {
-        return Err(UiError::InvalidLayout {
-          field: "grow weight",
-          value,
-        });
+        return Err(UiError::invalid_layout("grow weight", value));
       }
       _ => {}
     }
@@ -332,7 +326,9 @@ pub(super) fn edit_widget<T: Widget>(
     });
   }
 
-  container.validate()?;
+  container.validate().map_err(|error| {
+    return error.at_layout_operation("update", Some(identity), None);
+  })?;
   if guard.original.take().is_some_and(|original| {
     return container.padding != original.padding
       || container.spacing != original.spacing;
