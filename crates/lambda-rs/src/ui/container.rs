@@ -41,14 +41,47 @@ pub enum Overflow {
   Visible,
 }
 
-/// Allocates an owned child or returns an existing provisional identity.
-type AllocateChild =
-  Box<dyn FnOnce(&mut UiBuilder<'_>) -> Result<WidgetId, UiError>>;
+/// Keeps the concrete widget accessible for both allocation and cleanup.
+trait OwnedChild: Widget {
+  /// Transfers the widget to the construction scope.
+  ///
+  /// # Arguments
+  /// - `builder` - Scope that will own the new allocation.
+  ///
+  /// # Returns
+  /// The new provisional identity.
+  ///
+  /// # Errors
+  /// Propagates invalid container distances.
+  fn allocate(
+    self: Box<Self>,
+    builder: &mut UiBuilder<'_>,
+  ) -> Result<WidgetId, UiError>;
+}
+
+impl<T: Widget> OwnedChild for T {
+  /// Allocates the original concrete type through [`UiBuilder::create`].
+  ///
+  /// # Arguments
+  /// - `builder` - Destination construction scope.
+  ///
+  /// # Returns
+  /// The identity of the staged widget.
+  ///
+  /// # Errors
+  /// Rejects invalid container distances before allocation.
+  fn allocate(
+    self: Box<Self>,
+    builder: &mut UiBuilder<'_>,
+  ) -> Result<WidgetId, UiError> {
+    return Ok(builder.create(*self)?.id());
+  }
+}
 
 /// References need no temporary heap allocation.
 enum Source {
   /// Allocate the concrete widget once in the destination arena.
-  Owned(AllocateChild),
+  Owned(Box<dyn OwnedChild>),
   /// Look up the allocation in this construction scope.
   Staged(WidgetId),
 }
@@ -125,7 +158,7 @@ impl Child {
     }
 
     let identity = match self.source {
-      Source::Owned(allocate) => allocate(builder)?,
+      Source::Owned(widget) => widget.allocate(builder)?,
       Source::Staged(identity) => identity,
     };
 
@@ -143,9 +176,7 @@ impl<T: Widget> From<T> for Child {
   /// A content-sized child with no margins.
   fn from(widget: T) -> Self {
     return Self {
-      source: Source::Owned(Box::new(move |builder| {
-        return Ok(builder.create(widget)?.id());
-      })),
+      source: Source::Owned(Box::new(widget)),
       margin: Insets::default(),
       size: Size::Content,
     };
@@ -195,6 +226,22 @@ impl Description {
   pub(super) fn validate(&self) -> Result<(), UiError> {
     validate_distance("padding", self.padding)?;
     return validate_distance("spacing", self.spacing);
+  }
+}
+
+impl Drop for Description {
+  /// Drains unbuilt descendants iteratively, including on early rejection.
+  ///
+  /// # Panics
+  /// Propagates application widget destructor panics.
+  fn drop(&mut self) {
+    while let Some(mut child) = self.children.pop() {
+      if let Source::Owned(widget) = &mut child.source {
+        if let Some(nested) = description(widget.as_mut()) {
+          self.children.append(&mut nested.children);
+        }
+      }
+    }
   }
 }
 

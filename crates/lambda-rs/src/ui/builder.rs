@@ -392,6 +392,40 @@ mod tests {
     }
   }
 
+  /// Discarding a deep owned branch uses bounded stack space whether it is
+  /// still under the root, after a bad sibling or waiting in the builder.
+  ///
+  /// # Panics
+  /// Fails if a rejected tree publishes widgets or prevents a retry.
+  #[test]
+  fn rejected_deep_descriptions_are_dropped_iteratively() {
+    let mut context = UiContext::builder().build().unwrap();
+    for case in 0..3 {
+      let mut branch = Column::new();
+      for _ in 0..if cfg!(miri) { 16 } else { 20_000 } {
+        branch = Column::new().with_child(Row::new().with_child(branch));
+      }
+
+      let result = context.mount_with(|builder| {
+        let invalid = Row::new().with_padding(-1.0);
+        let root = match case {
+          0 => invalid.with_child(branch),
+          1 => Row::new().with_child(invalid).with_child(branch),
+          _ => {
+            builder.create(branch)?;
+            invalid
+          }
+        };
+        return Ok((root, ()));
+      });
+
+      assert!(matches!(result, Err(UiError::InvalidLayout { .. })));
+      assert_eq!(context.arena.live_count(), 0);
+      assert!(context.nodes.is_empty());
+    }
+    context.mount_with(|_| Ok((Row::new(), ()))).unwrap();
+  }
+
   /// Unwinding the construction closure also releases provisional slots.
   ///
   /// # Panics
