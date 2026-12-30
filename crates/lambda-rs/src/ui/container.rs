@@ -262,6 +262,28 @@ pub(super) fn description(widget: &mut dyn Any) -> Option<&mut Description> {
     .map(|column| &mut column.description);
 }
 
+/// Restores a built-in container until its edited settings pass validation.
+struct ContainerEdit<'edit, T: Widget> {
+  /// Exclusive borrow of the mounted row or column.
+  widget: &'edit mut T,
+  /// Pre-edit settings and bounds, taken only after validation succeeds.
+  original: Option<Description>,
+}
+
+impl<T: Widget> Drop for ContainerEdit<'_, T> {
+  /// Restores the original description on rejection or callback unwind.
+  ///
+  /// # Panics
+  /// Propagates panics from destructors of rejected child descriptions.
+  fn drop(&mut self) {
+    if let Some(original) = self.original.take() {
+      if let Some(container) = description(self.widget) {
+        *container = original;
+      }
+    }
+  }
+}
+
 /// Edits a live widget without letting a replacement description bypass
 /// construction checks or change the tree through a typed update.
 ///
@@ -291,13 +313,17 @@ pub(super) fn edit_widget<T: Widget>(
     children: Vec::new(),
     ..*container
   };
-  let change = edit(widget);
-  let Some(container) = description(widget) else {
+  let mut guard = ContainerEdit {
+    widget,
+    original: Some(original),
+  };
+
+  let change = edit(guard.widget);
+  let Some(container) = description(guard.widget) else {
     return Ok(change);
   };
 
   if !container.children.is_empty() {
-    *container = original;
     return Err(UiError::InvalidTree {
       operation: "update",
       identity,
@@ -306,14 +332,11 @@ pub(super) fn edit_widget<T: Widget>(
     });
   }
 
-  if let Err(error) = container.validate() {
-    *container = original;
-    return Err(error);
-  }
-
-  if container.padding != original.padding
-    || container.spacing != original.spacing
-  {
+  container.validate()?;
+  if guard.original.take().is_some_and(|original| {
+    return container.padding != original.padding
+      || container.spacing != original.spacing;
+  }) {
     return Ok(Invalidation::Layout);
   }
   return Ok(change);

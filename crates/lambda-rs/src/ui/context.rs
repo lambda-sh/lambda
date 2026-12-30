@@ -208,7 +208,9 @@ impl UiContext {
   /// [`UiError::InvalidTree`] if the edit supplies child descriptions.
   ///
   /// # Panics
-  /// Propagates application callback or destructor panics.
+  /// Propagates application callback or destructor panics. If the callback
+  /// unwinds, built-in rows and columns recover their previous descriptions.
+  /// Application widgets remain responsible for their own state.
   pub fn update<T: Widget>(
     &mut self,
     handle: WidgetHandle<T>,

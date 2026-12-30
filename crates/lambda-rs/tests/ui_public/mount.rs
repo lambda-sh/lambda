@@ -89,7 +89,7 @@ fn failed_references_expire_only_the_provisional_widgets() {
 }
 
 /// An edit to a mounted container cannot replace its children or install
-/// invalid settings. The original bounds and slider survive both failures.
+/// invalid settings. Bounds and the slider survive rejection and unwinding.
 ///
 /// # Panics
 /// Fails if a rejected edit changes the container or a live child.
@@ -122,6 +122,15 @@ fn typed_updates_cannot_bypass_construction() {
     return Invalidation::Layout;
   });
   assert!(matches!(duplicate, Err(UiError::InvalidTree { .. })));
+
+  let interrupted =
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      interface.update(menu, |column| {
+        *column = Column::new().with_spacing(-1.0).with_child(Row::new());
+        panic!("interrupted container update");
+      })
+    }));
+  assert!(interrupted.is_err());
 
   interface
     .update(menu, |column| {
