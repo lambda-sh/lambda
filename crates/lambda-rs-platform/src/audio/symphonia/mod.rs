@@ -5,13 +5,15 @@
 //! This module will provide WAV and OGG Vorbis decode helpers for `lambda-rs`.
 //! It is intentionally internal and MAY change between releases.
 
+#[cfg(feature = "audio-decode-wav")]
+mod wav_validation;
+
 use std::{
   fmt,
   fs::File,
   io::{
     self,
     Cursor,
-    SeekFrom,
   },
   path::Path,
 };
@@ -226,6 +228,7 @@ fn source_from_file(
 /// # Errors
 /// Returns an I/O error for a failed seek or read, `InvalidData` for an
 /// incomplete signature, or `UnsupportedFormat` for an incorrect signature.
+#[cfg(feature = "audio-decode-vorbis")]
 fn check_signature(
   source: &mut dyn MediaSource,
   offset: u64,
@@ -233,7 +236,7 @@ fn check_signature(
   source_description: &str,
 ) -> Result<(), AudioDecodeError> {
   source
-    .seek(SeekFrom::Start(offset))
+    .seek(io::SeekFrom::Start(offset))
     .map_err(|error| map_source_error(source_description, error))?;
   let mut header = [0; 4];
   source
@@ -247,7 +250,7 @@ fn check_signature(
   }
 
   source
-    .seek(SeekFrom::Start(0))
+    .seek(io::SeekFrom::Start(0))
     .map_err(|error| map_source_error(source_description, error))?;
   return Ok(());
 }
@@ -356,7 +359,7 @@ fn try_reserve_samples(
 /// Behavior:
 /// - Reads packets until end-of-stream.
 /// - Ignores packets from other tracks.
-/// - Handles `ResetRequired` by resetting the decoder and continuing.
+/// - Rejects a decoder reset that would prevent verified completion.
 /// - Validates that sample rate and channel count remain stable across packets.
 /// - Restricts channel count to mono/stereo for the current engine surface.
 /// - For WAV, validates the decoded sample format on first decoded packet to
@@ -428,8 +431,11 @@ fn decode_track_to_interleaved_f32(
     let decoded = match decoder.decode(&packet) {
       Ok(decoded) => decoded,
       Err(Error::ResetRequired) => {
-        decoder.reset();
-        continue;
+        return Err(AudioDecodeError::InvalidData {
+          details: format!(
+            "{source_description} decoder reset prevented complete decoding"
+          ),
+        });
       }
       Err(error) => {
         return Err(map_read_or_decode_error(source_description, error));
@@ -673,8 +679,7 @@ fn decode_wav_source(
   mut source: Box<dyn MediaSource>,
   maximum_bytes: usize,
 ) -> Result<DecodedAudio, AudioDecodeError> {
-  check_signature(&mut *source, 0, b"RIFF", "WAV")?;
-  check_signature(&mut *source, 8, b"WAVE", "WAV")?;
+  let completion = wav_validation::validate_wav(&mut *source)?;
   let stream = MediaSourceStream::new(source, Default::default());
   let mut format = WavReader::try_new(stream, &FormatOptions::default())
     .map_err(|error| map_read_or_decode_error("WAV", error))?;
@@ -691,17 +696,30 @@ fn decode_wav_source(
     .make(&codec_params, &DecoderOptions::default())
     .map_err(|error| map_read_or_decode_error("WAV", error))?;
 
-  return decode_track_to_interleaved_f32(
+  let decoded = decode_track_to_interleaved_f32(
     &mut format,
     track_id,
     &mut *decoder,
     "WAV",
-    codec_params.n_frames,
-    codec_params
-      .channels
-      .map(|channels| channels.count() as u16),
+    Some(completion.frames),
+    Some(completion.channels),
     maximum_bytes,
-  );
+  )?;
+
+  if decoded.sample_rate != completion.sample_rate
+    || decoded.channels != completion.channels
+    || (decoded.samples.len() as u64) / u64::from(decoded.channels)
+      != completion.frames
+  {
+    return Err(AudioDecodeError::InvalidData {
+      details: format!(
+        "WAV: decoded audio does not match the declared layout and {} frames",
+        completion.frames
+      ),
+    });
+  }
+
+  return Ok(decoded);
 }
 
 /// Decode OGG Vorbis bytes into interleaved `f32` samples.

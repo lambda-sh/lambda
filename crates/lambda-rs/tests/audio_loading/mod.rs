@@ -161,3 +161,125 @@ fn mismatched_containers_are_unsupported() {
   ));
   return;
 }
+
+/// Truncation after successful packets must never produce a shortened WAV.
+#[cfg(feature = "audio-sound-buffer-wav")]
+#[test]
+fn wav_rejects_truncated_audio_after_complete_packets() {
+  let bytes = wav_bytes(&[0; 6000]);
+  assert_eq!(SoundBuffer::from_wav_bytes(&bytes).unwrap().frames(), 6000);
+
+  for length in [bytes.len() - 1, bytes.len() - 2, bytes.len() / 2] {
+    let truncated = &bytes[..length];
+    assert!(matches!(
+      SoundBuffer::from_wav_bytes(truncated),
+      Err(AudioError::InvalidData { .. })
+    ));
+  }
+  return;
+}
+
+/// WAV format metadata and chunk lengths must be validated before decoding.
+#[cfg(feature = "audio-sound-buffer-wav")]
+#[test]
+fn wav_rejects_invalid_lengths_and_layout() {
+  let original = wav_bytes(&[0, 1]);
+  for (offset, value) in [
+    (4, [0xff; 4]),
+    (24, [0; 4]),
+    (40, 3_u32.to_le_bytes()),
+    (40, 0_u32.to_le_bytes()),
+  ] {
+    let mut malformed = original.clone();
+    malformed[offset..offset + 4].copy_from_slice(&value);
+    assert!(matches!(
+      SoundBuffer::from_wav_bytes(&malformed),
+      Err(AudioError::InvalidData { .. })
+    ));
+  }
+
+  let mut bad_alignment = original.clone();
+  bad_alignment[32..34].copy_from_slice(&0_u16.to_le_bytes());
+  assert!(matches!(
+    SoundBuffer::from_wav_bytes(&bad_alignment),
+    Err(AudioError::InvalidData { .. })
+  ));
+
+  let mut unsupported = original;
+  unsupported[34..36].copy_from_slice(&8_u16.to_le_bytes());
+  assert!(matches!(
+    SoundBuffer::from_wav_bytes(&unsupported),
+    Err(AudioError::UnsupportedFormat { .. })
+  ));
+  return;
+}
+
+/// Creates a RIFF container from aligned chunk payloads.
+///
+/// # Arguments
+/// - `chunks`: Four-byte chunk identifiers and their unpadded payloads.
+///
+/// # Returns
+/// Complete WAV bytes with size fields and required odd-byte padding.
+#[cfg(feature = "audio-sound-buffer-wav")]
+fn wav_chunks(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+  let mut bytes = b"RIFF\0\0\0\0WAVE".to_vec();
+  for (name, payload) in chunks {
+    bytes.extend_from_slice(*name);
+    bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(payload);
+    if payload.len() % 2 == 1 {
+      bytes.push(0);
+    }
+  }
+  let riff_size = (bytes.len() - 8) as u32;
+  bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
+  return bytes;
+}
+
+/// WAV validates padding without rejecting odd-size PCM24 or ancillary chunks.
+#[cfg(feature = "audio-sound-buffer-wav")]
+#[test]
+fn wav_accepts_odd_pcm24_and_ancillary_chunks() {
+  let original = wav_bytes(&[0]);
+  let mut format = original[20..36].to_vec();
+  format[8..12].copy_from_slice(&132_300_u32.to_le_bytes());
+  format[12..14].copy_from_slice(&3_u16.to_le_bytes());
+  format[14..16].copy_from_slice(&24_u16.to_le_bytes());
+
+  let bytes = wav_chunks(&[
+    (b"fmt ", &format),
+    (b"JUNK", &[1, 2, 3]),
+    (b"data", &[0, 0, 0]),
+  ]);
+  let decoded = SoundBuffer::from_wav_bytes(&bytes).unwrap();
+  assert_eq!(decoded.frames(), 1);
+  assert_eq!(decoded.samples(), &[0.0]);
+  assert!(matches!(
+    SoundBuffer::from_wav_bytes(&bytes[..bytes.len() - 1]),
+    Err(AudioError::InvalidData { .. })
+  ));
+  return;
+}
+
+/// Supported extensible PCM headers must preserve their decoded samples.
+#[cfg(feature = "audio-sound-buffer-wav")]
+#[test]
+fn wav_accepts_extensible_pcm16() {
+  let original = wav_bytes(&[0, 16384]);
+  let mut format = original[20..36].to_vec();
+  format[..2].copy_from_slice(&0xfffe_u16.to_le_bytes());
+  format.extend_from_slice(&22_u16.to_le_bytes());
+  format.extend_from_slice(&16_u16.to_le_bytes());
+  format.extend_from_slice(&1_u32.to_le_bytes());
+  format.extend_from_slice(&[
+    1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113,
+  ]);
+
+  let bytes = wav_chunks(&[(b"fmt ", &format), (b"data", &original[44..])]);
+  assert_eq!(
+    SoundBuffer::from_wav_bytes(&bytes).unwrap(),
+    SoundBuffer::from_wav_bytes(&original).unwrap()
+  );
+  return;
+}
