@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-27T02:24:38Z"
-version: "0.1.93"
+last_updated: "2026-12-30T02:50:01Z"
+version: "0.1.94"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "2478fa7772cb922d815586261a0e0be3fb5d64ac"
+repo_commit: "e1b1b4b8fe13b3bb49ee05536f33d9a9931da33e"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text", "ui"]
@@ -106,11 +106,15 @@ Audio
 - `audio-sound-buffer-wav` (granular, disabled by default): enables WAV decode
   support for `SoundBuffer`. This feature enables
   `lambda-rs-platform/audio-decode-wav` internally. Runtime cost is incurred at
-  load time only (decode + allocation).
+  load time only (RIFF validation, bounded decode, and allocation). The
+  default decoded sample budget is 128 MiB per buffer and can be overridden
+  per load.
 - `audio-sound-buffer-vorbis` (granular, disabled by default): enables OGG
   Vorbis decode support for `SoundBuffer`. This feature enables
   `lambda-rs-platform/audio-decode-vorbis` internally. Runtime cost is incurred
-  at load time only (decode + allocation).
+  at load time only (Ogg page validation, bounded decode, and allocation).
+  The default decoded sample budget is 128 MiB per buffer and can be
+  overridden per load.
 
 Physics
 - `physics-2d` (umbrella, disabled by default): enables the 2D physics world
@@ -1018,10 +1022,13 @@ Audio
   backend module `lambda_platform::audio::cpal` backed by `cpal =0.17.1`.
 - `audio-decode-wav` (granular, disabled by default): enables internal WAV
   decoding helpers in `lambda_platform::audio::symphonia` backed by
-  `symphonia =0.5.5`.
+  `symphonia =0.5.5`. Validates RIFF structure and complete frames while
+  applying the decoded byte limit. Work occurs only at load time.
 - `audio-decode-vorbis` (granular, disabled by default): enables internal OGG
   Vorbis decoding helpers in `lambda_platform::audio::symphonia` backed by
-  `symphonia =0.5.5`.
+  `symphonia =0.5.5`. Validates Ogg pages and complete single-stream packet
+  decoding while applying the decoded byte limit. Work occurs only at load
+  time.
 
 Physics
 - `physics-2d` (umbrella, disabled by default): enables the internal 2D physics
@@ -1157,7 +1164,8 @@ of segment files decoded for a narrow export. Readers scan older segments
 when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
-
+- 0.1.94 (2026-12-30) — Document bounded WAV and Ogg Vorbis decoding with
+  verified completion.
 - 0.1.93 (2026-12-27) — Describe widget ownership and recording costs.
 - 0.1.92 (2026-12-27) — Document the initial UI feature set.
 - 0.1.91 (2026-12-27) — Catalog the UI features and their costs.
