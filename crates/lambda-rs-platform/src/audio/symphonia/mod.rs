@@ -89,6 +89,7 @@ pub enum AudioDecodeError {
     /// Maximum accepted decoded bytes.
     maximum_bytes: usize,
     /// Attempted payload bytes, saturated at `u64::MAX` on overflow.
+    /// For incremental decoding this is a lower bound on the full size.
     attempted_bytes: u64,
   },
 }
@@ -122,7 +123,11 @@ impl fmt::Display for AudioDecodeError {
         maximum_bytes,
         attempted_bytes,
       } => {
-        return write!(formatter, "decoded audio requires {attempted_bytes} bytes, exceeding the {maximum_bytes} byte limit");
+        return write!(
+          formatter,
+          "decoded audio requires at least {attempted_bytes} bytes, \
+           exceeding the {maximum_bytes} byte limit"
+        );
       }
     }
   }
@@ -306,7 +311,10 @@ fn reserve_additional_frames(
   }
 
   let maximum_samples = maximum_bytes / std::mem::size_of::<f32>();
-  let grown_capacity = samples.capacity().saturating_mul(2);
+  // Shared buffers retain the entire allocation. Grow geometrically while
+  // keeping unused capacity within a quarter of the decoded sample count.
+  let grown_capacity =
+    samples.capacity().saturating_add(samples.capacity() / 4);
   let capacity = required_capacity.max(grown_capacity.min(maximum_samples));
 
   samples
@@ -1121,6 +1129,29 @@ mod tests {
         | Err(AudioDecodeError::InvalidData { .. })
         | Err(AudioDecodeError::DecodeFailed { .. })
     ));
+    return;
+  }
+
+  /// Incremental decoding must keep spare storage within 25% of the payload.
+  #[cfg(feature = "audio-decode-vorbis")]
+  #[test]
+  fn vorbis_limits_retained_sample_capacity() {
+    let decoded = decode_ogg_vorbis_bytes(SLASH_VORBIS_STEREO_48000_OGG)
+      .expect("decode failed");
+    let samples = &decoded.samples;
+    assert_eq!(samples.len(), 53_824 * 2);
+    assert!(samples.capacity() - samples.len() <= samples.len() / 4);
+    return;
+  }
+
+  /// A packet that exceeds the budget only establishes a minimum size.
+  #[cfg(feature = "audio-decode-vorbis")]
+  #[test]
+  fn vorbis_limit_diagnostic_reports_a_lower_bound() {
+    let error =
+      decode_ogg_vorbis_bytes_with_limit(SLASH_VORBIS_STEREO_48000_OGG, 1)
+        .unwrap_err();
+    assert!(error.to_string().contains("at least 4608 bytes"));
     return;
   }
 

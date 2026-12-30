@@ -45,6 +45,7 @@ pub enum AudioError {
     /// Maximum accepted decoded bytes per buffer.
     maximum_bytes: usize,
     /// Attempted decoded payload in bytes, saturated at `u64::MAX` on overflow.
+    /// For incremental decoding this is a lower bound on the full size.
     attempted_bytes: u64,
   },
   /// No default audio output device is available.
@@ -110,7 +111,11 @@ impl fmt::Display for AudioError {
         maximum_bytes,
         attempted_bytes,
       } => {
-        return write!(formatter, "decoded audio requires {attempted_bytes} bytes, exceeding the {maximum_bytes} byte limit");
+        return write!(
+          formatter,
+          "decoded audio requires at least {attempted_bytes} bytes, \
+           exceeding the {maximum_bytes} byte limit"
+        );
       }
       Self::NoDefaultDevice => {
         return write!(

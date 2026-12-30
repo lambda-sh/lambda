@@ -105,6 +105,30 @@ fn vorbis_load_reports_decoded_budget() {
   return;
 }
 
+/// Vorbis stops at the first over-budget packet before its total size is known.
+#[cfg(feature = "audio-sound-buffer-vorbis")]
+#[test]
+fn vorbis_limit_reports_first_excess_as_a_lower_bound() {
+  let bytes = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lambda-rs-platform/assets/audio/slash_vorbis_stereo_48000.ogg"
+  ));
+  let error = SoundBuffer::from_ogg_bytes_with_options(
+    bytes,
+    SoundBufferLoadOptions::default().with_max_decoded_bytes(1),
+  )
+  .unwrap_err();
+  assert!(matches!(
+    error,
+    AudioError::DecodeLimitExceeded {
+      maximum_bytes: 1,
+      attempted_bytes: 4608,
+    }
+  ));
+  assert!(error.to_string().contains("at least 4608 bytes"));
+  return;
+}
+
 /// File and byte loading must return identical decoded WAV data.
 #[cfg(feature = "audio-sound-buffer-wav")]
 #[test]

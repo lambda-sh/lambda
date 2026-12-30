@@ -317,6 +317,7 @@ pub(super) fn validate_ogg(
       return Err(invalid("page checksum mismatch"));
     }
 
+    let header_page = packets.headers < 3;
     let mut body_position = 0;
     let mut finished_packets = false;
     for segment_length in segments {
@@ -339,6 +340,14 @@ pub(super) fn validate_ogg(
       ));
     }
 
+    // Even the first segment of a continued audio packet needs a fresh page.
+    if header_page
+      && packets.headers == 3
+      && (packets.audio_packets != 0 || packets.length != 0)
+    {
+      return Err(invalid("audio must begin on a new page after setup"));
+    }
+
     let granule = u64::from_le_bytes([
       header[6], header[7], header[8], header[9], header[10], header[11],
       header[12], header[13],
@@ -348,9 +357,9 @@ pub(super) fn validate_ogg(
         "page completes packets but has no granule position",
       ));
     }
-    if first && granule != 0 {
+    if header_page && finished_packets && granule != 0 {
       return Err(invalid(
-        "identification page must have zero granule position",
+        "pages completing Vorbis headers must have zero granule position",
       ));
     }
     if granule != u64::MAX {

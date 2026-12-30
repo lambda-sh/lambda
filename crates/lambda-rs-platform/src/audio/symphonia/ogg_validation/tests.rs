@@ -131,6 +131,47 @@ fn mono_continued_packet_decodes_exactly() {
   return;
 }
 
+/// Neither complete nor partial audio may share the setup header's page.
+#[test]
+fn setup_must_finish_its_page() {
+  let pages = silence_pages();
+  let setup_page = &pages[2];
+  let payload_start = PAGE_HEADER_BYTES + usize::from(setup_page[26]);
+  for length in [1, 255] {
+    let mut lacing = setup_page[PAGE_HEADER_BYTES..payload_start].to_vec();
+    let mut payload = setup_page[payload_start..].to_vec();
+    lacing.push(length);
+    payload.resize(payload.len() + usize::from(length), 0);
+
+    let mut bytes = pages[..2].concat();
+    bytes.extend_from_slice(&make_page(1, 0, 2, &lacing, &payload));
+    if length == 255 {
+      bytes.extend_from_slice(&make_page(5, 96, 3, &[1; 4], &[0; 4]));
+    } else {
+      bytes.extend_from_slice(&make_page(4, 96, 3, &[1; 3], &[0; 3]));
+    }
+    assert!(matches!(
+      validate_ogg(&mut Cursor::new(bytes)),
+      Err(AudioDecodeError::InvalidData { details })
+        if details.contains("new page after setup")
+    ));
+  }
+  return;
+}
+
+/// Completed headers after identification also require a zero granule.
+#[test]
+fn completed_header_page_rejects_nonzero_granule() {
+  let mut pages = silence_pages();
+  pages[2][6..14].copy_from_slice(&1_u64.to_le_bytes());
+  recalculate_crc(&mut pages[2]);
+  assert!(matches!(
+    decode_ogg_vorbis_bytes(&pages.concat()),
+    Err(AudioDecodeError::InvalidData { .. })
+  ));
+  return;
+}
+
 /// A stream with incomplete pages or without a verified EOS must fail.
 #[test]
 fn incomplete_streams_are_invalid() {
