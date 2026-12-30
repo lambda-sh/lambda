@@ -3,13 +3,13 @@ title: "Physics 2D: Collision Events"
 document_id: "physics-collision-events-2d-2026-04-01"
 status: "draft"
 created: "2026-04-01T00:00:00Z"
-last_updated: "2026-12-22T19:20:52Z"
-version: "0.3.1"
+last_updated: "2026-12-30T03:53:09Z"
+version: "0.3.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
+repo_commit: "89baa62ad3614c5332f11910141ef85f9f69b1cd"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "physics", "2d", "collision-events", "fixed-timestep"]
@@ -52,7 +52,7 @@ Reference implementation: `demos/physics/src/bin/physics_collision_events_2d.rs`
 ## Goals <a name="goals"></a>
 
 - Build a dedicated 2D collision-events demo binary.
-- Show a fixed-timestep update loop that drains collision events immediately
+- Show a fixed callback that drains collision events immediately
   after `PhysicsWorld2D::step()`.
 - Demonstrate how to track contact state for one body pair without inferring it
   from transforms.
@@ -267,7 +267,6 @@ struct RenderBody {
 
 pub struct CollisionEvents2DDemo {
   physics_world: PhysicsWorld2D,
-  physics_accumulator_seconds: f32,
   pending_launch_impulse: bool,
 
   ball_body: RigidBody2D,
@@ -494,7 +493,6 @@ impl Default for CollisionEvents2DDemo {
 
     return Self {
       physics_world,
-      physics_accumulator_seconds: 0.0,
       pending_launch_impulse: false,
 
       ball_body,
@@ -713,45 +711,65 @@ fn on_keyboard_event(&mut self, event: &Key) -> Result<(), String> {
 ```
 
 A launch request now waits for a fixed simulation tick, while a resize only
-records physical dimensions for the camera. Drive the world and event
-processing from the fixed-step loop so every step can consume its own
-collision transitions.
+records physical dimensions for the camera. Add one method to
+`impl CollisionEvents2DDemo` so each step consumes its own transitions.
 
 ```rust
-fn on_update(
-  &mut self,
-  last_frame: &std::time::Duration,
-) -> Result<ComponentResult, String> {
-  self.physics_accumulator_seconds += last_frame.as_secs_f32();
-
-  let timestep_seconds = self.physics_world.timestep_seconds();
-
-  while self.physics_accumulator_seconds >= timestep_seconds {
-    if self.pending_launch_impulse {
-      self
-        .ball_body
-        .set_velocity(&mut self.physics_world, 0.0, 0.0)
-        .map_err(|error| error.to_string())?;
-      self
-        .ball_body
-        .apply_impulse(&mut self.physics_world, 0.0, BALL_LAUNCH_IMPULSE_Y)
-        .map_err(|error| error.to_string())?;
-      self.pending_launch_impulse = false;
-      println!("Launch impulse applied");
-    }
-
-    self.physics_world.step();
-
-    for event in self.physics_world.collision_events() {
-      if self.is_ball_floor_event(event) {
-        self.log_ball_floor_event(event);
-      }
-    }
-
-    self.physics_accumulator_seconds -= timestep_seconds;
+fn advance_step(&mut self) -> Result<(), String> {
+  if self.pending_launch_impulse {
+    self
+      .ball_body
+      .set_velocity(&mut self.physics_world, 0.0, 0.0)
+      .map_err(|error| error.to_string())?;
+    self
+      .ball_body
+      .apply_impulse(&mut self.physics_world, 0.0, BALL_LAUNCH_IMPULSE_Y)
+      .map_err(|error| error.to_string())?;
+    self.pending_launch_impulse = false;
+    println!("Launch impulse applied");
   }
 
+  self.physics_world.step();
+
+  for event in self.physics_world.collision_events() {
+    if self.is_ball_floor_event(event) {
+      self.log_ball_floor_event(event);
+    }
+  }
+
+  return Ok(());
+}
+```
+
+One call now handles a launch, advances the world and reads every event.
+Use the [shared helper](../../../../demos/physics/src/lib.rs) to build a
+clock after attachment and call this method from the component's fixed
+callback. A short frame leaves a launch pending. After a stall the clock
+runs at most four callbacks, discards excess whole ticks and keeps the
+fraction.
+
+```rust
+fn create_fixed_step_scheduler(
+  &self,
+) -> Result<Option<lambda::time::FixedStepScheduler>, String> {
+  return lambda_demos_physics::fixed_step_scheduler(
+    self.physics_world.timestep_seconds(),
+  )
+  .map(Some);
+}
+
+fn on_update(
+  &mut self,
+  _last_frame: &std::time::Duration,
+) -> Result<ComponentResult, String> {
   return Ok(ComponentResult::Success);
+}
+
+fn on_fixed_update(
+  &mut self,
+  _interval: std::time::Duration,
+) -> Result<(), String> {
+  return self.advance_step();
 }
 ```
 
@@ -905,10 +923,12 @@ Expected behavior:
   restore. The ball stays round, the floor proportional, and tint still
   tracks event transitions.
 - Run `cargo test -p lambda-demos-physics --bin physics_collision_events_2d ball_tint_tracks_floor_contact_through_resize`.
+  The test compares event order with direct steps across a resize and a
+  stall. Expect contact, separation and renewed contact from one launch.
 
 ## Notes <a name="notes"></a>
 
-- The demo MUST drain `collision_events()` inside the fixed-update loop after
+- The demo MUST drain `collision_events()` in `advance_step` after
   `PhysicsWorld2D::step()`. Draining later makes the event timing harder to
   reason about.
 - `CollisionEventKind::Started` SHOULD be treated as the place where contact
@@ -944,6 +964,7 @@ can support reactions to other body pairs as a scene grows.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.3.2 (2026-12-30) — Drain contacts after every scheduled step and verify launch timing.
 - 0.3.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.3.0 (2026-12-22): Project collision geometry through the shared camera and derive tint from existing event state.
 - 0.2.0 (2026-04-01): Rewrite the tutorial to match the implemented
