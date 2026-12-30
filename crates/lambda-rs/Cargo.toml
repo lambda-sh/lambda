@@ -26,6 +26,10 @@ name = "lambda"
 path = "src/lib.rs"
 
 [[bench]]
+name = "fixed_step"
+harness = false
+
+[[bench]]
 name = "profiler_overhead"
 harness = false
 

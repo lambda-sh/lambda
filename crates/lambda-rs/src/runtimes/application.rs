@@ -5,6 +5,8 @@
 mod fixed_step;
 #[cfg(test)]
 mod fixed_step_tests;
+#[cfg(test)]
+mod frame_cost;
 
 use std::{
   num::NonZeroU64,
