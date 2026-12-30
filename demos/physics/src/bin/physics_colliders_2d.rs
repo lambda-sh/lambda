@@ -80,6 +80,9 @@ use lambda::{
 };
 use lambda_demos_physics::camera::SceneCamera;
 
+#[cfg(test)]
+mod support;
+
 // ------------------------------ SHADER SOURCE --------------------------------
 
 const VERTEX_SHADER_SOURCE: &str = r#"
@@ -161,7 +164,6 @@ struct RenderCollider {
 
 pub struct Colliders2DDemo {
   physics_world: PhysicsWorld2D,
-  physics_accumulator_seconds: f32,
 
   pending_impulse: bool,
   impulse_cooldown_remaining_seconds: f32,
@@ -521,6 +523,32 @@ impl Component<ComponentResult, String> for Colliders2DDemo {
     return Ok(());
   }
 
+  /// Request one clock after the world has been attached.
+  ///
+  /// # Returns
+  /// A clock that schedules one full world step per tick.
+  ///
+  /// # Errors
+  /// Reports an invalid or unrepresentable world timestep.
+  fn create_fixed_step_scheduler(
+    &self,
+  ) -> Result<Option<lambda::time::FixedStepScheduler>, String> {
+    return lambda_demos_physics::fixed_step_scheduler(
+      self.physics_world.timestep_seconds(),
+    )
+    .map(Some);
+  }
+
+  /// Advance the launch cooldown using all elapsed time.
+  ///
+  /// # Arguments
+  /// - last_frame - Elapsed time since the previous frame.
+  ///
+  /// # Returns
+  /// Success so the runtime can advance the clock.
+  ///
+  /// # Errors
+  /// Never fails.
   fn on_update(
     &mut self,
     last_frame: &std::time::Duration,
@@ -529,66 +557,76 @@ impl Component<ComponentResult, String> for Colliders2DDemo {
       (self.impulse_cooldown_remaining_seconds - last_frame.as_secs_f32())
         .max(0.0);
 
-    self.physics_accumulator_seconds += last_frame.as_secs_f32();
+    return Ok(ComponentResult::Success);
+  }
 
-    let timestep_seconds = self.physics_world.timestep_seconds();
+  /// Apply a pending impulse once before advancing the density scene.
+  ///
+  /// # Arguments
+  /// - `_interval` - Rounded clock interval for one full world step.
+  ///
+  /// # Returns
+  /// Success after one simulation step.
+  ///
+  /// # Errors
+  /// Propagates velocity or impulse errors from either body.
+  fn on_fixed_update(
+    &mut self,
+    _interval: std::time::Duration,
+  ) -> Result<(), String> {
+    if self.pending_impulse {
+      let impulse_x_newton_seconds = 0.0;
+      let impulse_y_newton_seconds = 1.2;
 
-    while self.physics_accumulator_seconds >= timestep_seconds {
-      if self.pending_impulse {
-        let impulse_x_newton_seconds = 0.0;
-        let impulse_y_newton_seconds = 1.2;
+      self
+        .density_light_body
+        .set_velocity(&mut self.physics_world, 0.0, 0.0)
+        .map_err(|error| error.to_string())?;
+      self
+        .density_heavy_body
+        .set_velocity(&mut self.physics_world, 0.0, 0.0)
+        .map_err(|error| error.to_string())?;
 
-        self
-          .density_light_body
-          .set_velocity(&mut self.physics_world, 0.0, 0.0)
-          .map_err(|error| error.to_string())?;
-        self
-          .density_heavy_body
-          .set_velocity(&mut self.physics_world, 0.0, 0.0)
-          .map_err(|error| error.to_string())?;
+      self
+        .density_light_body
+        .apply_impulse(
+          &mut self.physics_world,
+          impulse_x_newton_seconds,
+          impulse_y_newton_seconds,
+        )
+        .map_err(|error| error.to_string())?;
+      self
+        .density_heavy_body
+        .apply_impulse(
+          &mut self.physics_world,
+          impulse_x_newton_seconds,
+          impulse_y_newton_seconds,
+        )
+        .map_err(|error| error.to_string())?;
 
-        self
-          .density_light_body
-          .apply_impulse(
-            &mut self.physics_world,
-            impulse_x_newton_seconds,
-            impulse_y_newton_seconds,
-          )
-          .map_err(|error| error.to_string())?;
-        self
-          .density_heavy_body
-          .apply_impulse(
-            &mut self.physics_world,
-            impulse_x_newton_seconds,
-            impulse_y_newton_seconds,
-          )
-          .map_err(|error| error.to_string())?;
+      let velocity_light = self
+        .density_light_body
+        .velocity(&self.physics_world)
+        .map_err(|error| error.to_string())?;
+      let velocity_heavy = self
+        .density_heavy_body
+        .velocity(&self.physics_world)
+        .map_err(|error| error.to_string())?;
 
-        let velocity_light = self
-          .density_light_body
-          .velocity(&self.physics_world)
-          .map_err(|error| error.to_string())?;
-        let velocity_heavy = self
-          .density_heavy_body
-          .velocity(&self.physics_world)
-          .map_err(|error| error.to_string())?;
+      println!(
+        "Impulse applied. light v=({:.2}, {:.2}) heavy v=({:.2}, {:.2})",
+        velocity_light[0],
+        velocity_light[1],
+        velocity_heavy[0],
+        velocity_heavy[1],
+      );
 
-        println!(
-          "Impulse applied. light v=({:.2}, {:.2}) heavy v=({:.2}, {:.2})",
-          velocity_light[0],
-          velocity_light[1],
-          velocity_heavy[0],
-          velocity_heavy[1],
-        );
-
-        self.pending_impulse = false;
-      }
-
-      self.physics_world.step();
-      self.physics_accumulator_seconds -= timestep_seconds;
+      self.pending_impulse = false;
     }
 
-    return Ok(ComponentResult::Success);
+    self.physics_world.step();
+
+    return Ok(());
   }
 
   fn on_render(
@@ -1061,7 +1099,6 @@ impl Default for Colliders2DDemo {
 
     return Self {
       physics_world,
-      physics_accumulator_seconds: 0.0,
 
       pending_impulse: false,
       impulse_cooldown_remaining_seconds: 0.0,
@@ -1113,5 +1150,75 @@ fn compound_offsets_rotate_before_projection() {
     let [x, y] = camera.world_to_screen(offset).unwrap();
     assert!((x - 400.0).abs() < 1e-3);
     assert!((y - (300.0 - 21.0 * f64::from(direction))).abs() < 1e-3);
+  }
+}
+
+/// Cooldowns consume elapsed time even when the physics clock drops ticks.
+#[test]
+fn cooldown_uses_wall_time_and_impulses_fire_once() {
+  use std::time::Duration;
+
+  let mut demo = Colliders2DDemo::default();
+  let mut reference = Colliders2DDemo::default();
+  let mut clock = demo.create_fixed_step_scheduler().unwrap().unwrap();
+  let step = Duration::from_secs_f32(demo.physics_world.timestep_seconds());
+  assert_eq!(clock.interval(), step);
+  let space = Key::Pressed {
+    scan_code: 0,
+    virtual_key: Some(VirtualKey::Space),
+  };
+  demo.on_keyboard_event(&space).unwrap();
+  assert_eq!(
+    support::frame(&mut demo, &mut clock, Duration::ZERO).completed,
+    0
+  );
+  assert!(demo.pending_impulse);
+
+  let mut remainder = Duration::ZERO;
+  for (millis, launch) in [(205, true), (46, false), (50, true)] {
+    let elapsed = Duration::from_millis(millis);
+    let due = (remainder + elapsed).as_nanos() / step.as_nanos();
+    let report = support::frame(&mut demo, &mut clock, elapsed);
+    assert_eq!(u128::from(report.completed), due.min(4));
+    assert_eq!(
+      report.dropped.as_nanos(),
+      due.saturating_sub(4) * step.as_nanos()
+    );
+    remainder = report.remainder;
+    assert!(!demo.pending_impulse);
+
+    for tick in 0..report.completed {
+      reference.pending_impulse = launch && tick == 0;
+      reference.on_fixed_update(step).unwrap();
+    }
+    for (body, expected) in [
+      (demo.density_light_body, reference.density_light_body),
+      (demo.density_heavy_body, reference.density_heavy_body),
+    ] {
+      assert_eq!(
+        body.position(&demo.physics_world).unwrap(),
+        expected.position(&reference.physics_world).unwrap()
+      );
+      assert_eq!(
+        body.velocity(&demo.physics_world).unwrap(),
+        expected.velocity(&reference.physics_world).unwrap()
+      );
+    }
+
+    if millis == 205 {
+      assert!((demo.impulse_cooldown_remaining_seconds - 0.045).abs() < 1e-6);
+      demo.on_keyboard_event(&space).unwrap();
+      assert!(!demo.pending_impulse);
+      demo
+        .on_window_event(&WindowEvent::Resize {
+          width: 400,
+          height: 800,
+        })
+        .unwrap();
+    } else if millis == 46 {
+      assert_eq!(demo.impulse_cooldown_remaining_seconds, 0.0);
+      demo.on_keyboard_event(&space).unwrap();
+      assert!(demo.pending_impulse);
+    }
   }
 }
