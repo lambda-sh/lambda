@@ -42,6 +42,9 @@ struct Probe {
   fail_tick: usize,
   /// Number of callbacks already started.
   ticks: usize,
+  /// Optional real work to attribute to each tick.
+  #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+  world: Option<crate::physics::PhysicsWorld2D>,
 }
 
 impl Probe {
@@ -67,6 +70,8 @@ impl Probe {
       fail_update: false,
       fail_tick: 0,
       ticks: 0,
+      #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+      world: None,
     };
   }
 }
@@ -120,6 +125,10 @@ impl Component<ComponentResult, String> for Probe {
   fn on_fixed_update(&mut self, _interval: Duration) -> Result<(), String> {
     self.log.borrow_mut().push((self.index, "tick"));
     self.ticks += 1;
+    #[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+    if let Some(world) = &mut self.world {
+      world.step();
+    }
     if self.ticks == self.fail_tick {
       return Err("tick error".into());
     }
@@ -396,4 +405,152 @@ fn fixed_ticks_do_not_spend_extra_frames() {
   );
   assert!(log.borrow().contains(&(0, "report")));
   assert!(finish_frame(&mut limit));
+}
+
+/// Verify real steps stay in their owning frame even on callback failure.
+#[cfg(all(feature = "physics-2d", feature = "profiling-physics"))]
+#[test]
+fn scheduled_physics_frames() {
+  use std::{
+    fs,
+    process::Command,
+  };
+
+  use crate::profiling::{
+    ProfileStream,
+    ProfilerBuilder,
+    RuntimeFrame,
+  };
+
+  // The recording slot is process-wide. Run this test in isolation.
+  const CHILD: &str = "LAMBDA_TEST_SCHEDULED_PHYSICS";
+  if std::env::var_os(CHILD).is_none() {
+    let output = Command::new(std::env::current_exe().unwrap())
+      .args(["scheduled_physics_frames", "--nocapture"])
+      .env(CHILD, "1")
+      .output()
+      .unwrap();
+    assert!(
+      output.status.success()
+        && String::from_utf8_lossy(&output.stdout)
+          .contains("verified scheduled frames"),
+      "{output:?}"
+    );
+    return;
+  }
+
+  let root =
+    std::env::temp_dir().join(format!("lambda-ticks-{}", std::process::id()));
+  let builder = ProfilerBuilder::new()
+    .with_streams(&[
+      ProfileStream::Physics,
+      #[cfg(feature = "profiling-runtime")]
+      ProfileStream::Runtime,
+    ])
+    .with_output_directory(&root);
+  #[cfg(feature = "profiling-physics-detail")]
+  let builder = builder.with_detail(&[ProfileStream::Physics]);
+  let profiler = builder.build().unwrap();
+  let log = Log::default();
+  let mut solver = Probe::new(&log, 1, 20);
+  solver.world = Some(
+    crate::physics::PhysicsWorld2DBuilder::new()
+      .with_timestep_seconds(0.02)
+      .with_substeps(4)
+      .build()
+      .unwrap(),
+  );
+  solver.fail_tick = 5;
+  let empty = Probe::new(&log, 2, 0);
+  *empty.clock.borrow_mut() = Ok(Some(
+    FixedStepSchedulerBuilder::new(Duration::from_millis(20))
+      .with_retention(TickRetention::KeepAll)
+      .build()
+      .unwrap(),
+  ));
+  let mut entries: Vec<Entry> = vec![
+    Box::new(Probe::new(&log, 0, 0)),
+    Box::new(solver),
+    Box::new(empty),
+  ];
+  assert!(Lifecycle::default().resume(
+    &mut entries,
+    || {},
+    |_, _| Ok(ComponentResult::Success),
+    |error| panic!("{error}")
+  ));
+  let recording = profiler.start().unwrap();
+  let mut draws = Vec::new();
+  let mut errors = Vec::new();
+  for millis in [205, 0, 15] {
+    let guard = RuntimeFrame::begin(Some(&profiler), EventLoopPolicy::Poll);
+    FrameLoop::new(EventLoopPolicy::Poll).run_frame(
+      &mut entries,
+      &Duration::from_millis(millis),
+      #[cfg(feature = "profiling-runtime")]
+      &guard,
+      #[cfg(feature = "profiling-render-detail")]
+      None,
+      |index, _| draws.push(index),
+      |error| errors.push(error),
+    );
+    drop(guard);
+  }
+  assert_eq!(draws, [0, 1, 2, 0, 1, 2, 0, 2]);
+  assert_eq!(errors.len(), 1);
+  assert!(errors[0].contains("tick error"));
+  assert_eq!(
+    log
+      .borrow()
+      .iter()
+      .filter(|entry| **entry == (2, "tick"))
+      .count(),
+    11
+  );
+  let directory = recording.stop().unwrap().wait().unwrap();
+  let trace: serde_json::Value = serde_json::from_reader(
+    fs::File::open(directory.join("trace.json")).unwrap(),
+  )
+  .unwrap();
+  let events = trace["traceEvents"].as_array().unwrap();
+  for (frame, count) in [(1, 4), (2, 0), (3, 1)] {
+    let named = |name: &str| {
+      events
+        .iter()
+        .filter(|event| {
+          event["lambda"]["frame"] == frame && event["name"] == name
+        })
+        .collect::<Vec<_>>()
+    };
+    let steps = named("physics.step");
+    assert_eq!(steps.len(), count);
+    assert_eq!(
+      named("physics.substep").len(),
+      if cfg!(feature = "profiling-physics-detail") {
+        count * 4
+      } else {
+        0
+      }
+    );
+    let updates = named("runtime.component.update");
+    if cfg!(feature = "profiling-runtime") {
+      assert_eq!(updates.len(), 3);
+      for component in 1..=3 {
+        let update = updates
+          .iter()
+          .find(|event| event["lambda"]["component"] == component)
+          .unwrap();
+        assert!(update["dur"].is_number());
+        if component == 2 {
+          assert!(steps
+            .iter()
+            .all(|step| step["lambda"]["parent"] == update["lambda"]["scope"]));
+        }
+      }
+    } else {
+      assert!(updates.is_empty());
+    }
+  }
+  fs::remove_dir_all(root).unwrap();
+  println!("verified scheduled frames");
 }
