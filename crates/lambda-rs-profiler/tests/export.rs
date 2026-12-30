@@ -626,6 +626,9 @@ mod segments {
 
 /// Frame inspection and export must reject the same malformed device
 /// records while keeping original pass traces without submission times.
+///
+/// # Panics
+/// If fixture I/O, frame lookup, or expected validation behavior fails.
 #[test]
 fn legacy_device_records_use_the_segment_identity_rules() {
   use lambda_profiler::{

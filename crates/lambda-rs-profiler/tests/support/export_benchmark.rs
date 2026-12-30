@@ -200,6 +200,9 @@ impl Case {
   ///
   /// # Returns
   /// Workload counts for selected events, linked events, frames and devices.
+  ///
+  /// # Panics
+  /// If the generated device identities are malformed.
   pub fn counts(&self, devices: &[Value]) -> Value {
     return json!({"events": self.events,
       "linked": if self.frames() == 0 { 0 } else { self.events },
