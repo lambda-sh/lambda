@@ -5,6 +5,8 @@
 //! This module will provide WAV and OGG Vorbis decode helpers for `lambda-rs`.
 //! It is intentionally internal and MAY change between releases.
 
+#[cfg(feature = "audio-decode-vorbis")]
+mod ogg_validation;
 #[cfg(feature = "audio-decode-wav")]
 mod wav_validation;
 
@@ -148,7 +150,7 @@ fn map_read_or_decode_error(
         details: format!("unsupported {source_description} audio codec"),
       };
     }
-    Error::DecodeError(_) => {
+    Error::DecodeError(_) | Error::ResetRequired => {
       return AudioDecodeError::InvalidData {
         details: format!("{source_description} decode error: {error}"),
       };
@@ -212,47 +214,6 @@ fn source_from_file(
   }
 
   return Ok(Box::new(file));
-}
-
-/// Require an exact container signature and rewind the source.
-///
-/// # Arguments
-/// - `source`: Seekable container input.
-/// - `offset`: Signature offset from the beginning of the source in bytes.
-/// - `signature`: Expected four-byte container identifier.
-/// - `source_description`: Human-readable expected format name.
-///
-/// # Returns
-/// `Ok(())` when the signature matches and the source is rewound.
-///
-/// # Errors
-/// Returns an I/O error for a failed seek or read, `InvalidData` for an
-/// incomplete signature, or `UnsupportedFormat` for an incorrect signature.
-#[cfg(feature = "audio-decode-vorbis")]
-fn check_signature(
-  source: &mut dyn MediaSource,
-  offset: u64,
-  signature: &[u8; 4],
-  source_description: &str,
-) -> Result<(), AudioDecodeError> {
-  source
-    .seek(io::SeekFrom::Start(offset))
-    .map_err(|error| map_source_error(source_description, error))?;
-  let mut header = [0; 4];
-  source
-    .read_exact(&mut header)
-    .map_err(|error| map_source_error(source_description, error))?;
-
-  if &header != signature {
-    return Err(AudioDecodeError::UnsupportedFormat {
-      details: format!("expected {source_description} container"),
-    });
-  }
-
-  source
-    .seek(io::SeekFrom::Start(0))
-    .map_err(|error| map_source_error(source_description, error))?;
-  return Ok(());
 }
 
 /// Reserve capacity for additional decoded samples within the byte budget.
@@ -354,146 +315,104 @@ fn try_reserve_samples(
   );
 }
 
-/// Decode a single `symphonia` track into interleaved `f32` samples.
+/// Structural completion evidence established before decoding.
+struct DecodeExpectation {
+  /// Exact PCM frame count when the container declares one authoritatively.
+  frames: Option<u64>,
+  /// Exact audio packet count for a validated Vorbis logical stream.
+  packets: Option<u64>,
+  /// Expected frames per second declared by the validated header.
+  sample_rate: u32,
+  /// Expected interleaved channels per frame declared by the validated header.
+  channels: u16,
+}
+
+/// Decode one validated track into bounded interleaved `f32` samples.
 ///
-/// Behavior:
-/// - Reads packets until end-of-stream.
-/// - Ignores packets from other tracks.
-/// - Rejects a decoder reset that would prevent verified completion.
-/// - Validates that sample rate and channel count remain stable across packets.
-/// - Restricts channel count to mono/stereo for the current engine surface.
-/// - For WAV, validates the decoded sample format on first decoded packet to
-///   ensure only the supported input formats are accepted.
+/// End of input is accepted only after the decoder has produced the declared
+/// PCM frames or successfully decoded every validated Vorbis audio packet.
 ///
 /// # Arguments
 /// - `format`: Container reader used to fetch packets.
-/// - `track_id`: The track identifier to decode. Packets from other tracks are
-///   ignored.
-/// - `decoder`: Codec decoder for the selected track.
-/// - `source_description`: A human-readable description used to contextualize
-///   error messages.
-/// - `reserve_frames`: Optional frame count metadata used to pre-reserve the
-///   output buffer.
-/// - `reserve_channels`: Optional channel count metadata used to pre-reserve
-///   the output buffer.
+/// - `track_id`: Expected single audio track identifier.
+/// - `decoder`: Codec decoder for the validated track.
+/// - `source_description`: Human-readable format name used for errors.
+/// - `expected`: Verified stream layout and completion evidence.
 /// - `maximum_bytes`: Maximum decoded sample payload in bytes.
 ///
 /// # Returns
-/// Fully decoded audio with interleaved `f32` samples and associated metadata.
+/// Fully decoded audio and validated metadata.
 ///
 /// # Errors
-/// Returns:
-/// - [`AudioDecodeError::UnsupportedFormat`] for unsupported channel counts or
-///   unsupported WAV decoded sample formats.
-/// - [`AudioDecodeError::InvalidData`] for corrupted streams or inconsistent
-///   metadata during decode.
-/// - [`AudioDecodeError::DecodeFailed`] for other backend failures.
-/// - [`AudioDecodeError::DecodeLimitExceeded`] for a payload over the budget.
+/// Returns an error for invalid, unsupported or incomplete audio, I/O or
+/// decoding failure, allocation failure, or an exceeded decoded byte budget.
 fn decode_track_to_interleaved_f32(
   format: &mut dyn FormatReader,
   track_id: u32,
   decoder: &mut dyn Decoder,
   source_description: &str,
-  reserve_frames: Option<u64>,
-  reserve_channels: Option<u16>,
+  expected: DecodeExpectation,
   maximum_bytes: usize,
 ) -> Result<DecodedAudio, AudioDecodeError> {
   let mut samples: Vec<f32> = Vec::new();
   try_reserve_samples(
     &mut samples,
     source_description,
-    reserve_frames,
-    reserve_channels,
+    expected.frames,
+    Some(expected.channels),
     maximum_bytes,
   )?;
 
-  let mut sample_rate: Option<u32> = None;
-  let mut channel_count: Option<u16> = None;
+  let mut decoded_packets = 0_u64;
   let mut wav_sample_format_validated = false;
 
   loop {
     let packet = match format.next_packet() {
       Ok(packet) => packet,
       Err(Error::IoError(error))
-        if error.kind() == std::io::ErrorKind::UnexpectedEof =>
+        if error.kind() == io::ErrorKind::UnexpectedEof =>
       {
-        break;
+        break
       }
       Err(error) => {
-        return Err(map_read_or_decode_error(source_description, error));
+        return Err(map_read_or_decode_error(source_description, error))
       }
     };
 
     if packet.track_id() != track_id {
-      continue;
-    }
-
-    let decoded = match decoder.decode(&packet) {
-      Ok(decoded) => decoded,
-      Err(Error::ResetRequired) => {
-        return Err(AudioDecodeError::InvalidData {
-          details: format!(
-            "{source_description} decoder reset prevented complete decoding"
-          ),
-        });
-      }
-      Err(error) => {
-        return Err(map_read_or_decode_error(source_description, error));
-      }
-    };
-
-    let rate = decoded.spec().rate;
-    if rate == 0 {
       return Err(AudioDecodeError::InvalidData {
-        details: format!("{source_description} decoded sample rate was 0"),
+        details: format!("{source_description} returned an unexpected track"),
       });
     }
 
+    let decoded = decoder
+      .decode(&packet)
+      .map_err(|error| map_read_or_decode_error(source_description, error))?;
     let channels = decoded.spec().channels.count() as u16;
-    if channels == 0 {
-      return Err(AudioDecodeError::InvalidData {
-        details: format!("{source_description} decoded channel count was 0"),
-      });
-    }
-
-    if channels != 1 && channels != 2 {
-      return Err(AudioDecodeError::UnsupportedFormat {
-        details: format!(
-          "unsupported {source_description} channel count: {channels}"
-        ),
-      });
-    }
-
-    if let Some(previous_rate) = sample_rate {
-      if previous_rate != rate {
-        return Err(AudioDecodeError::InvalidData {
-          details: format!(
-            "{source_description} sample rate changed during decoding"
-          ),
-        });
-      }
-    } else {
-      sample_rate = Some(rate);
-    }
-
-    if let Some(previous_channels) = channel_count {
-      if previous_channels != channels {
-        return Err(AudioDecodeError::InvalidData {
-          details: format!(
-            "{source_description} channel count changed during decoding"
-          ),
-        });
-      }
-    } else {
-      channel_count = Some(channels);
-    }
-
     let frames = decoded.frames();
+    if decoded.spec().rate != expected.sample_rate
+      || channels != expected.channels
+      || frames as u64 != packet.dur()
+    {
+      return Err(AudioDecodeError::InvalidData { details: format!("{source_description} packet sample layout or duration differs from the validated stream") });
+    }
+    decoded_packets = decoded_packets.checked_add(1).ok_or_else(|| {
+      AudioDecodeError::InvalidData {
+        details: format!("{source_description} decoded packet count overflow"),
+      }
+    })?;
+    if expected
+      .packets
+      .is_some_and(|count| decoded_packets > count)
+    {
+      return Err(AudioDecodeError::InvalidData { details: format!("{source_description} decoded more packets than the validated stream contains") });
+    }
+
     if frames == 0 {
       continue;
     }
 
-    if source_description == "WAV" && !wav_sample_format_validated {
+    if expected.frames.is_some() && !wav_sample_format_validated {
       validate_wav_decoded_sample_format(&decoded)?;
       wav_sample_format_validated = true;
     }
@@ -517,27 +436,20 @@ fn decode_track_to_interleaved_f32(
     samples.extend_from_slice(sample_buffer.samples());
   }
 
-  let sample_rate = sample_rate.ok_or(AudioDecodeError::InvalidData {
-    details: format!(
-      "{source_description} contained no decodable audio frames"
-    ),
-  })?;
-  let channels = channel_count.ok_or(AudioDecodeError::InvalidData {
-    details: format!(
-      "{source_description} contained no decodable channel configuration"
-    ),
-  })?;
-
-  if samples.is_empty() {
-    return Err(AudioDecodeError::InvalidData {
-      details: format!("{source_description} contained no decoded samples"),
-    });
+  let frames = samples.len() as u64 / u64::from(expected.channels);
+  if samples.is_empty()
+    || expected.frames.is_some_and(|count| frames != count)
+    || expected
+      .packets
+      .is_some_and(|count| decoded_packets != count)
+  {
+    return Err(AudioDecodeError::InvalidData { details: format!("{source_description} incomplete decode: decoded {frames} frames and {decoded_packets} packets; expected frames {:?}, packets {:?}", expected.frames, expected.packets) });
   }
 
   return Ok(DecodedAudio {
     samples,
-    sample_rate,
-    channels,
+    sample_rate: expected.sample_rate,
+    channels: expected.channels,
   });
 }
 
@@ -696,30 +608,19 @@ fn decode_wav_source(
     .make(&codec_params, &DecoderOptions::default())
     .map_err(|error| map_read_or_decode_error("WAV", error))?;
 
-  let decoded = decode_track_to_interleaved_f32(
+  return decode_track_to_interleaved_f32(
     &mut format,
     track_id,
     &mut *decoder,
     "WAV",
-    Some(completion.frames),
-    Some(completion.channels),
+    DecodeExpectation {
+      frames: Some(completion.frames),
+      packets: None,
+      sample_rate: completion.sample_rate,
+      channels: completion.channels,
+    },
     maximum_bytes,
-  )?;
-
-  if decoded.sample_rate != completion.sample_rate
-    || decoded.channels != completion.channels
-    || (decoded.samples.len() as u64) / u64::from(decoded.channels)
-      != completion.frames
-  {
-    return Err(AudioDecodeError::InvalidData {
-      details: format!(
-        "WAV: decoded audio does not match the declared layout and {} frames",
-        completion.frames
-      ),
-    });
-  }
-
-  return Ok(decoded);
+  );
 }
 
 /// Decode OGG Vorbis bytes into interleaved `f32` samples.
@@ -799,7 +700,7 @@ fn decode_ogg_vorbis_source(
   mut source: Box<dyn MediaSource>,
   maximum_bytes: usize,
 ) -> Result<DecodedAudio, AudioDecodeError> {
-  check_signature(&mut *source, 0, b"OggS", "OGG Vorbis")?;
+  let completion = ogg_validation::validate_ogg(&mut *source)?;
   let stream = MediaSourceStream::new(source, Default::default());
   let mut format = OggReader::try_new(stream, &FormatOptions::default())
     .map_err(|error| map_read_or_decode_error("OGG Vorbis", error))?;
@@ -811,6 +712,12 @@ fn decode_ogg_vorbis_source(
       });
     }
   };
+
+  if track_id != completion.serial {
+    return Err(AudioDecodeError::InvalidData {
+      details: "Ogg Vorbis selected a different logical stream".to_string(),
+    });
+  }
 
   if codec_params.codec != CODEC_TYPE_VORBIS {
     return Err(AudioDecodeError::UnsupportedFormat {
@@ -827,8 +734,12 @@ fn decode_ogg_vorbis_source(
     track_id,
     &mut *decoder,
     "OGG Vorbis",
-    None,
-    None,
+    DecodeExpectation {
+      frames: None,
+      packets: Some(completion.audio_packets),
+      sample_rate: completion.sample_rate,
+      channels: completion.channels,
+    },
     maximum_bytes,
   );
 }

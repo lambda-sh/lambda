@@ -283,3 +283,21 @@ fn wav_accepts_extensible_pcm16() {
   );
   return;
 }
+
+/// Removing bytes from the existing Vorbis fixture must fail, even after
+/// earlier audio packets decode successfully.
+#[cfg(feature = "audio-sound-buffer-vorbis")]
+#[test]
+fn vorbis_rejects_truncated_terminal_page() {
+  let bytes = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lambda-rs-platform/assets/audio/slash_vorbis_stereo_48000.ogg"
+  ));
+  let complete = SoundBuffer::from_ogg_bytes(bytes).unwrap();
+  assert_eq!(complete.frames(), 53_824);
+  assert!(matches!(
+    SoundBuffer::from_ogg_bytes(&bytes[..bytes.len() - 10]),
+    Err(AudioError::InvalidData { .. })
+  ));
+  return;
+}
