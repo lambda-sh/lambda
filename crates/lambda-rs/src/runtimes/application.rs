@@ -2,6 +2,10 @@
 //! provides a window and a render context which can be used to render
 //! both 2D and 3D graphics to the screen.
 
+mod fixed_step;
+#[cfg(test)]
+mod fixed_step_tests;
+
 use std::{
   num::NonZeroU64,
   time::{
@@ -1058,10 +1062,9 @@ impl ApplicationRuntime {
         .is_some_and(|handle| handle.request_draw_timestamps()),
     );
     // Only successfully attached components own a live runtime lifecycle.
-    let mut attached = Vec::with_capacity(component_stack.len());
+    let mut lifecycle = fixed_step::Lifecycle::default();
 
     let publisher = event_loop.create_event_publisher();
-    let mut initialized = false;
 
     #[cfg(feature = "input-mapping")]
     let mut input_focus = InputFocus::default();
@@ -1344,14 +1347,14 @@ impl ApplicationRuntime {
           WinitEvent::Resumed => {
             #[cfg(feature = "profiling-runtime")]
             crate::profiling::RuntimeFrame::suspend(profiler.as_ref(), false);
-            if !initialized {
-              initialized = true;
-              current_frame = Instant::now();
-              logging::debug!(
-                "Initializing all of the components for the runtime: {}",
-                name
-              );
-              for (index, component) in component_stack.iter_mut().enumerate() {
+            let ready = lifecycle.resume(
+              &mut component_stack,
+              || {
+                current_frame = Instant::now();
+                logging::debug!("Initializing components for {}", name);
+              },
+              |index, component| {
+                let _ = index;
                 #[cfg(feature = "profiling-render-detail")]
                 let _render_component =
                   crate::profiling::render::component(profiler.as_ref(), index);
@@ -1361,18 +1364,13 @@ impl ApplicationRuntime {
                   "runtime.component.attach",
                   Some(index),
                 );
-                let attach_result = component.on_attach(active_render_context);
-                if let Err(error) = attach_result {
-                  report_error(error);
-                } else {
-                  attached.push(index);
-                }
-              }
-            }
-            if attached.len() == component_stack.len() {
+                return component.on_attach(active_render_context);
+              },
+              &mut report_error,
+            );
+            if ready {
               None
             } else {
-              // A failed attachment must never receive an update or a draw.
               shutdown()
             }
           }
@@ -1381,24 +1379,21 @@ impl ApplicationRuntime {
             // Frame limits and window close requests dispatch shutdown
             // directly. All exit paths converge here after the listeners
             // have run and before the context releases its resources.
-            for index in attached.drain(..) {
-              #[cfg(feature = "profiling-render-detail")]
-              let _render_component =
-                crate::profiling::render::component(profiler.as_ref(), index);
-              #[cfg(feature = "profiling-runtime-detail")]
-              let _detach = crate::profiling::RuntimeFrame::operation(
-                profiler.as_ref(),
-                "runtime.component.detach",
-                Some(index),
-              );
-              if let Err(error) =
-                component_stack[index].on_detach(active_render_context)
-              {
-                report_error(format!(
-                  "Failed to detach component {index}: {error}"
-                ));
-              }
-            }
+            lifecycle.detach(
+              |index| {
+                #[cfg(feature = "profiling-render-detail")]
+                let _render_component =
+                  crate::profiling::render::component(profiler.as_ref(), index);
+                #[cfg(feature = "profiling-runtime-detail")]
+                let _detach = crate::profiling::RuntimeFrame::operation(
+                  profiler.as_ref(),
+                  "runtime.component.detach",
+                  Some(index),
+                );
+                return component_stack[index].on_detach(active_render_context);
+              },
+              &mut report_error,
+            );
             None
           }
         };

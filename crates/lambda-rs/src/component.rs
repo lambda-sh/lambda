@@ -16,6 +16,10 @@ use crate::{
     command::RenderCommand,
     RenderContext,
   },
+  time::{
+    FixedStepReport,
+    FixedStepScheduler,
+  },
 };
 
 /// The Component Interface for allowing Component based data structures
@@ -109,13 +113,59 @@ where
   /// the state of the component.
   fn on_update(&mut self, last_frame: &Duration) -> Result<R, E>;
 
+  /// Supply a clock for this instance after attachment.
+  ///
+  /// The application runtime asks once before the first update. It preserves
+  /// pending time and keeps this clock through subsequent resumes.
+  ///
+  /// # Returns
+  /// `Ok(None)` leaves ordinary dispatch unchanged (the default).
+  /// `Ok(Some(clock))` transfers scheduling to the runtime. Remove any
+  /// manual accumulator for the same simulation when opting in.
+  ///
+  /// # Errors
+  /// A setup failure prevents frame callbacks and triggers teardown.
+  fn create_fixed_step_scheduler(
+    &self,
+  ) -> Result<Option<FixedStepScheduler>, E> {
+    return Ok(None);
+  }
+
+  /// Run one tick after a successful ordinary update and before drawing.
+  ///
+  /// This callback runs only for components supplying a clock. Apply
+  /// continuous forces on each call and consume queued actions once.
+  ///
+  /// # Arguments
+  /// - `interval` - The clock's full fixed duration for this tick.
+  ///
+  /// # Returns
+  /// Success after one tick. The default performs no work.
+  ///
+  /// # Errors
+  /// An error consumes this interval and skips further ticks, reporting
+  /// and drawing for this component in the current frame.
+  fn on_fixed_update(&mut self, interval: Duration) -> Result<(), E> {
+    let _ = interval;
+    return Ok(());
+  }
+
+  /// Observe a successful advance, even if no tick ran or drawing is skipped.
+  ///
+  /// # Arguments
+  /// - `report` - Work and pending time for this component's clock.
+  fn on_fixed_step_report(&mut self, report: FixedStepReport) {
+    let _ = report;
+  }
+
   /// Render commands returned from this function will be executed
   /// by the renderer immediately.
   ///
   /// The windowed runtime can skip this callback while the window is
   /// hidden or has zero area if the component last rendered to the
-  /// surface. Keep simulation in `on_update` and independent offscreen
-  /// work in a separate component so both can continue while hidden.
+  /// surface. Keep simulation in `on_update` or `on_fixed_update` and
+  /// independent offscreen work in a separate component so both can
+  /// continue while hidden.
   fn on_render(
     &mut self,
     render_context: &mut RenderContext,
