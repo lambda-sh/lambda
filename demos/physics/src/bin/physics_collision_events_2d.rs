@@ -736,8 +736,10 @@ fn ball_tint_tracks_floor_contact_through_resize() {
   let mut demo = CollisionEvents2DDemo::default();
   let idle = demo.tint(demo.ball_body);
   let floor = demo.tint(demo.floor_body);
-  let step =
-    std::time::Duration::from_secs_f32(demo.physics_world.timestep_seconds());
+  let step = std::time::Duration::try_from_secs_f32(
+    demo.physics_world.timestep_seconds(),
+  )
+  .unwrap();
   let mut clock = demo.create_fixed_step_scheduler().unwrap().unwrap();
   let mut reference = CollisionEvents2DDemo::default();
   let space = Key::Pressed {

@@ -72,7 +72,7 @@ fn simulate(scheduled: bool) -> Observations {
 
   let mut positions = Vec::new();
   let mut velocities = Vec::new();
-  let interval = Duration::from_secs_f32(world.timestep_seconds());
+  let interval = Duration::try_from_secs_f32(world.timestep_seconds()).unwrap();
   let mut advance = || {
     let step = positions.len();
     if step == 1 {

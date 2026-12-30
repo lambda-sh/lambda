@@ -778,8 +778,10 @@ fn resized_view_preserves_body_motion_and_impulses() {
       virtual_key: Some(VirtualKey::Space),
     })
     .unwrap();
-  let step =
-    std::time::Duration::from_secs_f32(demo.physics_world.timestep_seconds());
+  let step = std::time::Duration::try_from_secs_f32(
+    demo.physics_world.timestep_seconds(),
+  )
+  .unwrap();
   assert_eq!(clock.interval(), step);
   let idle = support::frame(&mut demo, &mut clock, std::time::Duration::ZERO);
   assert_eq!(idle.completed, 0);

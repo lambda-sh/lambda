@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-30T02:50:01Z"
-version: "0.1.94"
+last_updated: "2026-12-31T23:30:53Z"
+version: "0.1.95"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "e1b1b4b8fe13b3bb49ee05536f33d9a9931da33e"
+repo_commit: "b32aa85a9ed546db3e414157061e7e11af83c4eb"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text", "ui"]
@@ -34,6 +34,14 @@ runtime costs.
 - [Changelog](#changelog)
 
 ## Defaults
+
+- [Fixed-step scheduling](specs/runtime/fixed-step-scheduling.md#api-surface)
+  is part of `lambda-rs` in every build, including
+  `--no-default-features`. It introduces no Cargo feature or change to
+  the default set. The runtime asks each component once at startup.
+  Only components returning `Ok(Some(clock))` incur scheduling work
+  per frame. The clock defaults to four ticks and drops excess whole ticks.
+  Physics, mapped input and profiling keep their independent settings.
 - All profiling features default to **off in debug and release**. Enabling
   a feature compiles support for a measurement. Choose a launch mode or
   start a session in code. Heap tracking requires an allocator wrapper.
@@ -1164,6 +1172,9 @@ of segment files decoded for a narrow export. Readers scan older segments
 when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
+
+- 0.1.95 (2026-12-31) — Document standard fixed-step scheduling and
+  per-component opt-in with unchanged Cargo defaults.
 - 0.1.94 (2026-12-30) — Document bounded WAV and Ogg Vorbis decoding with
   verified completion.
 - 0.1.93 (2026-12-27) — Describe widget ownership and recording costs.

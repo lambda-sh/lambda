@@ -3,13 +3,13 @@ title: "Specifications Index"
 document_id: "specs-index-2026-02-07"
 status: "living"
 created: "2026-02-07T00:00:00Z"
-last_updated: "2026-12-27T02:04:39Z"
-version: "0.1.15"
+last_updated: "2026-12-30T03:57:05Z"
+version: "0.1.18"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "43afb59dc7dbad3194fd1761081a053639646c7a"
+repo_commit: "62460b03f3812587f3fa5db3079e1f32beea66f6"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["index", "specs", "docs"]
@@ -42,6 +42,9 @@ tags: ["index", "specs", "docs"]
 ## Runtime / Events
 
 - Component Event Handling — [runtime/component-event-handling.md](runtime/component-event-handling.md)
+- [Fixed-Step Scheduling](runtime/fixed-step-scheduling.md) (draft) —
+  [Standard timing API](../../crates/lambda-rs/src/time/mod.rs) and
+  [per-component opt-in](../../crates/lambda-rs/src/component.rs) for fixed updates.
 - Input Mapping and Mouse Coordinates — [runtime/input-mapping-and-mouse-coordinates.md](runtime/input-mapping-and-mouse-coordinates.md)
 - Lambda Game Engine Profiler — [runtime/profiler.md](runtime/profiler.md)
 
@@ -58,6 +61,9 @@ tags: ["index", "specs", "docs"]
 
 ## Changelog
 
+- 0.1.18 (2026-12-30) — Link the fixed-step contract to its public implementation.
+- 0.1.17 (2026-12-30) — Clarify how components opt into fixed updates.
+- 0.1.16 (2026-12-30) — Index the draft fixed-step scheduler and runtime hooks.
 - 0.1.15 (2026-12-27) — Index the draft UI framework specification.
 - 0.1.14 (2026-12-26) — Index the real-time audio mixer specification.
 - 0.1.13 (2026-12-25) — Index the implemented viewport and scissor API.

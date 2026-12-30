@@ -43,7 +43,10 @@ pub fn fixed_step_scheduler(
 fn clock_uses_full_step() {
   let seconds = 1.0 / 60.0;
   let clock = fixed_step_scheduler(seconds).unwrap();
-  assert_eq!(clock.interval(), Duration::from_secs_f32(seconds));
+  assert_eq!(
+    clock.interval(),
+    Duration::try_from_secs_f32(seconds).unwrap()
+  );
 }
 
 /// Report both the failing input and the conversion or validation error.

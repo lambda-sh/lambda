@@ -478,8 +478,10 @@ fn main() {
 fn resize_preserves_floor_bounce() {
   let mut demo = FallingQuadDemo::default();
   let mut reference = FallingQuadDemo::default();
-  let step =
-    std::time::Duration::from_secs_f32(demo.physics_world.timestep_seconds());
+  let step = std::time::Duration::try_from_secs_f32(
+    demo.physics_world.timestep_seconds(),
+  )
+  .unwrap();
   let mut clock = demo.create_fixed_step_scheduler().unwrap().unwrap();
   assert_eq!(clock.interval(), step);
   let mut bounced = false;

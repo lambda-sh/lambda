@@ -3,13 +3,13 @@ title: "Lambda Game Engine Profiler"
 document_id: "runtime-profiler-2026-12-19"
 status: "draft"
 created: "2026-12-19T19:43:03Z"
-last_updated: "2026-12-25T22:57:11Z"
-version: "0.1.25"
+last_updated: "2026-12-30T03:57:05Z"
+version: "0.1.28"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "0e57ee12aeaff05d983eed66b825296cc60a642c"
+repo_commit: "62460b03f3812587f3fa5db3079e1f32beea66f6"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -59,6 +59,7 @@ tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"
     - [Diagnostics and Recovery](#diagnostics-and-recovery)
     - [Expired History and Lost Events](#expired-history-and-lost-events)
   - [Cargo Features](#cargo-features)
+  - [Environment Variables](#environment-variables)
 - [Constraints and Rules](#constraints-and-rules)
 - [Performance Considerations](#performance-considerations)
   - [Measurement Variability](#measurement-variability)
@@ -399,11 +400,25 @@ A windowless application can use elapsed time and manual requests.
 
 In the [application loop](../../../crates/lambda-rs/src/runtimes/application.rs),
 each `AboutToWait` starts one update across the component stack. The
-runtime calls `on_update` on each component. After a successful update it
-calls `on_render` and sends that component's commands to the
+runtime calls `on_update` on each component. After a successful update,
+when presentation rules allow rendering, it calls `on_render` and sends
+that component's commands to the
 [renderer](../../../crates/lambda-rs/src/render/mod.rs). Empty command
 lists skip rendering. A surface frame is presented only if one was acquired
 and the render path reaches presentation.
+
+With [fixed-step scheduling](fixed-step-scheduling.md#behavior),
+a component opts in by returning a clock after attachment. That setup
+precedes the first frame and MUST NOT count as a tick. The runtime MUST
+preserve the component's original index when it wraps the component.
+Only participants receive fixed callbacks and reports. Include both in
+the existing component update scope under the original frame identifier.
+A tick MUST NOT start a profiler frame.
+
+A component with no clock keeps its ordinary update scope. Count physics
+steps only at the world, even when a callback steps several worlds or
+the scheduler drops overdue time. The [frame test](../../../crates/lambda-rs/src/runtimes/application/fixed_step_tests.rs)
+checks both the physics-only trace and the runtime update ancestry.
 
 One update can therefore produce no presentations or several. An editor
 might update its selection without drawing, while two components might
@@ -476,11 +491,12 @@ stream includes its standard measurements.
 
 #### Runtime and Application
 
-Measure startup once, then time dispatch, intentional waits, `on_update`,
-and `on_render` separately. Tag the last two with the component instance
-so a slow update can be traced to the component that ran it. Detail adds
-individual event and operation timings. End a failed update's scope before
-the runtime skips its render callback.
+Measure startup once, then time dispatch, intentional waits, component
+updates and `on_render` separately. Tag the last two with the component
+instance. The update phase includes `on_update` and any scheduled work
+described above. Detail adds individual event and operation timings.
+Close the update scope on any failure, including a failed fixed callback,
+before skipping that component's render.
 
 #### CPU Rendering
 
@@ -1210,6 +1226,25 @@ The five `profile-` features belong to `lambda-rs-platform`. Its
 | `profiling-resources`         | `profile-process-memory`      |
 | `profiling-allocation-stacks` | `profile-stack-capture`       |
 
+### Environment Variables
+
+The existing [launch settings](#launch-settings-and-ownership) control
+profiling in builds with `profiling-core`. Components choose their own
+participation and tick limits independently of these settings. The
+scheduler reads no environment variables.
+
+| Owner       | Variable                | Status   | Accepted values                                                                 | Default                  | Purpose                                    |
+| ----------- | ----------------------- | -------- | ------------------------------------------------------------------------------- | ------------------------ | ------------------------------------------ |
+| `lambda-rs` | `LAMBDA_PROFILE`        | Existing | `off`, `manual`, `rolling`, `automatic`, `continuous`                           | `off`                    | Select a capture mode.                     |
+| `lambda-rs` | `LAMBDA_PROFILE_DIR`    | Existing | Nonempty directory path                                                         | `.cache/lambda/profiles` | Choose the output root.                    |
+| `lambda-rs` | `LAMBDA_PROFILE_DETAIL` | Existing | Comma-separated `runtime`, `render`, `gpu`, `physics`, `audio`, `render-errors` | Standard probes          | Select extra detail for implicit launches. |
+
+Implicit launches read settings once at startup. An inactive launch
+ignores directory and detail settings. Reject unknown modes, invalid
+directory values and unsupported detail selections on active launches.
+Explicit handles take precedence. See the launch settings above for
+standalone ownership and builder overrides.
+
 ## Constraints and Rules
 
 - **Keep the default build free of profiling work.** All profiler features
@@ -1636,7 +1671,9 @@ for fixed-length comparisons.
    [offscreen demo](../../../demos/render/src/bin/offscreen_post.rs),
    inspect both named passes on a capable device and repeat without queries.
 2. In the [collision demo](../../../demos/physics/src/bin/physics_collision_events_2d.rs),
-   distinguish one slow physics step from several catch-up steps. Verify
+   distinguish one slow physics step from several catch-up steps. Verify that all steps in one update share its frame
+   identifier. Dropped time adds no measurements. Also check an ordinary
+   component in the same frame for unchanged scope and index. Verify
    standalone recording in the [audio demo](../../../demos/audio/src/bin/sine_wave.rs).
 3. Import a short trace and an exported interval in the Performance panel
    of Microsoft Edge DevTools and in Perfetto. Verify thread names, nested
@@ -1678,6 +1715,12 @@ required migration before changing a persisted format.
 
 ## Changelog
 
+- 2026-12-30 (v0.1.28) — Document verified frame and update attribution for fixed callbacks.
+- 2026-12-30 (v0.1.27) — Preserve component identity and distinguish
+  clock creation at startup from fixed callbacks within an update.
+- 2026-12-30 (v0.1.26) — Clarify attribution for proposed per-component
+  fixed updates, including failed callbacks and dropped time. Distinguish
+  existing profiling settings from scheduler configuration.
 - 2026-12-25 (v0.1.25) — Move profiling and testing scripts to `scripts/testing/`.
 - 2026-12-25 (v0.1.24) — Define default and full platform-specific CI
   configurations and full-feature profiler benchmarks with matched compiled-out

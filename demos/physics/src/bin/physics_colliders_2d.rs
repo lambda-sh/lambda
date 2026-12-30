@@ -1161,7 +1161,8 @@ fn cooldown_uses_wall_time_and_impulses_fire_once() {
   let mut demo = Colliders2DDemo::default();
   let mut reference = Colliders2DDemo::default();
   let mut clock = demo.create_fixed_step_scheduler().unwrap().unwrap();
-  let step = Duration::from_secs_f32(demo.physics_world.timestep_seconds());
+  let step =
+    Duration::try_from_secs_f32(demo.physics_world.timestep_seconds()).unwrap();
   assert_eq!(clock.interval(), step);
   let space = Key::Pressed {
     scan_code: 0,
