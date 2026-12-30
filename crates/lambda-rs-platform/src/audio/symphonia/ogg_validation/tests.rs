@@ -241,6 +241,7 @@ fn decoder_rejects_packet_count_mismatch() {
       sample_rate: 8000,
       channels: 1,
     },
+    Vec::new(),
     4096,
   );
   assert!(

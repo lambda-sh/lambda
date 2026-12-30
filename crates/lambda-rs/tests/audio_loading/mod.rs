@@ -262,10 +262,10 @@ fn wav_accepts_odd_pcm24_and_ancillary_chunks() {
   return;
 }
 
-/// Supported extensible PCM headers must preserve their decoded samples.
+/// Only the exact extensible PCM header may precede the decoded samples.
 #[cfg(feature = "audio-sound-buffer-wav")]
 #[test]
-fn wav_accepts_extensible_pcm16() {
+fn wav_requires_exact_extensible_pcm16_header() {
   let original = wav_bytes(&[0, 16384]);
   let mut format = original[20..36].to_vec();
   format[..2].copy_from_slice(&0xfffe_u16.to_le_bytes());
@@ -281,6 +281,15 @@ fn wav_accepts_extensible_pcm16() {
     SoundBuffer::from_wav_bytes(&bytes).unwrap(),
     SoundBuffer::from_wav_bytes(&original).unwrap()
   );
+
+  // An embedded data chunk after the declared extension must never be
+  // interpreted as audio in place of the actual top-level data chunk.
+  format.extend_from_slice(b"data\x04\0\0\0\0\0\0\0");
+  let oversized = wav_chunks(&[(b"fmt ", &format), (b"data", &original[44..])]);
+  assert!(matches!(
+    SoundBuffer::from_wav_bytes(&oversized),
+    Err(AudioError::InvalidData { .. })
+  ));
   return;
 }
 

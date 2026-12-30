@@ -118,7 +118,7 @@ fn read_format(
       encoding == 3
     }
     0xfffe => {
-      if length < 40 || u16::from_le_bytes([header[16], header[17]]) != 22 {
+      if length != 40 || u16::from_le_bytes([header[16], header[17]]) != 22 {
         return Err(invalid("invalid extensible format header"));
       }
       let valid_bits = u16::from_le_bytes([header[18], header[19]]);

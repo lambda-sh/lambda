@@ -212,6 +212,31 @@ fn source_from_bytes(
   return Ok(Box::new(Cursor::new(owned)));
 }
 
+/// Check whether an open file can be used for seekable decoding.
+///
+/// # Arguments
+/// - `metadata`: Result of querying the open file's metadata.
+///
+/// # Returns
+/// `Ok(())` for a regular file.
+///
+/// # Errors
+/// Returns `Io` if the query failed or `UnsupportedFormat` for a non-file.
+fn validate_file_metadata(
+  metadata: io::Result<std::fs::Metadata>,
+) -> Result<(), AudioDecodeError> {
+  let metadata = metadata.map_err(|error| AudioDecodeError::Io {
+    details: format!("failed to inspect audio file: {error}"),
+  })?;
+  if !metadata.is_file() {
+    return Err(AudioDecodeError::UnsupportedFormat {
+      details: "audio source must be a regular file".to_string(),
+    });
+  }
+
+  return Ok(());
+}
+
 /// Open a regular seekable file directly as a media source.
 ///
 /// # Arguments
@@ -221,19 +246,15 @@ fn source_from_bytes(
 /// An open seekable source that reads from disk as needed.
 ///
 /// # Errors
-/// Returns `Io` if the file cannot be opened, or `UnsupportedFormat` if the
-/// input is not a seekable regular file.
+/// Returns `Io` if opening or inspecting the file fails, or
+/// `UnsupportedFormat` if the input is not a regular file.
 fn source_from_file(
   path: &Path,
 ) -> Result<Box<dyn MediaSource>, AudioDecodeError> {
   let file = File::open(path).map_err(|error| AudioDecodeError::Io {
     details: error.to_string(),
   })?;
-  if !file.is_seekable() {
-    return Err(AudioDecodeError::UnsupportedFormat {
-      details: "audio file must be seekable".to_string(),
-    });
-  }
+  validate_file_metadata(file.metadata())?;
 
   return Ok(Box::new(file));
 }
@@ -243,7 +264,8 @@ fn source_from_file(
 /// # Arguments
 /// - `samples`: Output vector containing samples decoded so far.
 /// - `source_description`: Human-readable format name in allocation errors.
-/// - `additional_samples`: Number of interleaved samples to reserve.
+/// - `frames`: Number of additional decoded frames.
+/// - `channels`: Interleaved samples per frame.
 /// - `maximum_bytes`: Maximum accepted decoded sample payload in bytes.
 ///
 /// # Returns
@@ -252,10 +274,11 @@ fn source_from_file(
 /// # Errors
 /// Returns `DecodeLimitExceeded` for an excessive or overflowing payload and
 /// `DecodeFailed` if reservation fails.
-fn reserve_additional_samples(
+fn reserve_additional_frames(
   samples: &mut Vec<f32>,
   source_description: &str,
-  additional_samples: u64,
+  frames: u64,
+  channels: u16,
   maximum_bytes: usize,
 ) -> Result<(), AudioDecodeError> {
   let limit_error = |attempted_bytes| AudioDecodeError::DecodeLimitExceeded {
@@ -263,6 +286,9 @@ fn reserve_additional_samples(
     attempted_bytes,
   };
 
+  let additional_samples = frames
+    .checked_mul(u64::from(channels))
+    .ok_or_else(|| limit_error(u64::MAX))?;
   let required_samples = (samples.len() as u64)
     .checked_add(additional_samples)
     .ok_or_else(|| limit_error(u64::MAX))?;
@@ -296,47 +322,6 @@ fn reserve_additional_samples(
   return Ok(());
 }
 
-/// Reserve the decoded payload described by authoritative frame metadata.
-///
-/// # Arguments
-/// - `samples`: Empty output sample vector.
-/// - `source_description`: Human-readable format name for errors.
-/// - `frames`: Optional total frame count from the selected track.
-/// - `channels`: Optional channel count from the selected track.
-/// - `maximum_bytes`: Maximum decoded sample payload in bytes.
-///
-/// # Returns
-/// `Ok(())` when reservation succeeds or metadata is unavailable.
-///
-/// # Errors
-/// Returns `DecodeLimitExceeded` when the size exceeds the budget or
-/// overflows and `DecodeFailed` when reservation fails.
-fn try_reserve_samples(
-  samples: &mut Vec<f32>,
-  source_description: &str,
-  frames: Option<u64>,
-  channels: Option<u16>,
-  maximum_bytes: usize,
-) -> Result<(), AudioDecodeError> {
-  let (Some(frames), Some(channels)) = (frames, channels) else {
-    return Ok(());
-  };
-
-  let total_samples = frames.checked_mul(channels as u64).ok_or(
-    AudioDecodeError::DecodeLimitExceeded {
-      maximum_bytes,
-      attempted_bytes: u64::MAX,
-    },
-  )?;
-
-  return reserve_additional_samples(
-    samples,
-    source_description,
-    total_samples,
-    maximum_bytes,
-  );
-}
-
 /// Structural completion evidence established before decoding.
 struct DecodeExpectation {
   /// Exact PCM frame count when the container declares one authoritatively.
@@ -360,6 +345,7 @@ struct DecodeExpectation {
 /// - `decoder`: Codec decoder for the validated track.
 /// - `source_description`: Human-readable format name used for errors.
 /// - `expected`: Verified stream layout and completion evidence.
+/// - `samples`: Empty output vector, preallocated for known frame counts.
 /// - `maximum_bytes`: Maximum decoded sample payload in bytes.
 ///
 /// # Returns
@@ -374,17 +360,9 @@ fn decode_track_to_interleaved_f32(
   decoder: &mut dyn Decoder,
   source_description: &str,
   expected: DecodeExpectation,
+  mut samples: Vec<f32>,
   maximum_bytes: usize,
 ) -> Result<DecodedAudio, AudioDecodeError> {
-  let mut samples: Vec<f32> = Vec::new();
-  try_reserve_samples(
-    &mut samples,
-    source_description,
-    expected.frames,
-    Some(expected.channels),
-    maximum_bytes,
-  )?;
-
   let mut decoded_packets = 0_u64;
   let mut wav_sample_format_validated = false;
 
@@ -439,16 +417,11 @@ fn decode_track_to_interleaved_f32(
       wav_sample_format_validated = true;
     }
 
-    let packet_samples = (frames as u64).checked_mul(channels as u64).ok_or(
-      AudioDecodeError::DecodeLimitExceeded {
-        maximum_bytes,
-        attempted_bytes: u64::MAX,
-      },
-    )?;
-    reserve_additional_samples(
+    reserve_additional_frames(
       &mut samples,
       source_description,
-      packet_samples,
+      frames as u64,
+      channels,
       maximum_bytes,
     )?;
 
@@ -615,6 +588,17 @@ fn decode_wav_source(
   maximum_bytes: usize,
 ) -> Result<DecodedAudio, AudioDecodeError> {
   let completion = wav_validation::validate_wav(&mut *source)?;
+
+  // Reject oversized audio before the reader allocates ancillary metadata.
+  let mut samples = Vec::new();
+  reserve_additional_frames(
+    &mut samples,
+    "WAV",
+    completion.frames,
+    completion.channels,
+    maximum_bytes,
+  )?;
+
   let stream = MediaSourceStream::new(source, Default::default());
   let mut format = WavReader::try_new(stream, &FormatOptions::default())
     .map_err(|error| map_read_or_decode_error("WAV", error))?;
@@ -642,6 +626,7 @@ fn decode_wav_source(
       sample_rate: completion.sample_rate,
       channels: completion.channels,
     },
+    samples,
     maximum_bytes,
   );
 }
@@ -763,6 +748,7 @@ fn decode_ogg_vorbis_source(
       sample_rate: completion.sample_rate,
       channels: completion.channels,
     },
+    Vec::new(),
     maximum_bytes,
   );
 }
@@ -819,13 +805,29 @@ mod tests {
     return;
   }
 
-  /// Seekable WAV source that simulates a device read error inside audio data.
+  /// Metadata lookup failures must not be mistaken for unsupported files.
+  #[test]
+  fn file_metadata_errors_preserve_io_context() {
+    let failure =
+      io::Error::new(io::ErrorKind::PermissionDenied, "metadata denied");
+    assert!(matches!(
+      validate_file_metadata(Err(failure)),
+      Err(AudioDecodeError::Io { details }) if details.contains("metadata denied")
+    ));
+    assert!(matches!(
+      validate_file_metadata(std::fs::metadata(env!("CARGO_MANIFEST_DIR"))),
+      Err(AudioDecodeError::UnsupportedFormat { .. })
+    ));
+    return;
+  }
+
+  /// Seekable WAV source that simulates a read error in a selected byte range.
   #[cfg(feature = "audio-decode-wav")]
   struct InterruptedWavSource {
     /// Complete source backing the simulated file.
     cursor: Cursor<Vec<u8>>,
-    /// First byte offset at which reads fail.
-    failure_offset: u64,
+    /// Byte range where reads fail but seeks can skip the data.
+    failure_range: std::ops::Range<u64>,
   }
 
   #[cfg(feature = "audio-decode-wav")]
@@ -841,12 +843,17 @@ mod tests {
     /// # Errors
     /// Returns an I/O error when reading reaches the failure offset.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-      let remaining =
-        self.failure_offset.saturating_sub(self.cursor.position());
-      if remaining == 0 {
+      let position = self.cursor.position();
+      if self.failure_range.contains(&position) {
         return Err(io::Error::other("injected audio read failure"));
       }
-      let available = buffer.len().min(remaining as usize);
+      if position >= self.failure_range.end {
+        return self.cursor.read(buffer);
+      }
+
+      let available = buffer
+        .len()
+        .min((self.failure_range.start - position) as usize);
       return self.cursor.read(&mut buffer[..available]);
     }
   }
@@ -893,7 +900,7 @@ mod tests {
   fn wav_source_read_failure_during_decode_is_io_error() {
     let source = InterruptedWavSource {
       cursor: Cursor::new(TONE_S16_MONO_44100_WAV.to_vec()),
-      failure_offset: 4096,
+      failure_range: 4096..u64::MAX,
     };
     let result = decode_wav_source(Box::new(source), DEFAULT_MAX_DECODED_BYTES);
     assert!(
@@ -902,12 +909,33 @@ mod tests {
     return;
   }
 
-  /// Sample reservation MUST be a no-op when metadata is unavailable.
+  /// Preflight must reject oversized WAVs before reading an INFO value.
+  #[cfg(feature = "audio-decode-wav")]
   #[test]
-  fn reserve_samples_is_noop_without_metadata() {
-    let mut samples = Vec::new();
-    try_reserve_samples(&mut samples, "WAV", None, None, 0)
-      .expect("reserve should succeed");
+  fn wav_limit_precedes_metadata_reads() {
+    let mut bytes = TONE_S16_MONO_44100_WAV[..36].to_vec();
+    bytes.extend_from_slice(b"LIST\x10\0\0\0INFOINAM\x04\0\0\0");
+    let start = bytes.len() as u64;
+    bytes.extend_from_slice(b"abc\0");
+    bytes.extend_from_slice(&TONE_S16_MONO_44100_WAV[36..]);
+    let riff_size = (bytes.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
+
+    let source = || InterruptedWavSource {
+      cursor: Cursor::new(bytes.clone()),
+      failure_range: start..start + 4,
+    };
+    assert!(matches!(
+      decode_wav_source(Box::new(source()), 1),
+      Err(AudioDecodeError::DecodeLimitExceeded {
+        maximum_bytes: 1,
+        attempted_bytes: 17_640,
+      })
+    ));
+    assert!(matches!(
+      decode_wav_source(Box::new(source()), DEFAULT_MAX_DECODED_BYTES),
+      Err(AudioDecodeError::Io { .. })
+    ));
     return;
   }
 
@@ -915,13 +943,8 @@ mod tests {
   #[test]
   fn reserve_samples_rejects_overflow() {
     let mut samples = Vec::new();
-    let result = try_reserve_samples(
-      &mut samples,
-      "WAV",
-      Some(u64::MAX),
-      Some(2),
-      usize::MAX,
-    );
+    let result =
+      reserve_additional_frames(&mut samples, "WAV", u64::MAX, 2, usize::MAX);
     assert!(matches!(
       result,
       Err(AudioDecodeError::DecodeLimitExceeded {
@@ -937,11 +960,11 @@ mod tests {
   #[test]
   fn reserve_samples_enforces_budget_incrementally() {
     let mut samples = Vec::new();
-    try_reserve_samples(&mut samples, "WAV", Some(4), Some(2), 32)
+    reserve_additional_frames(&mut samples, "WAV", 4, 2, 32)
       .expect("exact limit");
     samples.extend_from_slice(&[0.0; 8]);
 
-    let result = reserve_additional_samples(&mut samples, "WAV", 1, 32);
+    let result = reserve_additional_frames(&mut samples, "WAV", 1, 1, 32);
     assert!(matches!(
       result,
       Err(AudioDecodeError::DecodeLimitExceeded {
