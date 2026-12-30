@@ -258,14 +258,14 @@ def report(results, manifest, destination):
              f"Candidate: `{manifest['revisions']['B']}`", "",
              f"Host: {manifest['host']}; {manifest['cpu']}; {manifest['memory']} bytes RAM.",
              f"Compiler: {manifest['rustc'].splitlines()[0]}", "",
-             f"{manifest['pairs']} matched triplets per case, three untimed warmups per worker, "
-             "balanced randomized order. A2 is a separate process using the baseline binary. "
-             "Only one worker measures at a time. All outputs were compared byte-for-byte before timing.", "",
-             "Finish times include production counter carry and sorting; fixture reset is outside timing. "
-             "Public export times include cached file reads, decode, selection and JSON serialization to a sink. "
-             "Memory savings are algorithmic estimates; these measurements do not describe live frame time.", "",
-             "Positive reduction is faster. Intervals are paired bootstrap 95% intervals. "
-             "A/A reports the same-code control. All medians and p95 values are milliseconds per operation.", ""]
+             (f"{manifest['pairs']} matched triplets per case, three untimed warmups per worker, "
+              + "balanced randomized order. A2 is a separate process using the baseline binary. "
+              + "Only one worker measures at a time. All outputs were compared byte-for-byte before timing."), "",
+             ("Finish times include production counter carry and sorting; fixture reset is outside timing. "
+              + "Public export times include cached file reads, decode, selection and JSON serialization to a sink. "
+              + "Memory savings are algorithmic estimates; these measurements do not describe live frame time."), "",
+             ("Positive reduction is faster. Intervals are paired bootstrap 95% intervals. "
+              + "A/A reports the same-code control. All medians and p95 values are milliseconds per operation."), ""]
     for scope in ("finish", "export"):
         lines += [f"## {scope.capitalize()}", "", "| Case | E/M/F/P/L | Old | New | Old p95 | New p95 | Speedup | Reduction (95% interval) | A/A (95% interval) | Outcome |",
                   "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |"]
@@ -287,8 +287,8 @@ def report(results, manifest, destination):
                          f"{row['control_percent']:+.2f}% [{control_low:+.2f}, {control_high:+.2f}] | {outcome} |")
         lines.append("")
     lines.extend(["## Reproduction", "", "```sh", manifest["invocation"], "```", "",
-                  "See `manifest.json` for compiler/build configuration and executable hashes, "
-                  "`results.json` for proof and fixture hashes, and `samples.jsonl` for every measured triplet.", ""])
+                  ("See `manifest.json` for compiler/build configuration and executable hashes, "
+                   + "`results.json` for proof and fixture hashes, and `samples.jsonl` for every measured triplet."), ""])
     destination.write_text("\n".join(lines))
 
 
