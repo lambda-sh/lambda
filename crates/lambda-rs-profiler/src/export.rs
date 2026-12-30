@@ -3,6 +3,9 @@
 
 mod retention;
 
+#[cfg(test)]
+mod benchmark;
+
 use std::{
   collections::{
     BTreeMap,
