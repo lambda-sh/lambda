@@ -31,6 +31,9 @@ use symphonia::core::{
   probe::Hint,
 };
 
+/// Default maximum decoded sample payload in bytes (128 MiB).
+pub const DEFAULT_MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
+
 /// Fully decoded, interleaved `f32` samples with associated metadata.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecodedAudio {
@@ -51,6 +54,13 @@ pub enum AudioDecodeError {
   InvalidData { details: String },
   /// A platform or backend error prevented decoding.
   DecodeFailed { details: String },
+  /// The decoded sample payload exceeds the configured budget.
+  DecodeLimitExceeded {
+    /// Maximum accepted decoded bytes.
+    maximum_bytes: usize,
+    /// Attempted payload bytes, saturated at `u64::MAX` on overflow.
+    attempted_bytes: u64,
+  },
 }
 
 impl fmt::Display for AudioDecodeError {
@@ -64,6 +74,12 @@ impl fmt::Display for AudioDecodeError {
       }
       Self::DecodeFailed { details } => {
         return write!(formatter, "audio decode failed: {details}");
+      }
+      Self::DecodeLimitExceeded {
+        maximum_bytes,
+        attempted_bytes,
+      } => {
+        return write!(formatter, "decoded audio requires {attempted_bytes} bytes, exceeding the {maximum_bytes} byte limit");
       }
     }
   }
@@ -203,48 +219,103 @@ fn probe_format(
   return Ok(probe_result.format);
 }
 
-/// Pre-allocate a decoded sample buffer using optional codec metadata.
-///
-/// Failure to reserve is treated as a recoverable decode error to avoid
-/// panicking on large files or constrained platforms.
+/// Reserve capacity for additional decoded samples within the byte budget.
 ///
 /// # Arguments
-/// - `samples`: The output sample vector to reserve capacity for.
-/// - `source_description`: A human-readable description used to contextualize
-///   error messages.
-/// - `frames`: Optional total frame count metadata for the selected track.
-/// - `channels`: Optional channel count metadata for the selected track.
+/// - `samples`: Output vector containing samples decoded so far.
+/// - `source_description`: Human-readable format name in allocation errors.
+/// - `additional_samples`: Number of interleaved samples to reserve.
+/// - `maximum_bytes`: Maximum accepted decoded sample payload in bytes.
 ///
 /// # Returns
-/// `Ok(())` when reservation succeeds or cannot be estimated.
+/// `Ok(())` when the additional samples can be appended within the budget.
 ///
 /// # Errors
-/// Returns [`AudioDecodeError::DecodeFailed`] if the allocator fails to reserve
-/// the requested capacity.
+/// Returns `DecodeLimitExceeded` for an excessive or overflowing payload and
+/// `DecodeFailed` if reservation fails.
+fn reserve_additional_samples(
+  samples: &mut Vec<f32>,
+  source_description: &str,
+  additional_samples: u64,
+  maximum_bytes: usize,
+) -> Result<(), AudioDecodeError> {
+  let limit_error = |attempted_bytes| AudioDecodeError::DecodeLimitExceeded {
+    maximum_bytes,
+    attempted_bytes,
+  };
+
+  let required_samples = (samples.len() as u64)
+    .checked_add(additional_samples)
+    .ok_or_else(|| limit_error(u64::MAX))?;
+  let required_bytes = required_samples
+    .checked_mul(std::mem::size_of::<f32>() as u64)
+    .ok_or_else(|| limit_error(u64::MAX))?;
+
+  if required_bytes > maximum_bytes as u64 {
+    return Err(limit_error(required_bytes));
+  }
+
+  let required_capacity = required_samples as usize;
+  if required_capacity <= samples.capacity() {
+    return Ok(());
+  }
+
+  let maximum_samples = maximum_bytes / std::mem::size_of::<f32>();
+  let grown_capacity = samples.capacity().saturating_mul(2);
+  let capacity = required_capacity.max(grown_capacity.min(maximum_samples));
+
+  samples
+    .try_reserve_exact(capacity - samples.len())
+    .map_err(|error| {
+      return AudioDecodeError::DecodeFailed {
+        details: format!(
+          "failed to allocate {source_description} sample buffer: {error}"
+        ),
+      };
+    })?;
+
+  return Ok(());
+}
+
+/// Reserve the decoded payload described by authoritative frame metadata.
+///
+/// # Arguments
+/// - `samples`: Empty output sample vector.
+/// - `source_description`: Human-readable format name for errors.
+/// - `frames`: Optional total frame count from the selected track.
+/// - `channels`: Optional channel count from the selected track.
+/// - `maximum_bytes`: Maximum decoded sample payload in bytes.
+///
+/// # Returns
+/// `Ok(())` when reservation succeeds or metadata is unavailable.
+///
+/// # Errors
+/// Returns `DecodeLimitExceeded` when the size exceeds the budget or
+/// overflows and `DecodeFailed` when reservation fails.
 fn try_reserve_samples(
   samples: &mut Vec<f32>,
   source_description: &str,
   frames: Option<u64>,
   channels: Option<u16>,
+  maximum_bytes: usize,
 ) -> Result<(), AudioDecodeError> {
-  let (frames, channels) = match (frames, channels) {
-    (Some(frames), Some(channels)) => (frames, channels),
-    _ => {
-      return Ok(());
-    }
+  let (Some(frames), Some(channels)) = (frames, channels) else {
+    return Ok(());
   };
 
-  let total_samples = frames.saturating_mul(channels as u64);
-  if total_samples > usize::MAX as u64 {
-    return Ok(());
-  }
+  let total_samples = frames.checked_mul(channels as u64).ok_or(
+    AudioDecodeError::DecodeLimitExceeded {
+      maximum_bytes,
+      attempted_bytes: u64::MAX,
+    },
+  )?;
 
-  samples.try_reserve(total_samples as usize).map_err(|_| {
-    return AudioDecodeError::DecodeFailed {
-      details: format!("failed to allocate {source_description} sample buffer"),
-    };
-  })?;
-  return Ok(());
+  return reserve_additional_samples(
+    samples,
+    source_description,
+    total_samples,
+    maximum_bytes,
+  );
 }
 
 /// Decode a single `symphonia` track into interleaved `f32` samples.
@@ -269,6 +340,7 @@ fn try_reserve_samples(
 ///   output buffer.
 /// - `reserve_channels`: Optional channel count metadata used to pre-reserve
 ///   the output buffer.
+/// - `maximum_bytes`: Maximum decoded sample payload in bytes.
 ///
 /// # Returns
 /// Fully decoded audio with interleaved `f32` samples and associated metadata.
@@ -280,6 +352,7 @@ fn try_reserve_samples(
 /// - [`AudioDecodeError::InvalidData`] for corrupted streams or inconsistent
 ///   metadata during decode.
 /// - [`AudioDecodeError::DecodeFailed`] for other backend failures.
+/// - [`AudioDecodeError::DecodeLimitExceeded`] for a payload over the budget.
 fn decode_track_to_interleaved_f32(
   format: &mut dyn FormatReader,
   track_id: u32,
@@ -287,6 +360,7 @@ fn decode_track_to_interleaved_f32(
   source_description: &str,
   reserve_frames: Option<u64>,
   reserve_channels: Option<u16>,
+  maximum_bytes: usize,
 ) -> Result<DecodedAudio, AudioDecodeError> {
   let mut samples: Vec<f32> = Vec::new();
   try_reserve_samples(
@@ -294,6 +368,7 @@ fn decode_track_to_interleaved_f32(
     source_description,
     reserve_frames,
     reserve_channels,
+    maximum_bytes,
   )?;
 
   let mut sample_rate: Option<u32> = None;
@@ -383,6 +458,19 @@ fn decode_track_to_interleaved_f32(
       validate_wav_decoded_sample_format(&decoded)?;
       wav_sample_format_validated = true;
     }
+
+    let packet_samples = (frames as u64).checked_mul(channels as u64).ok_or(
+      AudioDecodeError::DecodeLimitExceeded {
+        maximum_bytes,
+        attempted_bytes: u64::MAX,
+      },
+    )?;
+    reserve_additional_samples(
+      &mut samples,
+      source_description,
+      packet_samples,
+      maximum_bytes,
+    )?;
 
     let mut sample_buffer =
       SampleBuffer::<f32>::new(frames as u64, *decoded.spec());
@@ -492,6 +580,26 @@ fn wav_decoded_sample_format_name(
 pub fn decode_wav_bytes(
   bytes: &[u8],
 ) -> Result<DecodedAudio, AudioDecodeError> {
+  return decode_wav_bytes_with_limit(bytes, DEFAULT_MAX_DECODED_BYTES);
+}
+
+/// Decode WAV bytes within a decoded sample budget.
+///
+/// # Arguments
+/// - `bytes`: Complete WAV container bytes.
+/// - `maximum_bytes`: Maximum decoded interleaved sample payload in bytes.
+///
+/// # Returns
+/// The fully decoded samples and metadata.
+///
+/// # Errors
+/// Returns an error for unsupported, malformed or undecodable input, or
+/// when the decoded sample payload exceeds the configured budget.
+#[cfg(feature = "audio-decode-wav")]
+pub fn decode_wav_bytes_with_limit(
+  bytes: &[u8],
+  maximum_bytes: usize,
+) -> Result<DecodedAudio, AudioDecodeError> {
   let mut format = probe_format(bytes, "WAV", &["wav"])?;
   let (track_id, codec_params) = match format.default_track() {
     Some(track) => (track.id, track.codec_params.clone()),
@@ -515,6 +623,7 @@ pub fn decode_wav_bytes(
     codec_params
       .channels
       .map(|channels| channels.count() as u16),
+    maximum_bytes,
   );
 }
 
@@ -534,6 +643,26 @@ pub fn decode_wav_bytes(
 #[cfg(feature = "audio-decode-vorbis")]
 pub fn decode_ogg_vorbis_bytes(
   bytes: &[u8],
+) -> Result<DecodedAudio, AudioDecodeError> {
+  return decode_ogg_vorbis_bytes_with_limit(bytes, DEFAULT_MAX_DECODED_BYTES);
+}
+
+/// Decode Ogg Vorbis bytes within a decoded sample budget.
+///
+/// # Arguments
+/// - `bytes`: Complete Ogg Vorbis container bytes.
+/// - `maximum_bytes`: Maximum decoded interleaved sample payload in bytes.
+///
+/// # Returns
+/// The fully decoded samples and metadata.
+///
+/// # Errors
+/// Returns an error for unsupported, malformed or undecodable input, or
+/// when the decoded sample payload exceeds the configured budget.
+#[cfg(feature = "audio-decode-vorbis")]
+pub fn decode_ogg_vorbis_bytes_with_limit(
+  bytes: &[u8],
+  maximum_bytes: usize,
 ) -> Result<DecodedAudio, AudioDecodeError> {
   let mut format = probe_format(bytes, "OGG Vorbis", &["ogg", "oga"])?;
   let (track_id, codec_params) = match format.default_track() {
@@ -560,10 +689,9 @@ pub fn decode_ogg_vorbis_bytes(
     track_id,
     &mut *decoder,
     "OGG Vorbis",
-    codec_params.n_frames,
-    codec_params
-      .channels
-      .map(|channels| channels.count() as u16),
+    None,
+    None,
+    maximum_bytes,
   );
 }
 
@@ -629,28 +757,50 @@ mod tests {
   #[test]
   fn reserve_samples_is_noop_without_metadata() {
     let mut samples = Vec::new();
-    try_reserve_samples(&mut samples, "WAV", None, None)
+    try_reserve_samples(&mut samples, "WAV", None, None, 0)
       .expect("reserve should succeed");
     return;
   }
 
-  /// Sample reservation MUST skip sizes that cannot fit on 32-bit targets.
-  #[cfg(target_pointer_width = "32")]
+  /// Overflowing metadata must fail before reserving output memory.
   #[test]
-  fn reserve_samples_skips_overflowing_sizes_on_32_bit_targets() {
+  fn reserve_samples_rejects_overflow() {
     let mut samples = Vec::new();
-    try_reserve_samples(&mut samples, "WAV", Some(u64::MAX), Some(u16::MAX))
-      .expect("reserve should skip overflow");
+    let result = try_reserve_samples(
+      &mut samples,
+      "WAV",
+      Some(u64::MAX),
+      Some(2),
+      usize::MAX,
+    );
+    assert!(matches!(
+      result,
+      Err(AudioDecodeError::DecodeLimitExceeded {
+        attempted_bytes: u64::MAX,
+        ..
+      })
+    ));
+    assert_eq!(samples.capacity(), 0);
     return;
   }
 
-  /// Sample reservation MUST succeed for reasonable metadata on 64-bit targets.
-  #[cfg(target_pointer_width = "64")]
+  /// Reservations must accept exact bounds and reject the next sample.
   #[test]
-  fn reserve_samples_reserves_for_reasonable_metadata_on_64_bit_targets() {
+  fn reserve_samples_enforces_budget_incrementally() {
     let mut samples = Vec::new();
-    try_reserve_samples(&mut samples, "WAV", Some(4), Some(2))
-      .expect("reserve should succeed");
+    try_reserve_samples(&mut samples, "WAV", Some(4), Some(2), 32)
+      .expect("exact limit");
+    samples.extend_from_slice(&[0.0; 8]);
+
+    let result = reserve_additional_samples(&mut samples, "WAV", 1, 32);
+    assert!(matches!(
+      result,
+      Err(AudioDecodeError::DecodeLimitExceeded {
+        maximum_bytes: 32,
+        attempted_bytes: 36
+      })
+    ));
+    assert_eq!(samples.len(), 8);
     return;
   }
 

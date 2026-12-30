@@ -165,7 +165,7 @@ Public API
 // crates/lambda-rs/src/audio/buffer.rs
 
 pub struct SoundBuffer {
-  samples: std::sync::Arc<[f32]>,
+  samples: std::sync::Arc<Vec<f32>>,
   sample_rate: u32,
   channels: u16,
 }

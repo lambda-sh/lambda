@@ -23,6 +23,13 @@ pub enum AudioError {
   InvalidData { details: String },
   /// An unrecoverable decoding failure occurred.
   DecodeFailed { details: String },
+  /// The decoded sample payload exceeds the configured limit.
+  DecodeLimitExceeded {
+    /// Maximum accepted decoded bytes per buffer.
+    maximum_bytes: usize,
+    /// Attempted decoded payload in bytes, saturated at `u64::MAX` on overflow.
+    attempted_bytes: u64,
+  },
   /// No default audio output device is available.
   NoDefaultDevice,
   /// No supported output configuration satisfied the request.
@@ -63,6 +70,12 @@ impl fmt::Display for AudioError {
       }
       Self::DecodeFailed { details } => {
         return write!(formatter, "audio decode failed: {details}");
+      }
+      Self::DecodeLimitExceeded {
+        maximum_bytes,
+        attempted_bytes,
+      } => {
+        return write!(formatter, "decoded audio requires {attempted_bytes} bytes, exceeding the {maximum_bytes} byte limit");
       }
       Self::NoDefaultDevice => {
         return write!(
@@ -124,6 +137,11 @@ mod tests {
       .to_string(),
       AudioError::DecodeFailed {
         details: "boom".to_string(),
+      }
+      .to_string(),
+      AudioError::DecodeLimitExceeded {
+        maximum_bytes: 32,
+        attempted_bytes: 36,
       }
       .to_string(),
       AudioError::NoDefaultDevice.to_string(),

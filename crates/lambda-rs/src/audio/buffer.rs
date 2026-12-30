@@ -7,12 +7,61 @@ use std::{
 
 use crate::audio::AudioError;
 
+/// Per-load options controlling the maximum decoded sample payload.
+///
+/// The default is 128 MiB per buffer. Codec scratch memory and encoded
+/// input storage are outside this decoded payload limit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SoundBufferLoadOptions {
+  /// Maximum decoded interleaved sample bytes accepted by a load.
+  maximum_decoded_bytes: usize,
+}
+
+impl Default for SoundBufferLoadOptions {
+  /// Create options with the default decoded payload budget.
+  ///
+  /// # Returns
+  /// Options limited to 128 MiB per sound buffer.
+  fn default() -> Self {
+    return Self {
+      maximum_decoded_bytes:
+        lambda_platform::audio::symphonia::DEFAULT_MAX_DECODED_BYTES,
+    };
+  }
+}
+
+impl SoundBufferLoadOptions {
+  /// Set the maximum decoded sample payload for a load.
+  ///
+  /// # Arguments
+  /// - `maximum_bytes`: Maximum interleaved `f32` sample bytes. A zero limit
+  ///   rejects any nonempty decoded audio.
+  ///
+  /// # Returns
+  /// The options with the updated budget.
+  pub fn with_max_decoded_bytes(mut self, maximum_bytes: usize) -> Self {
+    self.maximum_decoded_bytes = maximum_bytes;
+    return self;
+  }
+
+  /// Return the maximum decoded sample payload in bytes.
+  ///
+  /// # Returns
+  /// The maximum accepted interleaved `f32` sample bytes.
+  pub fn max_decoded_bytes(&self) -> usize {
+    return self.maximum_decoded_bytes;
+  }
+}
+
 /// Fully decoded, in-memory audio samples suitable for future mixing and
 /// playback.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoundBuffer {
-  samples: Arc<[f32]>,
+  /// Shared interleaved sample storage, without a final payload copy.
+  samples: Arc<Vec<f32>>,
+  /// Number of frames per second.
   sample_rate: u32,
+  /// Number of interleaved channels per frame.
   channels: u16,
 }
 
@@ -31,9 +80,33 @@ impl SoundBuffer {
   /// # Errors
   /// Returns [`AudioError::Io`] if the file cannot be read. Returns
   /// [`AudioError::UnsupportedFormat`], [`AudioError::InvalidData`], or
-  /// [`AudioError::DecodeFailed`] if decoding fails.
+  /// [`AudioError::DecodeFailed`] if decoding fails, or
+  /// [`AudioError::DecodeLimitExceeded`] if the default budget is exceeded.
   #[cfg(feature = "audio-sound-buffer-wav")]
   pub fn from_wav_file(path: &Path) -> Result<Self, AudioError> {
+    return Self::from_wav_file_with_options(
+      path,
+      SoundBufferLoadOptions::default(),
+    );
+  }
+
+  /// Decode WAV file using a caller-selected budget.
+  ///
+  /// # Arguments
+  /// - `path`: Path to the WAV file on disk.
+  /// - `options`: Maximum decoded sample payload for this load.
+  ///
+  /// # Returns
+  /// A fully decoded sound buffer.
+  ///
+  /// # Errors
+  /// Returns an error if the input cannot be read or decoded, is unsupported
+  /// or invalid, or exceeds the decoded byte limit.
+  #[cfg(feature = "audio-sound-buffer-wav")]
+  pub fn from_wav_file_with_options(
+    path: &Path,
+    options: SoundBufferLoadOptions,
+  ) -> Result<Self, AudioError> {
     let bytes = std::fs::read(path).map_err(|error| {
       return AudioError::Io {
         path: Some(path.to_path_buf()),
@@ -41,7 +114,7 @@ impl SoundBuffer {
       };
     })?;
 
-    return Self::from_wav_bytes(&bytes);
+    return Self::from_wav_bytes_with_options(&bytes, options);
   }
 
   /// Decode WAV container bytes into an in-memory sound buffer.
@@ -57,14 +130,42 @@ impl SoundBuffer {
   ///
   /// # Errors
   /// Returns [`AudioError::UnsupportedFormat`], [`AudioError::InvalidData`], or
-  /// [`AudioError::DecodeFailed`] if decoding fails.
+  /// [`AudioError::DecodeFailed`] if decoding fails, or
+  /// [`AudioError::DecodeLimitExceeded`] if the default budget is exceeded.
   #[cfg(feature = "audio-sound-buffer-wav")]
   pub fn from_wav_bytes(bytes: &[u8]) -> Result<Self, AudioError> {
+    return Self::from_wav_bytes_with_options(
+      bytes,
+      SoundBufferLoadOptions::default(),
+    );
+  }
+
+  /// Decode WAV bytes using a caller-selected budget.
+  ///
+  /// # Arguments
+  /// - `bytes`: Complete WAV container bytes.
+  /// - `options`: Maximum decoded sample payload for this load.
+  ///
+  /// # Returns
+  /// A fully decoded sound buffer.
+  ///
+  /// # Errors
+  /// Returns an error if the input cannot be read or decoded, is unsupported
+  /// or invalid, or exceeds the decoded byte limit.
+  #[cfg(feature = "audio-sound-buffer-wav")]
+  pub fn from_wav_bytes_with_options(
+    bytes: &[u8],
+    options: SoundBufferLoadOptions,
+  ) -> Result<Self, AudioError> {
     #[cfg(feature = "profiling-core")]
     crate::profiling::native::setup();
     #[cfg(feature = "profiling-audio")]
     let _measurement = crate::profiling::audio::phase("audio.decode_wav");
-    let decoded = lambda_platform::audio::symphonia::decode_wav_bytes(bytes)
+    let decoded =
+      lambda_platform::audio::symphonia::decode_wav_bytes_with_limit(
+        bytes,
+        options.max_decoded_bytes(),
+      )
       .map_err(map_decode_error)?;
     return Self::from_decoded(decoded);
   }
@@ -83,9 +184,33 @@ impl SoundBuffer {
   /// # Errors
   /// Returns [`AudioError::Io`] if the file cannot be read. Returns
   /// [`AudioError::UnsupportedFormat`], [`AudioError::InvalidData`], or
-  /// [`AudioError::DecodeFailed`] if decoding fails.
+  /// [`AudioError::DecodeFailed`] if decoding fails, or
+  /// [`AudioError::DecodeLimitExceeded`] if the default budget is exceeded.
   #[cfg(feature = "audio-sound-buffer-vorbis")]
   pub fn from_ogg_file(path: &Path) -> Result<Self, AudioError> {
+    return Self::from_ogg_file_with_options(
+      path,
+      SoundBufferLoadOptions::default(),
+    );
+  }
+
+  /// Decode Ogg Vorbis file using a caller-selected budget.
+  ///
+  /// # Arguments
+  /// - `path`: Path to the Ogg Vorbis file on disk.
+  /// - `options`: Maximum decoded sample payload for this load.
+  ///
+  /// # Returns
+  /// A fully decoded sound buffer.
+  ///
+  /// # Errors
+  /// Returns an error if the input cannot be read or decoded, is unsupported
+  /// or invalid, or exceeds the decoded byte limit.
+  #[cfg(feature = "audio-sound-buffer-vorbis")]
+  pub fn from_ogg_file_with_options(
+    path: &Path,
+    options: SoundBufferLoadOptions,
+  ) -> Result<Self, AudioError> {
     let bytes = std::fs::read(path).map_err(|error| {
       return AudioError::Io {
         path: Some(path.to_path_buf()),
@@ -93,7 +218,7 @@ impl SoundBuffer {
       };
     })?;
 
-    return Self::from_ogg_bytes(&bytes);
+    return Self::from_ogg_bytes_with_options(&bytes, options);
   }
 
   /// Decode OGG Vorbis container bytes into an in-memory sound buffer.
@@ -109,16 +234,43 @@ impl SoundBuffer {
   ///
   /// # Errors
   /// Returns [`AudioError::UnsupportedFormat`], [`AudioError::InvalidData`], or
-  /// [`AudioError::DecodeFailed`] if decoding fails.
+  /// [`AudioError::DecodeFailed`] if decoding fails, or
+  /// [`AudioError::DecodeLimitExceeded`] if the default budget is exceeded.
   #[cfg(feature = "audio-sound-buffer-vorbis")]
   pub fn from_ogg_bytes(bytes: &[u8]) -> Result<Self, AudioError> {
+    return Self::from_ogg_bytes_with_options(
+      bytes,
+      SoundBufferLoadOptions::default(),
+    );
+  }
+
+  /// Decode Ogg Vorbis bytes using a caller-selected budget.
+  ///
+  /// # Arguments
+  /// - `bytes`: Complete Ogg Vorbis container bytes.
+  /// - `options`: Maximum decoded sample payload for this load.
+  ///
+  /// # Returns
+  /// A fully decoded sound buffer.
+  ///
+  /// # Errors
+  /// Returns an error if the input cannot be read or decoded, is unsupported
+  /// or invalid, or exceeds the decoded byte limit.
+  #[cfg(feature = "audio-sound-buffer-vorbis")]
+  pub fn from_ogg_bytes_with_options(
+    bytes: &[u8],
+    options: SoundBufferLoadOptions,
+  ) -> Result<Self, AudioError> {
     #[cfg(feature = "profiling-core")]
     crate::profiling::native::setup();
     #[cfg(feature = "profiling-audio")]
     let _measurement = crate::profiling::audio::phase("audio.decode_ogg");
     let decoded =
-      lambda_platform::audio::symphonia::decode_ogg_vorbis_bytes(bytes)
-        .map_err(map_decode_error)?;
+      lambda_platform::audio::symphonia::decode_ogg_vorbis_bytes_with_limit(
+        bytes,
+        options.max_decoded_bytes(),
+      )
+      .map_err(map_decode_error)?;
     return Self::from_decoded(decoded);
   }
 
@@ -146,6 +298,18 @@ impl SoundBuffer {
     if decoded.channels == 0 {
       return Err(AudioError::InvalidData {
         details: "decoded channel count was 0".to_string(),
+      });
+    }
+
+    if decoded.samples.is_empty()
+      || !decoded
+        .samples
+        .len()
+        .is_multiple_of(decoded.channels as usize)
+    {
+      return Err(AudioError::InvalidData {
+        details: "decoded samples must contain complete interleaved frames"
+          .to_string(),
       });
     }
 
@@ -225,7 +389,7 @@ impl SoundBuffer {
   /// # Returns
   /// A slice of interleaved samples.
   pub fn samples(&self) -> &[f32] {
-    return self.samples.as_ref();
+    return self.samples.as_slice();
   }
 
   /// Return the number of frames in this buffer.
@@ -280,6 +444,9 @@ fn map_decode_error(
       details,
     } => {
       return AudioError::DecodeFailed { details };
+    }
+    lambda_platform::audio::symphonia::AudioDecodeError::DecodeLimitExceeded { maximum_bytes, attempted_bytes } => {
+      return AudioError::DecodeLimitExceeded { maximum_bytes, attempted_bytes };
     }
   }
 }
