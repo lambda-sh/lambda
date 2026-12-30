@@ -2,7 +2,7 @@
 
 //! `symphonia` dependency wrapper.
 //!
-//! This module will provide WAV and OGG Vorbis decode helpers for `lambda-rs`.
+//! Provides bounded and verified WAV and Ogg Vorbis decoding for `lambda-rs`.
 //! It is intentionally internal and MAY change between releases.
 
 #[cfg(feature = "audio-decode-vorbis")]
@@ -65,13 +65,25 @@ pub struct DecodedAudio {
 #[derive(Clone, Debug)]
 pub enum AudioDecodeError {
   /// The provided bytes were not a recognized container or codec.
-  UnsupportedFormat { details: String },
+  UnsupportedFormat {
+    /// Description of the unsupported container or codec property.
+    details: String,
+  },
   /// The provided bytes were recognized but invalid or corrupted.
-  InvalidData { details: String },
+  InvalidData {
+    /// Description of the invalid or incomplete data.
+    details: String,
+  },
   /// A platform or backend error prevented decoding.
-  DecodeFailed { details: String },
+  DecodeFailed {
+    /// Context for the backend or allocation failure.
+    details: String,
+  },
   /// A source read, seek, or open operation failed.
-  Io { details: String },
+  Io {
+    /// Context and message from the failed source operation.
+    details: String,
+  },
   /// The decoded sample payload exceeds the configured budget.
   DecodeLimitExceeded {
     /// Maximum accepted decoded bytes.
@@ -82,6 +94,16 @@ pub enum AudioDecodeError {
 }
 
 impl fmt::Display for AudioDecodeError {
+  /// Format an actionable audio failure diagnostic.
+  ///
+  /// # Arguments
+  /// - `formatter`: Destination for formatted diagnostic text.
+  ///
+  /// # Returns
+  /// `Ok(())` when the diagnostic is written.
+  ///
+  /// # Errors
+  /// Returns a formatting error when the destination cannot accept the text.
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::UnsupportedFormat { details } => {
@@ -526,7 +548,8 @@ fn wav_decoded_sample_format_name(
 /// file or use an unsupported encoding. Returns
 /// [`AudioDecodeError::InvalidData`] if the bytes are a WAV container but are
 /// invalid or corrupted. Returns
-/// [`AudioDecodeError::DecodeFailed`] for other backend failures.
+/// [`AudioDecodeError::DecodeFailed`] for other backend failures and
+/// [`AudioDecodeError::DecodeLimitExceeded`] when the default budget is exceeded.
 #[cfg(feature = "audio-decode-wav")]
 pub fn decode_wav_bytes(
   bytes: &[u8],
@@ -792,6 +815,89 @@ mod tests {
     );
     assert!(
       matches!(error, AudioDecodeError::Io { details } if details.contains("read denied"))
+    );
+    return;
+  }
+
+  /// Seekable WAV source that simulates a device read error inside audio data.
+  #[cfg(feature = "audio-decode-wav")]
+  struct InterruptedWavSource {
+    /// Complete source backing the simulated file.
+    cursor: Cursor<Vec<u8>>,
+    /// First byte offset at which reads fail.
+    failure_offset: u64,
+  }
+
+  #[cfg(feature = "audio-decode-wav")]
+  impl io::Read for InterruptedWavSource {
+    /// Read source bytes up to the injected failure offset.
+    ///
+    /// # Arguments
+    /// - `buffer`: Destination for bytes read.
+    ///
+    /// # Returns
+    /// Number of bytes read before the injected failure.
+    ///
+    /// # Errors
+    /// Returns an I/O error when reading reaches the failure offset.
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+      let remaining =
+        self.failure_offset.saturating_sub(self.cursor.position());
+      if remaining == 0 {
+        return Err(io::Error::other("injected audio read failure"));
+      }
+      let available = buffer.len().min(remaining as usize);
+      return self.cursor.read(&mut buffer[..available]);
+    }
+  }
+
+  #[cfg(feature = "audio-decode-wav")]
+  impl io::Seek for InterruptedWavSource {
+    /// Seek to the requested position of the backing input.
+    ///
+    /// # Arguments
+    /// - `position`: Requested source position.
+    ///
+    /// # Returns
+    /// New absolute byte offset.
+    ///
+    /// # Errors
+    /// Returns an I/O error for an invalid seek position.
+    fn seek(&mut self, position: io::SeekFrom) -> io::Result<u64> {
+      return self.cursor.seek(position);
+    }
+  }
+
+  #[cfg(feature = "audio-decode-wav")]
+  impl MediaSource for InterruptedWavSource {
+    /// Indicate that the simulated file is seekable.
+    ///
+    /// # Returns
+    /// Always `true`.
+    fn is_seekable(&self) -> bool {
+      return true;
+    }
+
+    /// Report the complete backing source length.
+    ///
+    /// # Returns
+    /// Total encoded bytes, even when a later read would fail.
+    fn byte_len(&self) -> Option<u64> {
+      return Some(self.cursor.get_ref().len() as u64);
+    }
+  }
+
+  /// A real source failure after WAV preflight must return a typed I/O error.
+  #[cfg(feature = "audio-decode-wav")]
+  #[test]
+  fn wav_source_read_failure_during_decode_is_io_error() {
+    let source = InterruptedWavSource {
+      cursor: Cursor::new(TONE_S16_MONO_44100_WAV.to_vec()),
+      failure_offset: 4096,
+    };
+    let result = decode_wav_source(Box::new(source), DEFAULT_MAX_DECODED_BYTES);
+    assert!(
+      matches!(result, Err(AudioDecodeError::Io { details }) if details.contains("injected audio read failure"))
     );
     return;
   }

@@ -301,3 +301,41 @@ fn vorbis_rejects_truncated_terminal_page() {
   ));
   return;
 }
+
+/// A sparse WAV exceeding the default decoded budget is rejected before its
+/// encoded audio data is fully read or decoded.
+#[cfg(feature = "audio-sound-buffer-wav")]
+#[test]
+fn default_wav_file_limit_rejects_oversized_payload() {
+  use std::io::Write;
+
+  let maximum_bytes = SoundBufferLoadOptions::default().max_decoded_bytes();
+  let encoded_bytes = (maximum_bytes / 2 + 2) as u32;
+  let mut header = wav_bytes(&[]);
+  header[4..8].copy_from_slice(&(36 + encoded_bytes).to_le_bytes());
+  header[40..44].copy_from_slice(&encoded_bytes.to_le_bytes());
+
+  let path = std::env::temp_dir().join(format!(
+    "lambda-audio-limit-{}-{}.wav",
+    std::process::id(),
+    std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .unwrap()
+      .as_nanos()
+  ));
+  let mut file = std::fs::OpenOptions::new()
+    .write(true)
+    .create_new(true)
+    .open(&path)
+    .unwrap();
+  file.write_all(&header).unwrap();
+  file.set_len(u64::from(encoded_bytes) + 44).unwrap();
+  drop(file);
+
+  let result = SoundBuffer::from_wav_file(&path);
+  std::fs::remove_file(&path).unwrap();
+  assert!(
+    matches!(result, Err(AudioError::DecodeLimitExceeded { maximum_bytes: limit, attempted_bytes }) if limit == maximum_bytes && attempted_bytes == maximum_bytes as u64 + 4)
+  );
+  return;
+}

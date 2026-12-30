@@ -53,8 +53,11 @@ impl SoundBufferLoadOptions {
   }
 }
 
-/// Fully decoded, in-memory audio samples suitable for future mixing and
-/// playback.
+/// Fully decoded, in-memory audio samples suitable for mixing and playback.
+///
+/// All loaders verify container completion before returning a buffer. The
+/// default maximum decoded payload is 128 MiB; use [`SoundBufferLoadOptions`]
+/// to set a different per-load limit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoundBuffer {
   /// Shared interleaved sample storage, without a final payload copy.
@@ -90,7 +93,7 @@ impl SoundBuffer {
     );
   }
 
-  /// Decode WAV file using a caller-selected budget.
+  /// Decode a WAV file using a caller-selected budget.
   ///
   /// # Arguments
   /// - `path`: Path to the WAV file on disk.
@@ -100,8 +103,11 @@ impl SoundBuffer {
   /// A fully decoded sound buffer.
   ///
   /// # Errors
-  /// Returns an error if the input cannot be read or decoded, is unsupported
-  /// or invalid, or exceeds the decoded byte limit.
+  /// Returns [`AudioError::Io`] if the file cannot be opened or read.
+  /// Returns [`AudioError::UnsupportedFormat`] for unsupported encodings or
+  /// containers, [`AudioError::InvalidData`] for malformed or incomplete
+  /// input, [`AudioError::DecodeLimitExceeded`] for an exceeded budget, and
+  /// [`AudioError::DecodeFailed`] for other decoding or allocation failures.
   #[cfg(feature = "audio-sound-buffer-wav")]
   pub fn from_wav_file_with_options(
     path: &Path,
@@ -153,8 +159,10 @@ impl SoundBuffer {
   /// A fully decoded sound buffer.
   ///
   /// # Errors
-  /// Returns an error if the input cannot be read or decoded, is unsupported
-  /// or invalid, or exceeds the decoded byte limit.
+  /// Returns [`AudioError::UnsupportedFormat`] for unsupported encodings or
+  /// containers, [`AudioError::InvalidData`] for malformed or incomplete
+  /// input, [`AudioError::DecodeLimitExceeded`] for an exceeded budget, and
+  /// [`AudioError::DecodeFailed`] for other decoding or allocation failures.
   #[cfg(feature = "audio-sound-buffer-wav")]
   pub fn from_wav_bytes_with_options(
     bytes: &[u8],
@@ -197,7 +205,7 @@ impl SoundBuffer {
     );
   }
 
-  /// Decode Ogg Vorbis file using a caller-selected budget.
+  /// Decode an Ogg Vorbis file using a caller-selected budget.
   ///
   /// # Arguments
   /// - `path`: Path to the Ogg Vorbis file on disk.
@@ -207,8 +215,11 @@ impl SoundBuffer {
   /// A fully decoded sound buffer.
   ///
   /// # Errors
-  /// Returns an error if the input cannot be read or decoded, is unsupported
-  /// or invalid, or exceeds the decoded byte limit.
+  /// Returns [`AudioError::Io`] if the file cannot be opened or read.
+  /// Returns [`AudioError::UnsupportedFormat`] for unsupported encodings or
+  /// containers, [`AudioError::InvalidData`] for malformed or incomplete
+  /// input, [`AudioError::DecodeLimitExceeded`] for an exceeded budget, and
+  /// [`AudioError::DecodeFailed`] for other decoding or allocation failures.
   #[cfg(feature = "audio-sound-buffer-vorbis")]
   pub fn from_ogg_file_with_options(
     path: &Path,
@@ -260,8 +271,10 @@ impl SoundBuffer {
   /// A fully decoded sound buffer.
   ///
   /// # Errors
-  /// Returns an error if the input cannot be read or decoded, is unsupported
-  /// or invalid, or exceeds the decoded byte limit.
+  /// Returns [`AudioError::UnsupportedFormat`] for unsupported encodings or
+  /// containers, [`AudioError::InvalidData`] for malformed or incomplete
+  /// input, [`AudioError::DecodeLimitExceeded`] for an exceeded budget, and
+  /// [`AudioError::DecodeFailed`] for other decoding or allocation failures.
   #[cfg(feature = "audio-sound-buffer-vorbis")]
   pub fn from_ogg_bytes_with_options(
     bytes: &[u8],
@@ -291,7 +304,8 @@ impl SoundBuffer {
   /// A sound buffer containing the provided samples and validated metadata.
   ///
   /// # Errors
-  /// Returns [`AudioError::InvalidData`] if the decoded metadata is invalid.
+  /// Returns [`AudioError::InvalidData`] if the decoded metadata or interleaved
+  /// sample layout is invalid.
   fn from_decoded(
     decoded: lambda_platform::audio::symphonia::DecodedAudio,
   ) -> Result<Self, AudioError> {

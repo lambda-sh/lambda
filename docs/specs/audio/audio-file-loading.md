@@ -3,13 +3,13 @@ title: "Audio File Loading (SoundBuffer)"
 document_id: "audio-file-loading-2026-01-31"
 status: "draft"
 created: "2026-01-31T22:07:49Z"
-last_updated: "2026-12-30T01:45:50Z"
-version: "0.3.0"
+last_updated: "2026-12-30T02:50:58Z"
+version: "0.3.1"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "e1119460d05cbda2dfa46ce97e5c23bfb97f6f17"
+repo_commit: "225fe29ee67e83b684cb95e8117760e4de7eacdb"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "audio", "lambda-rs", "platform", "assets"]
@@ -156,8 +156,8 @@ Module layout
 
 - `crates/lambda-rs/src/audio/buffer.rs`
   - Defines `SoundBuffer` and its file/byte loading entry points.
-- `crates/lambda-rs/src/audio/mod.rs` (existing module; file layout MAY be
-  converted from `audio.rs` to `audio/mod.rs` to host submodules).
+- `crates/lambda-rs/src/audio/mod.rs` exports the buffer and options types
+  under the applicable decoder features.
 
 Public API
 
@@ -338,10 +338,16 @@ Recommendations
   - [x] Unsupported formats return actionable errors
         (`crates/lambda-rs-platform/src/audio/symphonia/mod.rs`,
         `crates/lambda-rs/src/audio/error.rs`)
-  - [ ] Corrupt, truncated and unverifiable inputs return actionable errors.
-  - [ ] Each loader enforces its decoded sample byte limit.
-  - [ ] Files decode from file-backed sources without a complete encoded copy.
-  - [ ] Options and typed limit errors are available under both granular flags.
+  - [x] Corrupt, truncated and unverifiable inputs return actionable errors
+        (`crates/lambda-rs/tests/audio_loading/mod.rs`,
+        `crates/lambda-rs-platform/src/audio/symphonia/ogg_validation/tests.rs`).
+  - [x] Each loader enforces its decoded sample byte limit
+        (`crates/lambda-rs/tests/audio_loading/mod.rs`).
+  - [x] Files decode from file-backed sources without a complete encoded copy
+        (`crates/lambda-rs-platform/src/audio/symphonia/mod.rs`).
+  - [x] Options and typed limit errors are available under both granular flags
+        (`crates/lambda-rs/src/audio/buffer.rs`,
+        `crates/lambda-rs/src/audio/error.rs`).
   - [x] File I/O errors return actionable errors
         (`crates/lambda-rs/src/audio/buffer.rs`)
 - Documentation and Examples
@@ -373,6 +379,8 @@ Coverage targets
   - stereo 32-bit float (`tone_f32_stereo_44100.wav`)
 - OGG Vorbis
   - stereo (`slash_vorbis_stereo_48000.ogg`)
+  - synthetic mono silence with continued comment and audio packets
+    (`crates/lambda-rs-platform/src/audio/symphonia/ogg_validation/tests.rs`)
 
 ### Completion and limit regression scenarios
 
@@ -390,8 +398,8 @@ Coverage targets
 
 Commands
 
-- `cargo test -p lambda-rs-platform --no-default-features --features audio-decode-wav,audio-decode-vorbis`
-- `cargo test -p lambda-rs --no-default-features --features audio-sound-buffer`
+- `cargo test -p lambda-rs-platform --no-default-features --features audio-decode-wav,audio-decode-vorbis audio::symphonia --lib`
+- `cargo test -p lambda-rs --no-default-features --features audio-sound-buffer --test integration audio_loading`
 - Repeat with each granular decoder feature independently.
 - `cargo test -p lambda-rs -- --nocapture`
 - `cargo test --workspace`
@@ -415,6 +423,8 @@ Commands
 
 ## Changelog
 
+- 2026-12-30 (v0.3.1) — Record bounded decoder implementation and regression
+  coverage.
 - 2026-12-30 (v0.3.0) — Specify verified completion, bounded decoding,
   file-backed loading, and typed limit errors.
 

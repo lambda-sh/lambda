@@ -9,20 +9,37 @@ use std::fmt;
 #[derive(Clone, Debug)]
 pub enum AudioError {
   /// The requested sample rate was invalid.
-  InvalidSampleRate { requested: u32 },
+  InvalidSampleRate {
+    /// Invalid requested sample rate in Hz.
+    requested: u32,
+  },
   /// The requested channel count was invalid.
-  InvalidChannels { requested: u16 },
+  InvalidChannels {
+    /// Invalid requested number of channels.
+    requested: u16,
+  },
   /// An error occurred while reading audio bytes from disk.
   Io {
+    /// File path for a file-backed operation, when available.
     path: Option<std::path::PathBuf>,
+    /// Message describing the failed I/O operation.
     details: String,
   },
   /// The input format or codec is unsupported by the configured features.
-  UnsupportedFormat { details: String },
+  UnsupportedFormat {
+    /// Description of the unsupported container or codec property.
+    details: String,
+  },
   /// The input bytes were invalid or corrupted.
-  InvalidData { details: String },
+  InvalidData {
+    /// Description of the malformed or incomplete data.
+    details: String,
+  },
   /// An unrecoverable decoding failure occurred.
-  DecodeFailed { details: String },
+  DecodeFailed {
+    /// Context for the decoding or allocation failure.
+    details: String,
+  },
   /// The decoded sample payload exceeds the configured limit.
   DecodeLimitExceeded {
     /// Maximum accepted decoded bytes per buffer.
@@ -34,16 +51,34 @@ pub enum AudioError {
   NoDefaultDevice,
   /// No supported output configuration satisfied the request.
   UnsupportedConfig {
+    /// Requested sample rate in Hz, if specified.
     requested_sample_rate: Option<u32>,
+    /// Requested channel count, if specified.
     requested_channels: Option<u16>,
   },
   /// The selected output sample format is unsupported by this abstraction.
-  UnsupportedSampleFormat { details: String },
+  UnsupportedSampleFormat {
+    /// Description of the unsupported output sample representation.
+    details: String,
+  },
   /// A platform or backend specific error occurred.
-  Platform { details: String },
+  Platform {
+    /// Backend-agnostic description of the platform failure.
+    details: String,
+  },
 }
 
 impl fmt::Display for AudioError {
+  /// Format an actionable audio failure diagnostic.
+  ///
+  /// # Arguments
+  /// - `formatter`: Destination for formatted diagnostic text.
+  ///
+  /// # Returns
+  /// `Ok(())` when the diagnostic is written.
+  ///
+  /// # Errors
+  /// Returns a formatting error when the destination cannot accept the text.
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::InvalidSampleRate { requested } => {
