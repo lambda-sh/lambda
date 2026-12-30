@@ -350,3 +350,50 @@ fn failures_are_local_and_contextual() {
   assert!(!log.borrow().contains(&(0, "tick")));
   assert!(log.borrow().contains(&(2, "tick")));
 }
+
+/// A zero-area surface suppresses drawing alone. Offscreen work continues.
+#[test]
+fn fixed_ticks_do_not_spend_extra_frames() {
+  let log = Log::default();
+  let mut entries: Vec<Entry> = vec![
+    Box::new(Probe::new(&log, 0, 10)),
+    Box::new(Probe::new(&log, 1, 0)),
+  ];
+  assert!(Lifecycle::default().resume(
+    &mut entries,
+    || {},
+    |_, _| Ok(ComponentResult::Success),
+    |error| panic!("{error}")
+  ));
+  let presentation = Presentation {
+    zero_sized: true,
+    ..Default::default()
+  };
+  let mut limit = NonZeroU64::new(1);
+  let mut draws = Vec::new();
+  FrameLoop::new(EventLoopPolicy::Wait).run_frame(
+    &mut entries,
+    &Duration::from_secs(1),
+    #[cfg(feature = "profiling-runtime")]
+    &crate::profiling::RuntimeFrame::begin(None, EventLoopPolicy::Wait),
+    #[cfg(feature = "profiling-render-detail")]
+    None,
+    |index, _| {
+      if presentation.should_render(index == 0, Instant::now()) {
+        draws.push(index);
+      }
+    },
+    |error| panic!("{error}"),
+  );
+  assert_eq!(draws, [1]);
+  assert_eq!(
+    log
+      .borrow()
+      .iter()
+      .filter(|entry| **entry == (0, "tick"))
+      .count(),
+    4
+  );
+  assert!(log.borrow().contains(&(0, "report")));
+  assert!(finish_frame(&mut limit));
+}
