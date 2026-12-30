@@ -155,19 +155,23 @@ impl Page {
     return unsafe { self.start.add(offset) };
   }
 
-  /// Pushes a destroyed cell onto the page-local stack.
+  /// Adds a vacated cell to this page's free list.
   ///
   /// # Arguments
-  /// - `address` - Start address of the cell whose destructor just returned.
+  /// - `address` - Start address of the cell returned by [`Self::reserve`].
   ///
   /// # Safety
-  /// The cell must belong to this page, have no live references and have
-  /// been reserved exactly once since its last release.
+  /// The caller must exclusively own an unreleased cell on this page.
+  /// Release it only after the widget's destructor has returned or unwound
+  /// and no live references to the cell remain.
   unsafe fn release(&mut self, address: usize) {
     let offset = address - self.start.addr().get();
 
-    // SAFETY: The caller relinquished this occupied cell. A nonempty
-    // cell fits the link even when its address is not two-byte aligned.
+    // SAFETY: The caller gives us exclusive access to the entire cell.
+    // cell_layout reserves at least MIN_CELL_BYTES (32 bytes), so the
+    // two-byte u16 link fits even when the widget occupied only one byte.
+    // An odd stride can put the cell at an odd address, so we write
+    // the link without requiring u16 alignment.
     unsafe {
       self
         .start
@@ -293,8 +297,10 @@ impl Pages {
   /// Fails if a page index or availability list is inconsistent.
   ///
   /// # Safety
-  /// The caller must own this reservation in this store. The widget must
-  /// have finished dropping, with no further access through its pointer.
+  /// The caller must own this reservation in this store and release it
+  /// exactly once, after the widget's destructor has returned or unwound.
+  /// In either case the widget is considered dropped. No references may
+  /// remain and the caller must never access or drop the old widget again.
   pub(super) unsafe fn release(&mut self, index: usize, pointer: NonNull<u8>) {
     if index == NO_PAGE {
       return;
@@ -302,7 +308,8 @@ impl Pages {
 
     let page = self.descriptors[index].as_mut().unwrap();
 
-    // SAFETY: The caller surrendered this cell after dropping its value.
+    // SAFETY: The index and pointer identify the same exclusive reservation.
+    // The widget has been dropped and no references to the cell remain.
     unsafe { page.release(pointer.addr().get()) };
 
     if page.live != 0 {

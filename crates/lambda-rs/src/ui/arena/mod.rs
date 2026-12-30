@@ -76,8 +76,9 @@ struct ReleaseCell<'arena> {
 impl Drop for ReleaseCell<'_> {
   /// Reclaims the cell after its entry has dropped.
   fn drop(&mut self) {
-    // SAFETY: Removal takes the sole entry from its slot. The entry has
-    // dropped and the exclusive borrow keeps the owning pages in place.
+    // SAFETY: Removal takes the sole entry from its slot. RemovedWidget
+    // drops _entry before _release, even if the widget's destructor panics.
+    // The exclusive borrow keeps the page live until we return the cell.
     unsafe { self.pages.release(self.page, self.pointer) };
   }
 }
