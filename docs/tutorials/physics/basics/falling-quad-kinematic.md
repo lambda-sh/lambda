@@ -3,13 +3,13 @@ title: "Physics 2D: Falling Quad (Kinematic)"
 document_id: "physics-falling-quad-kinematic-2026-02-07"
 status: "draft"
 created: "2026-02-07T00:00:00Z"
-last_updated: "2026-12-22T19:20:52Z"
-version: "0.2.1"
+last_updated: "2026-12-30T03:51:34Z"
+version: "0.2.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
+repo_commit: "72b854c96ca47f8ff074fececc74f59704c4818b"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "physics", "2d", "fixed-timestep", "uniform-buffers"]
@@ -19,8 +19,8 @@ tags: ["tutorial", "physics", "2d", "fixed-timestep", "uniform-buffers"]
 
 A quad that falls under gravity needs to update its position over time.
 Using the time between individual rendered frames directly for simulation
-can make motion vary with frame timing. A fixed-timestep accumulator lets
-the application advance physics in consistent increments.
+can make motion vary with frame timing. The runtime can instead
+schedule up to four fixed ticks per update for this component.
 
 Build a falling quad by integrating velocity and position in world units and
 passing the resulting height to the vertex shader through a uniform buffer.
@@ -56,7 +56,7 @@ Reference implementation: `demos/physics/src/bin/physics_falling_quad.rs`.
 
 - Use the physics demo crate with physics enabled by default.
 - Render a quad whose position is driven by a uniform offset.
-- Implement a fixed-timestep accumulator loop and integrate a falling motion
+- Opt in to fixed ticks and integrate a falling motion
   using configured gravity and timestep values.
 - Step `PhysicsWorld2D` on each fixed tick and allow the world to exist without
   any bodies.
@@ -88,7 +88,7 @@ world units. Each draw reads the latest height and supplies it to the object
 uniform while the camera supplies the projection for the physical viewport.
 
 ```
-Variable frame duration → fixed timestep accumulator
+Variable frame duration → component clock
   → step empty PhysicsWorld2D → integrate velocity and position in world units
   → clamp at floor and bounce
 
@@ -212,7 +212,6 @@ use lambda_demos_physics::camera::SceneCamera;
 
 pub struct FallingQuadDemo {
   physics_world: PhysicsWorld2D,
-  physics_accumulator_seconds: f32,
   quad_position_y: f32,
   quad_velocity_y: f32,
   floor_y: f32,
@@ -257,7 +256,6 @@ impl Default for FallingQuadDemo {
 
     return Self {
       physics_world,
-      physics_accumulator_seconds: 0.0,
       quad_position_y: 0.8,
       quad_velocity_y: 0.0,
       floor_y: -0.8,
@@ -527,46 +525,53 @@ no-op, as in the reference demo.
 
 ### Step 5 — Fixed-Timestep Update and Kinematics <a name="step-5"></a>
 
-Frame intervals vary with rendering speed. To integrate gravity consistently,
-accumulate elapsed frame time and advance the simulation in increments of
-the timestep configured on the physics world.
-
-For each tick, step the empty world, use gravity to integrate velocity, and
-use that velocity to update the quad's position. Clamp its center to the
-world-space floor limit and reverse the velocity with restitution when it
-crosses that height.
+A slow frame can leave more work than the next frame can afford. Use the
+[demo clock helper](../../../../demos/physics/src/lib.rs) to convert the
+world's full timestep once. Return the clock from the component factory
+after attachment. The ordinary update can succeed without moving the quad.
 
 ```rust
+fn create_fixed_step_scheduler(
+  &self,
+) -> Result<Option<lambda::time::FixedStepScheduler>, String> {
+  return lambda_demos_physics::fixed_step_scheduler(
+    self.physics_world.timestep_seconds(),
+  )
+  .map(Some);
+}
+
 fn on_update(
   &mut self,
-  last_frame: &std::time::Duration,
+  _last_frame: &std::time::Duration,
 ) -> Result<ComponentResult, String> {
-  self.physics_accumulator_seconds += last_frame.as_secs_f32();
+  return Ok(ComponentResult::Success);
+}
 
+fn on_fixed_update(
+  &mut self,
+  _interval: std::time::Duration,
+) -> Result<(), String> {
   let timestep_seconds = self.physics_world.timestep_seconds();
   let gravity = self.physics_world.gravity();
 
-  while self.physics_accumulator_seconds >= timestep_seconds {
-    self.physics_world.step();
+  self.physics_world.step();
 
-    self.quad_velocity_y += gravity[1] * timestep_seconds;
-    self.quad_position_y += self.quad_velocity_y * timestep_seconds;
+  self.quad_velocity_y += gravity[1] * timestep_seconds;
+  self.quad_position_y += self.quad_velocity_y * timestep_seconds;
 
-    if self.quad_position_y < self.floor_y {
-      self.quad_position_y = self.floor_y;
-      self.quad_velocity_y = -self.quad_velocity_y * self.restitution;
-    }
-
-    self.physics_accumulator_seconds -= timestep_seconds;
+  if self.quad_position_y < self.floor_y {
+    self.quad_position_y = self.floor_y;
+    self.quad_velocity_y = -self.quad_velocity_y * self.restitution;
   }
 
-  return Ok(ComponentResult::Success);
+  return Ok(());
 }
 ```
 
-The floor limit produces a numerical bounce of the quad's center. Its value
-is independent of window dimensions, and the demo has no rendered floor or
-collider. The next tutorial uses rigid bodies to manage more of this state.
+Each tick advances the empty world and integrates motion with the world's
+original floating-point timestep. The clock discards excess whole ticks
+after four and saves the fraction. A short frame can leave the position
+unchanged. Draw the latest position once after the update.
 
 ### Step 6 — Uniform Writes and Draw Commands <a name="step-6"></a>
 
@@ -672,7 +677,9 @@ suspends rendering on a zero-sized viewport.
 
 Observe the falling quad across window sizes to check that the camera changes
 the view independently of the fixed-tick motion. The focused test verifies
-the world-space bounce limit through resize.
+the world-space bounce limit through resize. It also compares idle,
+three-tick and stalled frames with direct steps. Twelve due ticks must
+produce four steps and eight discarded intervals.
 
 - Build: `cargo build -p lambda-demos-physics --bin physics_falling_quad`
 - Run: `cargo run -p lambda-demos-physics --bin physics_falling_quad`
@@ -692,8 +699,7 @@ the world-space bounce limit through resize.
 - Empty world stepping: `PhysicsWorld2D::step()` advances the backend pipeline
   even with zero bodies and colliders. This validates fixed timestep and
   sub-step behavior without exposing rigid body APIs.
-- Fixed timestep: The accumulator pattern SHOULD clamp extremely large frame
-  deltas in production to avoid long catch-up loops.
+- The component MUST step its world only in `on_fixed_update`.
 
 ## Conclusion <a name="conclusion"></a>
 
@@ -715,14 +721,15 @@ consistently as the window changes shape.
     produces consistent motion.
 - Exercise 5: Multiple quads
   - Render a grid of quads with different initial heights and velocities.
-- Exercise 6: Accumulator clamping
-  - Add a maximum catch-up time per frame and document the behavior trade-off.
+- Exercise 6: Catch-up limit
+  - Try a two-tick limit and compare dropped time after a stall.
 - Exercise 7: Migration path
   - Replace the kinematic integration with a rigid body using the
     [Rigid Bodies](rigid-bodies-2d.md) tutorial.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.2.2 (2026-12-30) — Drive kinematics with a bounded component clock.
 - 0.2.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.2.0 (2026-12-22): Render world-space kinematic motion through the shared camera and preserve the floor height on resize.
 - 0.1.0 (2026-02-07): Initial draft aligned with

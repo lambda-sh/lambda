@@ -64,6 +64,9 @@ use lambda::{
 };
 use lambda_demos_physics::camera::SceneCamera;
 
+#[cfg(test)]
+mod support;
+
 // ------------------------------ SHADER SOURCE --------------------------------
 
 const VERTEX_SHADER_SOURCE: &str = r#"
@@ -116,7 +119,6 @@ unsafe impl lambda::pod::PlainOldData for QuadGlobalsUniform {}
 
 pub struct FallingQuadDemo {
   physics_world: PhysicsWorld2D,
-  physics_accumulator_seconds: f32,
   quad_position_y: f32,
   quad_velocity_y: f32,
   floor_y: f32,
@@ -293,30 +295,67 @@ impl Component<ComponentResult, String> for FallingQuadDemo {
     return Ok(());
   }
 
+  /// Request one clock after the world has been attached.
+  ///
+  /// # Returns
+  /// A clock that schedules one full world step per tick.
+  ///
+  /// # Errors
+  /// Reports an invalid or unrepresentable world timestep.
+  fn create_fixed_step_scheduler(
+    &self,
+  ) -> Result<Option<lambda::time::FixedStepScheduler>, String> {
+    return lambda_demos_physics::fixed_step_scheduler(
+      self.physics_world.timestep_seconds(),
+    )
+    .map(Some);
+  }
+
+  /// Leave simulation work to the fixed callback.
+  ///
+  /// # Arguments
+  /// - _last_frame - Elapsed time since the previous frame.
+  ///
+  /// # Returns
+  /// Success so the runtime can advance the clock.
+  ///
+  /// # Errors
+  /// Never fails.
   fn on_update(
     &mut self,
-    last_frame: &std::time::Duration,
+    _last_frame: &std::time::Duration,
   ) -> Result<ComponentResult, String> {
-    self.physics_accumulator_seconds += last_frame.as_secs_f32();
+    return Ok(ComponentResult::Success);
+  }
 
+  /// Integrate gravity and bounce once at the floor.
+  ///
+  /// # Arguments
+  /// - `_interval` - Rounded clock interval for one full world step.
+  ///
+  /// # Returns
+  /// Success after one simulation step.
+  ///
+  /// # Errors
+  /// Never fails.
+  fn on_fixed_update(
+    &mut self,
+    _interval: std::time::Duration,
+  ) -> Result<(), String> {
     let timestep_seconds = self.physics_world.timestep_seconds();
     let gravity = self.physics_world.gravity();
 
-    while self.physics_accumulator_seconds >= timestep_seconds {
-      self.physics_world.step();
+    self.physics_world.step();
 
-      self.quad_velocity_y += gravity[1] * timestep_seconds;
-      self.quad_position_y += self.quad_velocity_y * timestep_seconds;
+    self.quad_velocity_y += gravity[1] * timestep_seconds;
+    self.quad_position_y += self.quad_velocity_y * timestep_seconds;
 
-      if self.quad_position_y < self.floor_y {
-        self.quad_position_y = self.floor_y;
-        self.quad_velocity_y = -self.quad_velocity_y * self.restitution;
-      }
-
-      self.physics_accumulator_seconds -= timestep_seconds;
+    if self.quad_position_y < self.floor_y {
+      self.quad_position_y = self.floor_y;
+      self.quad_velocity_y = -self.quad_velocity_y * self.restitution;
     }
 
-    return Ok(ComponentResult::Success);
+    return Ok(());
   }
 
   fn on_render(
@@ -394,7 +433,6 @@ impl Default for FallingQuadDemo {
 
     return Self {
       physics_world,
-      physics_accumulator_seconds: 0.0,
       quad_position_y: 0.8,
       quad_velocity_y: 0.0,
       floor_y: -0.8,
@@ -442,6 +480,8 @@ fn resize_preserves_floor_bounce() {
   let mut reference = FallingQuadDemo::default();
   let step =
     std::time::Duration::from_secs_f32(demo.physics_world.timestep_seconds());
+  let mut clock = demo.create_fixed_step_scheduler().unwrap().unwrap();
+  assert_eq!(clock.interval(), step);
   let mut bounced = false;
   for frame in 0..180 {
     if frame == 30 {
@@ -452,8 +492,19 @@ fn resize_preserves_floor_bounce() {
         })
         .unwrap();
     }
-    demo.on_update(&step).unwrap();
-    reference.on_update(&step).unwrap();
+    let (elapsed, expected) = match frame {
+      0 => (std::time::Duration::ZERO, 0),
+      1 => (step * 3, 3),
+      30 => (step * 12, 4),
+      _ => (step, 1),
+    };
+    let report = support::frame(&mut demo, &mut clock, elapsed);
+    assert_eq!(report.completed, expected);
+    assert_eq!(report.dropped, elapsed - step * expected);
+    for _ in 0..expected {
+      reference.on_fixed_update(step).unwrap();
+    }
+    assert_eq!(demo.quad_velocity_y, reference.quad_velocity_y);
     assert_eq!(demo.quad_position_y, reference.quad_position_y);
     assert!(demo.quad_position_y >= demo.floor_y);
     if demo.quad_position_y == demo.floor_y && demo.quad_velocity_y > 0.0 {

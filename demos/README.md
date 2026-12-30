@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-30T02:50:58Z"
-version: "0.4.13"
+last_updated: "2026-12-31T23:30:37Z"
+version: "0.4.14"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "225fe29ee67e83b684cb95e8117760e4de7eacdb"
+repo_commit: "68bcc827b264ba5ace9b5d24fb0f61c380618190"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -85,6 +85,12 @@ cargo run -p lambda-demos-physics --bin physics_rigid_bodies_2d
 cargo run -p lambda-demos-physics --bin physics_colliders_2d
 cargo run -p lambda-demos-physics --bin physics_collision_events_2d
 ```
+
+The `physics-2d` feature supplies the world. Fixed-step scheduling is
+part of the standard runtime. Return a clock from
+`create_fixed_step_scheduler` to opt in per component. The demo helper
+uses the world's full timestep and runs at most four ticks per update.
+It drops excess whole ticks and carries fractional time forward.
 
 Render demos:
 
@@ -402,6 +408,7 @@ windows visible so the benchmark can verify every presentation.
 
 ## Changelog
 
+- 2026-12-31 (v0.4.14) — Explain the physics demo clock and default catch-up limit.
 - 2026-12-30 (v0.4.13) — Document the sound buffer demo byte budget.
 
 - 0.4.12 (2026-12-26) — Document the opt-in audio mixer demo and device check.
