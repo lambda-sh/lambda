@@ -34,6 +34,7 @@ pub mod runtime;
 pub mod runtimes;
 #[cfg(feature = "text-layout")]
 pub mod text;
+pub mod time;
 #[cfg(feature = "ui-core")]
 pub mod ui;
 pub mod util;

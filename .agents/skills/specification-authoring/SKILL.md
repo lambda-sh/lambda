@@ -22,6 +22,26 @@ metadata, and document style.
   non-goals, and resolve design ambiguities that materially affect the API
   or acceptance criteria.
 
+## Combine design rationale with an engineering contract
+
+Use **design rationale** for the repository specification by default. Start
+with a concrete problem. For each design decision, explain the constraint,
+the choice and its consequences for callers or maintainers. Keep the
+reason next to the decision. Use a worked example when it clarifies a
+trade-off. Follow an explicit user preference for a different style.
+
+Use **engineering contract** language wherever the specification defines
+API requirements, validation or acceptance criteria. State who MUST do
+what, under which conditions, and what a caller can observe. Keep these
+rules explicit even when the surrounding section explains a trade-off.
+
+- For API requirements, specify signatures, units, ownership, defaults
+  and guarantees. Separate illustrative values from required defaults.
+- For validation, identify the enforcing layer, when it checks the rule,
+  failure details, effects on state and the caller's recovery options.
+- For acceptance, map each checklist item to a test layer, scenario and
+  expected result. Identify the evidence needed to close the item.
+
 ## Write the specification
 
 Start new specifications from `docs/specs/_spec-template.md`, place them in
@@ -37,9 +57,6 @@ the relevant subsystem folder, and update `docs/specs/README.md`.
 - Define observable behavior, including defaults, units, ordering, state
   transitions, lifetimes, and edge cases where relevant. Use tables for
   event sequences or state transitions when they clarify the contract.
-- For each validation rule, specify the enforcing layer, when it runs,
-  the resulting error or diagnostic and its context, what happens to
-  existing state, and how a caller can recover when applicable.
 - Use a table in `Cargo Features` for the exact features introduced,
   changed, or directly relied on by the proposed behavior. Include owning
   crates, build defaults, gated behavior, umbrella relationships, and
@@ -67,6 +84,36 @@ the relevant subsystem folder, and update `docs/specs/README.md`.
   trade-offs. Identify claims requiring benchmarks and distinguish estimates
   from measured results.
 
+## Prepare three review drafts for every new specification
+
+For each new specification, produce all three complete Markdown drafts
+from the same technical decisions. Keep them separate from the combined
+repository version. A summary or sample passage alone is insufficient.
+
+- `design-rationale.md` explains constraints, decisions, alternatives and
+  consequences throughout the document.
+- `engineering-contract.md` leads with obligations, invariants, defaults
+  and observable outcomes.
+- `developer-guide.md` addresses the developer directly. Walk through
+  adoption, normal use and recovery with the same examples and guarantees.
+
+Save all three under the Git-ignored directory
+`docs/plans/spec-drafts/<subsystem>/<spec-name>/`. Adjust relative links
+for their location. Only the selected specification belongs under
+`docs/specs/` and in its index. Keep review copies out of tracked links
+and commits.
+
+Check all three against the repository version for the same scope, API
+signatures, defaults, feature gates, examples, validation rules, acceptance
+criteria and verification scenarios. Resolve any differences in behavior
+or requirement strength before delivery.
+
+Link each full draft and preview the same passage from all three with
+clear style labels so the user can compare them directly. Keep the
+combined version as the default without requiring a selection. For
+later edits to an existing specification, revise the selected copy unless
+the user requests another comparison.
+
 ## Define verification
 
 Make each functional requirement independently verifiable. Use the
@@ -86,6 +133,10 @@ or when the specification needs a companion development plan. Use
 `.agents/skills/implementation-planning/SKILL.md` for that deliverable.
 
 ## Review before delivery
+
+For a new specification, delivery requires three complete, distinct,
+readable review drafts, working links and a matched preview in addition
+to the repository specification.
 
 Check that the design rationale is clear, signatures and examples match the
 proposed API, validation outcomes are unambiguous, and every functional

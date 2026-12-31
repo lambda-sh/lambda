@@ -72,6 +72,9 @@ use lambda::{
 };
 use lambda_demos_physics::camera::SceneCamera;
 
+#[cfg(test)]
+mod support;
+
 // ------------------------------ SHADER SOURCE --------------------------------
 
 const VERTEX_SHADER_SOURCE: &str = r#"
@@ -144,7 +147,6 @@ struct RenderBody {
 
 pub struct RigidBodies2DDemo {
   physics_world: PhysicsWorld2D,
-  physics_accumulator_seconds: f32,
   pending_impulse: bool,
 
   dynamic_light_body: RigidBody2D,
@@ -502,57 +504,93 @@ impl Component<ComponentResult, String> for RigidBodies2DDemo {
     return Ok(());
   }
 
+  /// Request one clock after the world has been attached.
+  ///
+  /// # Returns
+  /// A clock that schedules one full world step per tick.
+  ///
+  /// # Errors
+  /// Reports an invalid or unrepresentable world timestep.
+  fn create_fixed_step_scheduler(
+    &self,
+  ) -> Result<Option<lambda::time::FixedStepScheduler>, String> {
+    return lambda_demos_physics::fixed_step_scheduler(
+      self.physics_world.timestep_seconds(),
+    )
+    .map(Some);
+  }
+
+  /// Leave simulation work to the fixed callback.
+  ///
+  /// # Arguments
+  /// - _last_frame - Elapsed time since the previous frame.
+  ///
+  /// # Returns
+  /// Success so the runtime can advance the clock.
+  ///
+  /// # Errors
+  /// Never fails.
   fn on_update(
     &mut self,
-    last_frame: &std::time::Duration,
+    _last_frame: &std::time::Duration,
   ) -> Result<ComponentResult, String> {
-    self.physics_accumulator_seconds += last_frame.as_secs_f32();
+    return Ok(ComponentResult::Success);
+  }
 
+  /// Apply wind, a queued impulse, rotation and the boundary rules.
+  ///
+  /// # Arguments
+  /// - `_interval` - Rounded clock interval for one full world step.
+  ///
+  /// # Returns
+  /// Success after one simulation step.
+  ///
+  /// # Errors
+  /// Propagates failures changing or querying a body.
+  fn on_fixed_update(
+    &mut self,
+    _interval: std::time::Duration,
+  ) -> Result<(), String> {
     let timestep_seconds = self.physics_world.timestep_seconds();
+    self
+      .dynamic_light_body
+      .apply_force(&mut self.physics_world, self.wind_force_x_newtons, 0.0)
+      .map_err(|error| error.to_string())?;
+    self
+      .dynamic_heavy_body
+      .apply_force(&mut self.physics_world, self.wind_force_x_newtons, 0.0)
+      .map_err(|error| error.to_string())?;
 
-    while self.physics_accumulator_seconds >= timestep_seconds {
+    if self.pending_impulse {
+      let impulse_y_newton_seconds = 1.6;
       self
         .dynamic_light_body
-        .apply_force(&mut self.physics_world, self.wind_force_x_newtons, 0.0)
+        .apply_impulse(&mut self.physics_world, 0.0, impulse_y_newton_seconds)
         .map_err(|error| error.to_string())?;
       self
         .dynamic_heavy_body
-        .apply_force(&mut self.physics_world, self.wind_force_x_newtons, 0.0)
+        .apply_impulse(&mut self.physics_world, 0.0, impulse_y_newton_seconds)
         .map_err(|error| error.to_string())?;
-
-      if self.pending_impulse {
-        let impulse_y_newton_seconds = 1.6;
-        self
-          .dynamic_light_body
-          .apply_impulse(&mut self.physics_world, 0.0, impulse_y_newton_seconds)
-          .map_err(|error| error.to_string())?;
-        self
-          .dynamic_heavy_body
-          .apply_impulse(&mut self.physics_world, 0.0, impulse_y_newton_seconds)
-          .map_err(|error| error.to_string())?;
-        self.pending_impulse = false;
-      }
-
-      self.kinematic_rotation_radians += timestep_seconds * 1.1;
-      self
-        .kinematic_body
-        .set_rotation(&mut self.physics_world, self.kinematic_rotation_radians)
-        .map_err(|error| error.to_string())?;
-
-      self.physics_world.step();
-
-      self.apply_floor_bounce(self.dynamic_light_body)?;
-      self.apply_floor_bounce(self.dynamic_heavy_body)?;
-      self.apply_ceiling_bounce(self.dynamic_light_body)?;
-      self.apply_ceiling_bounce(self.dynamic_heavy_body)?;
-      self.apply_wall_bounce(self.dynamic_light_body)?;
-      self.apply_wall_bounce(self.dynamic_heavy_body)?;
-      self.clamp_kinematic_within_walls()?;
-
-      self.physics_accumulator_seconds -= timestep_seconds;
+      self.pending_impulse = false;
     }
 
-    return Ok(ComponentResult::Success);
+    self.kinematic_rotation_radians += timestep_seconds * 1.1;
+    self
+      .kinematic_body
+      .set_rotation(&mut self.physics_world, self.kinematic_rotation_radians)
+      .map_err(|error| error.to_string())?;
+
+    self.physics_world.step();
+
+    self.apply_floor_bounce(self.dynamic_light_body)?;
+    self.apply_floor_bounce(self.dynamic_heavy_body)?;
+    self.apply_ceiling_bounce(self.dynamic_light_body)?;
+    self.apply_ceiling_bounce(self.dynamic_heavy_body)?;
+    self.apply_wall_bounce(self.dynamic_light_body)?;
+    self.apply_wall_bounce(self.dynamic_heavy_body)?;
+    self.clamp_kinematic_within_walls()?;
+
+    return Ok(());
   }
 
   fn on_render(
@@ -671,7 +709,6 @@ impl Default for RigidBodies2DDemo {
 
     return Self {
       physics_world,
-      physics_accumulator_seconds: 0.0,
       pending_impulse: false,
 
       dynamic_light_body,
@@ -725,6 +762,8 @@ fn main() {
 #[test]
 fn resized_view_preserves_body_motion_and_impulses() {
   let mut demo = RigidBodies2DDemo::default();
+  let mut reference = RigidBodies2DDemo::default();
+  let mut clock = demo.create_fixed_step_scheduler().unwrap().unwrap();
   let origin = demo.static_body.position(&demo.physics_world).unwrap();
   let moving = demo.kinematic_body.position(&demo.physics_world).unwrap();
   demo
@@ -739,13 +778,58 @@ fn resized_view_preserves_body_motion_and_impulses() {
       virtual_key: Some(VirtualKey::Space),
     })
     .unwrap();
-  let step =
-    std::time::Duration::from_secs_f32(demo.physics_world.timestep_seconds());
-  demo.on_update(&step).unwrap();
+  let step = std::time::Duration::try_from_secs_f32(
+    demo.physics_world.timestep_seconds(),
+  )
+  .unwrap();
+  assert_eq!(clock.interval(), step);
+  let idle = support::frame(&mut demo, &mut clock, std::time::Duration::ZERO);
+  assert_eq!(idle.completed, 0);
+  assert!(demo.pending_impulse);
 
-  for body in [demo.dynamic_light_body, demo.dynamic_heavy_body] {
-    assert!(body.velocity(&demo.physics_world).unwrap()[1] > 0.0);
+  for (index, due) in [1, 3, 12]
+    .into_iter()
+    .chain(std::iter::repeat_n(4, 60))
+    .enumerate()
+  {
+    let report = support::frame(&mut demo, &mut clock, step * due);
+    assert_eq!(report.completed, due.min(4));
+    assert!(!demo.pending_impulse);
+    for tick in 0..report.completed {
+      reference.pending_impulse = index == 0 && tick == 0;
+      reference.on_fixed_update(step).unwrap();
+    }
+
+    for (actual, expected) in [
+      (demo.dynamic_light_body, reference.dynamic_light_body),
+      (demo.dynamic_heavy_body, reference.dynamic_heavy_body),
+      (demo.kinematic_body, reference.kinematic_body),
+    ] {
+      let position = actual.position(&demo.physics_world).unwrap();
+      let velocity = actual.velocity(&demo.physics_world).unwrap();
+      assert_eq!(
+        position,
+        expected.position(&reference.physics_world).unwrap()
+      );
+      assert_eq!(
+        velocity,
+        expected.velocity(&reference.physics_world).unwrap()
+      );
+      assert!((demo.left_wall_x..=demo.right_wall_x).contains(&position[0]));
+      assert!((demo.floor_y..=demo.ceiling_y).contains(&position[1]));
+      if index == 0 && actual != demo.kinematic_body {
+        assert!(velocity[0] > 0.0 && velocity[1] > 0.0);
+      }
+    }
+    assert_eq!(
+      demo.kinematic_body.rotation(&demo.physics_world).unwrap(),
+      reference
+        .kinematic_body
+        .rotation(&reference.physics_world)
+        .unwrap()
+    );
   }
+
   assert_eq!(
     demo.static_body.position(&demo.physics_world).unwrap(),
     origin

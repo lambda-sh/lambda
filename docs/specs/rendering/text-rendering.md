@@ -127,7 +127,7 @@ Lambda-owned data across this boundary. A layout retains its fonts and
 glyph IDs. Resolve texture coordinates during draw preparation so atlas
 eviction cannot invalidate measurements or saved commands.
 
-**Rendering.** The [runtime](../../../crates/lambda-rs/src/runtimes/application.rs)
+**Rendering.** The [runtime](../../../crates/lambda-rs/src/runtimes/application/mod.rs)
 passes each component's command list to
 [`RenderContext::try_render`](../../../crates/lambda-rs/src/render/mod.rs).
 Record scene and overlay together for a single presentation. The context

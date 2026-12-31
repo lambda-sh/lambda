@@ -79,6 +79,9 @@ use lambda::{
 };
 use lambda_demos_physics::camera::SceneCamera;
 
+#[cfg(test)]
+mod support;
+
 const WINDOW_WIDTH: u32 = 1200;
 const WINDOW_HEIGHT: u32 = 600;
 
@@ -156,12 +159,14 @@ struct RenderBody {
 
 pub struct CollisionEvents2DDemo {
   physics_world: PhysicsWorld2D,
-  physics_accumulator_seconds: f32,
   pending_launch_impulse: bool,
 
   ball_body: RigidBody2D,
   floor_body: RigidBody2D,
   ball_contact_active: bool,
+  /// Ordered transitions observed by the real event consumer in tests.
+  #[cfg(test)]
+  transitions: Vec<CollisionEventKind>,
 
   vertex_shader: Shader,
   fragment_shader: Shader,
@@ -304,7 +309,14 @@ impl CollisionEvents2DDemo {
     return [0.22, 0.55, 0.95, 1.0];
   }
 
+  /// Update the contact tint and describe a ball-floor transition.
+  ///
+  /// # Arguments
+  /// - `event` - One transition from the completed world step.
   fn log_ball_floor_event(&mut self, event: CollisionEvent) {
+    #[cfg(test)]
+    self.transitions.push(event.kind);
+
     match event.kind {
       CollisionEventKind::Started => {
         self.ball_contact_active = true;
@@ -512,30 +524,54 @@ impl Component<ComponentResult, String> for CollisionEvents2DDemo {
     return Ok(());
   }
 
-  /// Advance the simulation using the elapsed time from the runtime.
-  ///
-  /// # Arguments
-  /// - `last_frame` - Time since the previous update.
+  /// Request one clock after the world has been attached.
   ///
   /// # Returns
-  /// Success after consuming all complete timesteps.
+  /// A clock that schedules one full world step per tick.
+  ///
+  /// # Errors
+  /// Reports an invalid or unrepresentable world timestep.
+  fn create_fixed_step_scheduler(
+    &self,
+  ) -> Result<Option<lambda::time::FixedStepScheduler>, String> {
+    return lambda_demos_physics::fixed_step_scheduler(
+      self.physics_world.timestep_seconds(),
+    )
+    .map(Some);
+  }
+
+  /// Leave simulation work to the fixed callback.
+  ///
+  /// # Arguments
+  /// - _last_frame - Elapsed time since the previous frame.
+  ///
+  /// # Returns
+  /// Success so the runtime can advance the clock.
+  ///
+  /// # Errors
+  /// Never fails.
+  fn on_update(
+    &mut self,
+    _last_frame: &std::time::Duration,
+  ) -> Result<ComponentResult, String> {
+    return Ok(ComponentResult::Success);
+  }
+
+  /// Apply one launch and drain transitions for this tick.
+  ///
+  /// # Arguments
+  /// - `_interval` - Rounded clock interval for one full world step.
+  ///
+  /// # Returns
+  /// Success after one simulation step.
   ///
   /// # Errors
   /// Reports a failed velocity change or launch impulse.
-  fn on_update(
+  fn on_fixed_update(
     &mut self,
-    last_frame: &std::time::Duration,
-  ) -> Result<ComponentResult, String> {
-    self.physics_accumulator_seconds += last_frame.as_secs_f32();
-
-    let timestep_seconds = self.physics_world.timestep_seconds();
-
-    while self.physics_accumulator_seconds >= timestep_seconds {
-      self.advance_step()?;
-      self.physics_accumulator_seconds -= timestep_seconds;
-    }
-
-    return Ok(ComponentResult::Success);
+    _interval: std::time::Duration,
+  ) -> Result<(), String> {
+    return self.advance_step();
   }
 
   fn on_render(
@@ -655,12 +691,13 @@ impl Default for CollisionEvents2DDemo {
 
     return Self {
       physics_world,
-      physics_accumulator_seconds: 0.0,
       pending_launch_impulse: false,
 
       ball_body,
       floor_body,
       ball_contact_active: false,
+      #[cfg(test)]
+      transitions: Vec::new(),
 
       vertex_shader,
       fragment_shader,
@@ -699,10 +736,40 @@ fn ball_tint_tracks_floor_contact_through_resize() {
   let mut demo = CollisionEvents2DDemo::default();
   let idle = demo.tint(demo.ball_body);
   let floor = demo.tint(demo.floor_body);
-  let step =
-    std::time::Duration::from_secs_f32(demo.physics_world.timestep_seconds());
-  for _ in 0..120 {
-    demo.on_update(&step).unwrap();
+  let step = std::time::Duration::try_from_secs_f32(
+    demo.physics_world.timestep_seconds(),
+  )
+  .unwrap();
+  let mut clock = demo.create_fixed_step_scheduler().unwrap().unwrap();
+  let mut reference = CollisionEvents2DDemo::default();
+  let space = Key::Pressed {
+    scan_code: 0,
+    virtual_key: Some(VirtualKey::Space),
+  };
+  assert_eq!(clock.interval(), step);
+  demo.on_keyboard_event(&space).unwrap();
+  assert!(!demo.pending_launch_impulse);
+  let mut advance =
+    |demo: &mut CollisionEvents2DDemo, due: u32, launch: bool| {
+      let report = support::frame(demo, &mut clock, step * due);
+      assert_eq!(report.completed, due.min(4));
+      assert_eq!(report.dropped, step * due.saturating_sub(4));
+      for tick in 0..report.completed {
+        reference.pending_launch_impulse = launch && tick == 0;
+        reference.advance_step().unwrap();
+      }
+      assert_eq!(demo.transitions, reference.transitions);
+      assert_eq!(
+        demo.ball_body.position(&demo.physics_world).unwrap(),
+        reference
+          .ball_body
+          .position(&reference.physics_world)
+          .unwrap()
+      );
+      assert_eq!(demo.physics_world.collision_events().count(), 0);
+    };
+  for _ in 0..40 {
+    advance(&mut demo, 3, false);
   }
 
   let contact = demo.tint(demo.ball_body);
@@ -715,16 +782,26 @@ fn ball_tint_tracks_floor_contact_through_resize() {
     })
     .unwrap();
   assert_eq!(demo.tint(demo.ball_body), contact);
-  demo
-    .on_keyboard_event(&Key::Pressed {
-      scan_code: 0,
-      virtual_key: Some(VirtualKey::Space),
-    })
-    .unwrap();
-  for _ in 0..6 {
-    demo.on_update(&step).unwrap();
-  }
+  demo.on_keyboard_event(&space).unwrap();
+  advance(&mut demo, 0, false);
+  assert!(demo.pending_launch_impulse);
+  advance(&mut demo, 12, true);
+  assert!(!demo.pending_launch_impulse);
+  advance(&mut demo, 2, false);
   assert!(!demo.ball_contact_active);
   assert_eq!(demo.tint(demo.ball_body), idle);
   assert_eq!(demo.tint(demo.floor_body), floor);
+
+  for _ in 0..30 {
+    advance(&mut demo, 4, false);
+  }
+  assert_eq!(demo.tint(demo.ball_body), contact);
+  assert_eq!(
+    demo.transitions,
+    [
+      CollisionEventKind::Started,
+      CollisionEventKind::Ended,
+      CollisionEventKind::Started,
+    ]
+  );
 }

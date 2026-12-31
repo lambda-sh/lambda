@@ -3,13 +3,13 @@ title: "Physics 2D: Rigid Bodies (No Collisions)"
 document_id: "physics-rigid-bodies-2d-no-collisions-2026-02-13"
 status: "draft"
 created: "2026-02-13T00:00:00Z"
-last_updated: "2026-12-22T19:20:52Z"
-version: "0.2.1"
+last_updated: "2026-12-30T03:52:09Z"
+version: "0.2.2"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "0ec26712aacf138ec021fb096206455e9615809a"
+repo_commit: "66b793633872940ba5e880818ec7a084c179cd7e"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "physics", "2d", "rigid-bodies", "fixed-timestep", "uniform-buffers"]
@@ -57,7 +57,7 @@ Reference implementation: `demos/physics/src/bin/physics_rigid_bodies_2d.rs`.
   - Dynamic bodies (gravity, forces, impulses).
   - Kinematic body (user-provided velocity and rotation).
   - Static body (fixed reference).
-- Step physics with a fixed timestep accumulator.
+- Step physics with a per-component clock.
 - Apply forces and impulses to dynamic bodies.
 - Query position and rotation each frame and render via uniform buffers.
 
@@ -72,7 +72,7 @@ Reference implementation: `demos/physics/src/bin/physics_rigid_bodies_2d.rs`.
 ## Requirements and Constraints <a name="requirements-and-constraints"></a>
 
 - The demo MUST enable `lambda-rs` feature `physics-2d`.
-- The update loop MUST step the simulation using a fixed timestep accumulator.
+- The update loop MUST step the simulation using a per-component clock.
   Rationale: reduces variance across machines.
 - The demo MUST NOT rely on collision shapes, collision detection, or collision
   response. Boundary behavior MUST be implemented in user code.
@@ -92,8 +92,8 @@ the physical viewport.
 Variable frame time
   │
   ▼
-Accumulator (seconds)
-  │  while >= fixed_dt
+Component clock
+  │  zero to four due ticks
   ▼
 Fixed tick:
   ├─ apply_force / apply_impulse (dynamic)
@@ -294,7 +294,6 @@ struct RenderBody {
 
 pub struct RigidBodies2DDemo {
   physics_world: PhysicsWorld2D,
-  physics_accumulator_seconds: f32,
   pending_impulse: bool,
 
   dynamic_light_body: RigidBody2D,
@@ -387,7 +386,6 @@ impl Default for RigidBodies2DDemo {
 
     return Self {
       physics_world,
-      physics_accumulator_seconds: 0.0,
       pending_impulse: false,
 
       dynamic_light_body,
@@ -608,60 +606,77 @@ Implement the helpers from `impl RigidBodies2DDemo`:
 bodies, consume a pending impulse if present, update the kinematic rotation,
 step the world, and enforce the boundaries on each fixed tick.
 
+Use the [shared helper](../../../../demos/physics/src/lib.rs) to schedule
+the world's full timestep once the component attaches. Keep the wind
+and boundary rules inside the fixed callback so they run for each tick.
+
 ```rust
+fn create_fixed_step_scheduler(
+  &self,
+) -> Result<Option<lambda::time::FixedStepScheduler>, String> {
+  return lambda_demos_physics::fixed_step_scheduler(
+    self.physics_world.timestep_seconds(),
+  )
+  .map(Some);
+}
+
 fn on_update(
   &mut self,
-  last_frame: &std::time::Duration,
+  _last_frame: &std::time::Duration,
 ) -> Result<ComponentResult, String> {
-  self.physics_accumulator_seconds += last_frame.as_secs_f32();
+  return Ok(ComponentResult::Success);
+}
 
+fn on_fixed_update(
+  &mut self,
+  _interval: std::time::Duration,
+) -> Result<(), String> {
   let timestep_seconds = self.physics_world.timestep_seconds();
+  self
+    .dynamic_light_body
+    .apply_force(&mut self.physics_world, self.wind_force_x_newtons, 0.0)
+    .map_err(|error| error.to_string())?;
+  self
+    .dynamic_heavy_body
+    .apply_force(&mut self.physics_world, self.wind_force_x_newtons, 0.0)
+    .map_err(|error| error.to_string())?;
 
-  while self.physics_accumulator_seconds >= timestep_seconds {
+  if self.pending_impulse {
+    let impulse_y_newton_seconds = 1.6;
     self
       .dynamic_light_body
-      .apply_force(&mut self.physics_world, self.wind_force_x_newtons, 0.0)
+      .apply_impulse(&mut self.physics_world, 0.0, impulse_y_newton_seconds)
       .map_err(|error| error.to_string())?;
     self
       .dynamic_heavy_body
-      .apply_force(&mut self.physics_world, self.wind_force_x_newtons, 0.0)
+      .apply_impulse(&mut self.physics_world, 0.0, impulse_y_newton_seconds)
       .map_err(|error| error.to_string())?;
-
-    if self.pending_impulse {
-      let impulse_y_newton_seconds = 1.6;
-      self
-        .dynamic_light_body
-        .apply_impulse(&mut self.physics_world, 0.0, impulse_y_newton_seconds)
-        .map_err(|error| error.to_string())?;
-      self
-        .dynamic_heavy_body
-        .apply_impulse(&mut self.physics_world, 0.0, impulse_y_newton_seconds)
-        .map_err(|error| error.to_string())?;
-      self.pending_impulse = false;
-    }
-
-    self.kinematic_rotation_radians += timestep_seconds * 1.1;
-    self
-      .kinematic_body
-      .set_rotation(&mut self.physics_world, self.kinematic_rotation_radians)
-      .map_err(|error| error.to_string())?;
-
-    self.physics_world.step();
-
-    self.apply_floor_bounce(self.dynamic_light_body)?;
-    self.apply_floor_bounce(self.dynamic_heavy_body)?;
-    self.apply_ceiling_bounce(self.dynamic_light_body)?;
-    self.apply_ceiling_bounce(self.dynamic_heavy_body)?;
-    self.apply_wall_bounce(self.dynamic_light_body)?;
-    self.apply_wall_bounce(self.dynamic_heavy_body)?;
-    self.clamp_kinematic_within_walls()?;
-
-    self.physics_accumulator_seconds -= timestep_seconds;
+    self.pending_impulse = false;
   }
 
-  return Ok(ComponentResult::Success);
+  self.kinematic_rotation_radians += timestep_seconds * 1.1;
+  self
+    .kinematic_body
+    .set_rotation(&mut self.physics_world, self.kinematic_rotation_radians)
+    .map_err(|error| error.to_string())?;
+
+  self.physics_world.step();
+
+  self.apply_floor_bounce(self.dynamic_light_body)?;
+  self.apply_floor_bounce(self.dynamic_heavy_body)?;
+  self.apply_ceiling_bounce(self.dynamic_light_body)?;
+  self.apply_ceiling_bounce(self.dynamic_heavy_body)?;
+  self.apply_wall_bounce(self.dynamic_light_body)?;
+  self.apply_wall_bounce(self.dynamic_heavy_body)?;
+  self.clamp_kinematic_within_walls()?;
+
+  return Ok(());
 }
 ```
+
+The clock carries a fractional step and discards whole ticks beyond four.
+A queued Space press survives an idle frame. Clearing it immediately after
+both impulses prevents the remaining ticks from replaying the press.
 
 The light and heavy bodies respond differently to the same force and
 impulse because their masses differ. The kinematic body follows its
@@ -816,6 +831,10 @@ motion through a window that can resize independently of the world.
 
 ## Validation <a name="validation"></a>
 
+The focused test compares direct steps with the resized scene after idle,
+multi-tick and stalled frames. It checks both velocities, the boundary
+limits and the kinematic rotation.
+
 Observe how the two masses respond to the same wind and impulse and how
 the prescribed kinematic motion differs from the dynamic bodies. Resize
 during motion to verify the bodies keep their world-space boundary rules.
@@ -836,8 +855,7 @@ during motion to verify the bodies keep their world-space boundary rules.
   is implemented by clamping positions and mutating velocities in user code.
 - `apply_force` and `apply_impulse` are intended for dynamic bodies. Calls on
   static or kinematic bodies SHOULD return an error.
-- Fixed timestep stepping is implemented with an accumulator. The demo MUST NOT
-  advance simulation directly from variable frame deltas.
+- The component MUST update the world only in `on_fixed_update`.
 - The rotation shown in the demo is explicitly set each tick. Angular dynamics
   are not required for this tutorial.
 
@@ -863,6 +881,7 @@ motion types before introducing actual collision shapes and events.
 
 ## Changelog <a name="changelog"></a>
 
+- 0.2.2 (2026-12-30) — Schedule bounded world steps and preserve queued impulses.
 - 0.2.1 (2026-12-22): Explain implementation problems, rationale, and observable outcomes throughout the tutorial.
 - 0.2.0 (2026-12-22): Project rigid body world transforms through one shared camera and preserve manual boundaries.
 - 0.1.0 (2026-02-13): Initial tutorial for `physics_rigid_bodies_2d`.

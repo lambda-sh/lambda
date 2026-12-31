@@ -3,6 +3,7 @@
 use std::{
   fs,
   process::Command,
+  time::Duration,
 };
 
 use lambda::{
@@ -19,6 +20,7 @@ use lambda::{
     ProfilerBuilder,
     SnapshotWindow,
   },
+  time::FixedStepSchedulerBuilder,
 };
 use serde_json::Value;
 
@@ -37,6 +39,9 @@ struct Observations {
 /// Leave the contact unread until after separation. A second drain in the
 /// profiler would silently remove one or both events from the application.
 ///
+/// # Arguments
+/// - `scheduled` - Use a bounded clock instead of four direct steps.
+///
 /// # Returns
 /// Body positions, velocities and delivered collision transitions in simulation
 /// order.
@@ -44,7 +49,7 @@ struct Observations {
 /// # Panics
 /// If world setup or simulation fails, a query misses or the collision stream
 /// differs.
-fn simulate() -> Observations {
+fn simulate(scheduled: bool) -> Observations {
   let mut world = PhysicsWorld2DBuilder::new()
     .with_gravity(0.0, 0.0)
     .with_substeps(4)
@@ -67,7 +72,9 @@ fn simulate() -> Observations {
 
   let mut positions = Vec::new();
   let mut velocities = Vec::new();
-  for step in 0..4 {
+  let interval = Duration::try_from_secs_f32(world.timestep_seconds()).unwrap();
+  let mut advance = || {
+    let step = positions.len();
     if step == 1 {
       ball.set_position(&mut world, 0.0, 4.0).unwrap();
       ball.set_velocity(&mut world, 1.0, 0.0).unwrap();
@@ -79,6 +86,27 @@ fn simulate() -> Observations {
     assert!(world.query_point(position).contains(&ball));
     assert!(world.query_aabb([20.0, 20.0], [21.0, 21.0]).is_empty());
     assert!(world.raycast([0.0, 8.0], [0.0, -1.0], 12.0).is_some());
+  };
+
+  if scheduled {
+    let mut clock = FixedStepSchedulerBuilder::new(interval).build().unwrap();
+    let report = clock
+      .advance(interval * 10, |_| {
+        advance();
+        return Ok::<_, ()>(());
+      })
+      .unwrap();
+    assert_eq!(report.completed, 4);
+    assert_eq!(report.dropped, interval * 6);
+    clock
+      .advance(Duration::ZERO, |_| -> Result<(), ()> {
+        panic!("idle frame stepped");
+      })
+      .unwrap();
+  } else {
+    for _ in 0..4 {
+      advance();
+    }
   }
 
   // Validation exits also close the query guard.
@@ -128,7 +156,8 @@ fn physics_preserves_delivery() {
 
   let root =
     std::env::temp_dir().join(format!("lambda-physics-{}", std::process::id()));
-  let reference = simulate();
+  let reference = simulate(false);
+  assert_eq!(simulate(true), reference);
   assert_eq!(
     reference.transitions,
     [CollisionEventKind::Started, CollisionEventKind::Ended]
@@ -157,7 +186,7 @@ fn physics_preserves_delivery() {
     }
     let profiler = builder.build().unwrap();
     let recording = profiler.start().unwrap();
-    assert_eq!(simulate(), reference);
+    assert_eq!(simulate(true), reference);
     let directory = recording.stop().unwrap().wait().unwrap();
     let trace: Value = serde_json::from_reader(
       fs::File::open(directory.join("trace.json")).unwrap(),

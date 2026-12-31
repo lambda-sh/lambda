@@ -79,7 +79,7 @@ tags: ["spec", "events", "components", "runtime"]
     `Mouse`, `RuntimeEvent`, `ComponentEvent`).
   - `component.rs` defines `Component`, the trait implemented by user
     components.
-  - `runtimes/application.rs` defines `ApplicationRuntime`, which maps platform
+  - `runtimes/application/mod.rs` defines `ApplicationRuntime`, which maps platform
     events into `Events` and dispatches them to components.
 
 Data flow
@@ -212,7 +212,7 @@ None.
   - [x] `Component::on_event` removed from the public API (Ref:
     `crates/lambda-rs/src/component.rs`)
   - [x] `ApplicationRuntime` dispatch filters components by `EventMask` (Ref:
-    `crates/lambda-rs/src/runtimes/application.rs`)
+    `crates/lambda-rs/src/runtimes/application/mod.rs`)
 - API Surface
   - [x] Public `EventMask` constants documented (Ref:
     `crates/lambda-rs/src/events.rs`)
@@ -224,12 +224,12 @@ None.
   - [x] Error behavior specified for handler failures (Ref:
     `docs/specs/runtime/component-event-handling.md`)
   - [x] Runtime publishes `RuntimeEvent::ComponentPanic` on handler errors
-    (Ref: `crates/lambda-rs/src/runtimes/application.rs`)
+    (Ref: `crates/lambda-rs/src/runtimes/application/mod.rs`)
 - Performance
   - [x] Per-event dispatch avoids per-component `Events` clones (Ref:
-    `crates/lambda-rs/src/runtimes/application.rs`)
+    `crates/lambda-rs/src/runtimes/application/mod.rs`)
   - [x] Filtering implemented before dispatch match (Ref:
-    `crates/lambda-rs/src/runtimes/application.rs`)
+    `crates/lambda-rs/src/runtimes/application/mod.rs`)
 - Documentation and Examples
   - [x] Examples updated to implement `event_mask` and granular handlers (Ref:
     `demos/render/src/bin/`)

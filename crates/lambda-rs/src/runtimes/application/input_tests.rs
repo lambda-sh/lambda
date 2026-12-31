@@ -52,6 +52,12 @@ struct InputComponent {
   simulation_steps: usize,
   /// Whether the fixture opts out of mapping while retaining raw delivery.
   raw_only: bool,
+  /// Supply a 10 ms clock through the standard factory.
+  scheduled: bool,
+  /// Remember an edge until a tick consumes it.
+  queued: bool,
+  /// Fail the first attempted tick of each advance.
+  fail_tick: bool,
 }
 
 impl Component<ComponentResult, String> for InputComponent {
@@ -148,12 +154,67 @@ impl Component<ComponentResult, String> for InputComponent {
       return Err("update failure".into());
     }
 
+    self.queued |= self.input.is_action_just_pressed(self.action);
     for _ in 0..self.simulation_steps {
       observations
         .push(("step", self.input.is_action_just_pressed(self.action)));
     }
 
     return Ok(ComponentResult::Success);
+  }
+
+  /// Provide an independent clock for the scheduled scenarios.
+  ///
+  /// # Returns
+  /// A 10 ms clock or no clock for the legacy fixture.
+  ///
+  /// # Errors
+  /// Returns clock validation errors as diagnostics.
+  fn create_fixed_step_scheduler(
+    &self,
+  ) -> Result<Option<crate::time::FixedStepScheduler>, String> {
+    if !self.scheduled {
+      return Ok(None);
+    }
+    return crate::time::FixedStepSchedulerBuilder::new(Duration::from_millis(
+      10,
+    ))
+    .build()
+    .map(Some)
+    .map_err(|error| error.to_string());
+  }
+
+  /// Consume a queued action once, even across a catch-up burst.
+  ///
+  /// # Arguments
+  /// - `interval` - Configured fixed timestep.
+  ///
+  /// # Returns
+  /// Success after recording the consumed action.
+  ///
+  /// # Errors
+  /// Returns the injected tick failure before consumption.
+  fn on_fixed_update(&mut self, interval: Duration) -> Result<(), String> {
+    if self.fail_tick {
+      return Err("tick failure".into());
+    }
+    assert_eq!(interval, Duration::from_millis(10));
+    self
+      .observations
+      .borrow_mut()
+      .push(("tick", std::mem::take(&mut self.queued)));
+    return Ok(());
+  }
+
+  /// Expose the difference between an idle frame and an overloaded one.
+  ///
+  /// # Arguments
+  /// - `report` - Final report for a successful frame.
+  fn on_fixed_step_report(&mut self, report: crate::time::FixedStepReport) {
+    self
+      .observations
+      .borrow_mut()
+      .push(("dropped", !report.dropped.is_zero()));
   }
 
   /// Leaves actual rendering to the injected frame callback in the test.
@@ -615,4 +676,108 @@ fn input_focus_keeps_drags_on_exit_and_blocks_unfocused_clicks() {
 
   let state = components[0].input_state().unwrap();
   assert_eq!(state.get_axis("horizontal"), 0.0);
+}
+
+/// Verify edge cleanup, one-shot delivery and pacing through actual adapters.
+#[test]
+fn scheduled_input_survives_idle_frames_and_sibling_failures() {
+  for policy in [
+    EventLoopPolicy::Wait,
+    EventLoopPolicy::Poll,
+    EventLoopPolicy::WaitUntil { target_fps: 30 },
+  ] {
+    let mut entries: Vec<fixed_step::Entry> = Vec::new();
+    let observations = Observations::default();
+    for index in 0..3 {
+      let mut component = keyboard_component("select");
+      component.scheduled = true;
+      component.fail_update = index == 0;
+      component.fail_tick = index == 1;
+      if index == 2 {
+        component.observations = observations.clone();
+      }
+      entries.push(Box::new(component));
+    }
+    let listeners = build_event_listener_index(&entries);
+    assert!(fixed_step::Lifecycle::default().resume(
+      &mut entries,
+      || {},
+      |_, _| Ok(ComponentResult::Success),
+      |error| panic!("{error}")
+    ));
+    assert_eq!(listeners, build_event_listener_index(&entries));
+
+    let event = translate_key(
+      WinitPhysicalKey::Code(VirtualKey::Space),
+      ElementState::Pressed,
+      false,
+      false,
+    )
+    .unwrap();
+    dispatch_event(
+      #[cfg(any(
+        feature = "profiling-runtime-detail",
+        feature = "profiling-render-detail"
+      ))]
+      None,
+      &event,
+      &listeners,
+      &mut entries,
+      |error| panic!("{error}"),
+    );
+    let frames = FrameLoop::new(policy);
+    let mut presentation = Presentation::default();
+    let mut limit = NonZeroU64::new(2);
+    for millis in [5, 100] {
+      let mut errors = Vec::new();
+      let mut draws = Vec::new();
+      presentation.set_occluded(millis == 100);
+      frames.run_frame(
+        &mut entries,
+        &Duration::from_millis(millis),
+        #[cfg(feature = "profiling-runtime")]
+        &crate::profiling::RuntimeFrame::begin(None, policy),
+        #[cfg(feature = "profiling-render-detail")]
+        None,
+        |index, _| {
+          if presentation.should_render(true, Instant::now()) {
+            draws.push(index);
+          }
+        },
+        |error| errors.push(error),
+      );
+      assert!(errors[0].contains("update failure"));
+      if millis == 5 {
+        assert_eq!(draws, [1, 2]);
+        assert_eq!(errors.len(), 1);
+      } else {
+        assert!(draws.is_empty());
+        assert!(errors[1].contains("tick failure"));
+      }
+      assert_eq!(finish_frame(&mut limit), millis == 100);
+      for entry in &mut entries {
+        let input = entry.input_state().unwrap();
+        assert!(!input.is_action_just_pressed("select"));
+        assert!(input.is_action_held("select"));
+      }
+    }
+    assert_eq!(
+      *observations.borrow(),
+      [
+        ("select", true),
+        ("select", true),
+        ("dropped", false),
+        ("select", false),
+        ("tick", true),
+        ("tick", false),
+        ("tick", false),
+        ("tick", false),
+        ("dropped", true),
+      ]
+    );
+    InputFocus::default().set_focused(false, &mut entries);
+    for entry in &mut entries {
+      assert!(!entry.input_state().unwrap().is_action_held("select"));
+    }
+  }
 }

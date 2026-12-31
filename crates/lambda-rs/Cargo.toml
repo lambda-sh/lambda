@@ -26,6 +26,10 @@ name = "lambda"
 path = "src/lib.rs"
 
 [[bench]]
+name = "fixed_step"
+harness = false
+
+[[bench]]
 name = "profiler_overhead"
 harness = false
 
@@ -56,6 +60,10 @@ name = "profiling_stack_capture"
 path = "tests/profiling/stack_capture.rs"
 required-features = ["profiling-allocator"]
 harness = false
+
+[[example]]
+name = "fixed_step"
+required-features = ["physics-2d"]
 
 [[example]]
 name = "profile_level"
