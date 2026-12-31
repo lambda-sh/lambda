@@ -20,7 +20,10 @@ mod buffer;
   feature = "audio-sound-buffer-wav",
   feature = "audio-sound-buffer-vorbis"
 ))]
-pub use buffer::SoundBuffer;
+pub use buffer::{
+  SoundBuffer,
+  SoundBufferLoadOptions,
+};
 
 #[cfg(feature = "audio-output-device")]
 pub mod devices;

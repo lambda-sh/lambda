@@ -12,6 +12,12 @@
 #[path = "support/fonts.rs"]
 mod font_fixtures;
 
+#[cfg(any(
+  feature = "audio-sound-buffer-wav",
+  feature = "audio-sound-buffer-vorbis"
+))]
+mod audio_loading;
+
 #[cfg(feature = "audio-mixer")]
 mod audio_mixer;
 
