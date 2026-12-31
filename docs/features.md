@@ -3,13 +3,13 @@ title: "Cargo Features Overview"
 document_id: "features-2025-11-17"
 status: "living"
 created: "2025-11-17T23:59:00Z"
-last_updated: "2026-12-30T02:50:01Z"
-version: "0.1.94"
+last_updated: "2026-12-31T23:19:46Z"
+version: "0.1.97"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "e1b1b4b8fe13b3bb49ee05536f33d9a9931da33e"
+repo_commit: "f000d468fa3833b83a9f3071bc5562132db9adbe"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["guide", "features", "validation", "cargo", "audio", "physics", "input", "profiling", "text", "ui"]
@@ -201,9 +201,14 @@ All `lambda-rs` UI features default to **off in debug and release**.
 
 - `ui` (umbrella) enables `ui-core` with no additional runtime cost.
 - `ui-core` enables `text-layout` and exposes geometry, `Widget`,
-  `UiRecorder` and `UiContext` in `lambda::ui`. A context owns one root
-  widget. It allocates storage on mount and checks handles in constant
-  time. Recording costs CPU time per draw and retains references to
+  `UiRecorder` and `UiContext` in `lambda::ui`. A context owns one tree
+  of widgets, including nested rows and columns. Mounting allocates
+  widget storage and checks all child links before publishing the tree.
+  Handle checks take constant time. Appends reuse sibling storage when
+  capacity permits. Flag changes preserve that storage. Indexed edits
+  copy each affected live list once per batch. Changes that can
+  disqualify a focus target also walk the old tree to preserve traversal
+  order. Recording costs CPU time per draw and retains references to
   textures and shaped text. Clearing the recorder reuses its capacity.
 
 The [UI framework specification](specs/ui/ui-framework.md#cargo-features)
@@ -1164,6 +1169,10 @@ of segment files decoded for a narrow export. Readers scan older segments
 when a recording lacks this lookup or exceeds the entry budget.
 
 ## Changelog
+
+- 0.1.97 (2026-12-31) — Distinguish append, flag and indexed edit costs.
+- 0.1.96 (2026-12-30) — Document the cost of editing the live UI tree.
+- 0.1.95 (2026-12-30) — Describe nested UI construction and link checks.
 - 0.1.94 (2026-12-30) — Document bounded WAV and Ogg Vorbis decoding with
   verified completion.
 - 0.1.93 (2026-12-27) — Describe widget ownership and recording costs.

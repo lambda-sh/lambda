@@ -7,7 +7,7 @@
 //!
 //! Implement [`Widget`] to describe how a control measures its content,
 //! responds to events and paints itself. The [`UiContext`] example shows
-//! how to mount a volume control as the root widget, change its value
+//! how to mount a volume control inside a column, change its value
 //! through a [`WidgetHandle`] and remove it. The context owns the widget.
 //! You can copy its handle without extending the widget's lifetime.
 //!
@@ -15,6 +15,17 @@
 //! The returned [`UiDrawList`] reports how many commands the widget issued.
 //! The recorder keeps the commands and their resources until you
 //! [clear it](UiRecorder::clear) or drop it.
+//!
+//! # Building a tree
+//!
+//! Nest [`Row`] and [`Column`] descriptions in [`UiContext::mount_with`].
+//! Pass owned widgets directly to [`Column::with_child`] or use
+//! [`UiBuilder::create`] for controls you need to edit later. Construction
+//! checks layout inputs and preserves sibling order without running layout.
+//!
+//! Use [`UiContext::insert_before`] to place a new control above an
+//! existing slider. [`UiContext::move_child`] preserves the slider's
+//! handle even when the application removes the original parent.
 //!
 //! # Coordinates
 //!
@@ -29,16 +40,26 @@ use std::sync::atomic::{
 };
 
 mod arena;
+mod builder;
+mod container;
 mod context;
 mod draw;
+mod edits;
 mod error;
 mod event;
 mod geometry;
 mod handle;
 mod widget;
 
+pub use builder::UiBuilder;
+pub use container::{
+  Child,
+  Column,
+  Overflow,
+  Row,
+  Size,
+};
 pub use context::{
-  UiBuilder,
   UiContext,
   UiContextBuilder,
 };

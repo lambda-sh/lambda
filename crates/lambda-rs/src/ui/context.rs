@@ -1,4 +1,4 @@
-//! Mounting, editing and removing the root widget of a [`UiContext`].
+//! Ownership and typed access for a mounted widget tree.
 //!
 //! A new context starts empty. [`UiContext::mount_with`] gives the
 //! construction closure a [`UiBuilder`] for the duration of the call.
@@ -9,12 +9,15 @@
 //!
 //! [`UiContext::update`] lends the concrete widget to an edit closure.
 //! The closure reports whether the change affects appearance alone or
-//! could also change layout. [`UiContext::remove`] drops the widget and
-//! invalidates all copies of its handle, freeing the context for reuse.
+//! could also change layout. Removing the root frees the context for reuse.
+
+use std::collections::HashMap;
 
 use super::{
   arena::Arena,
+  builder::Node,
   Invalidation,
+  UiBuilder,
   UiError,
   Widget,
   WidgetHandle,
@@ -37,18 +40,11 @@ impl UiContextBuilder {
   pub fn build(self) -> Result<UiContext, UiError> {
     return Ok(UiContext {
       arena: Arena::new()?,
+      nodes: HashMap::new(),
       root: None,
+      previous_focus_order: Vec::new(),
     });
   }
-}
-
-/// Construction scope borrowed only during [`UiContext::mount_with`].
-///
-/// A single root needs no child registrations. Return the owned root
-/// from the closure and ignore the builder argument.
-pub struct UiBuilder<'build> {
-  /// Storage reserved for this mount, inaccessible to other edits.
-  arena: &'build mut Arena,
 }
 
 /// Owns widgets for one interface on the thread that created it.
@@ -68,7 +64,7 @@ pub struct UiBuilder<'build> {
 ///
 /// ```
 /// use lambda::ui::{
-///   Constraints, Extent, Invalidation, Rect, UiContext, UiDrawList,
+///   Column, Constraints, Extent, Invalidation, Rect, UiContext, UiDrawList,
 ///   UiError, UiRenderContext, Widget, WidgetHandle,
 /// };
 ///
@@ -104,21 +100,31 @@ pub struct UiBuilder<'build> {
 ///
 /// # fn main() -> Result<(), UiError> {
 /// let mut interface = UiContext::builder().build()?;
-/// let (volume, ()) = interface.mount_with(|_| Ok((Volume::default(), ())))?;
+/// let (menu, volume) = interface.mount_with(|builder| {
+///   let volume = builder.create(Volume::default())?;
+///   let menu = Column::new().with_padding(24.0).with_child(volume.id());
+///   return Ok((menu, volume));
+/// })?;
 /// let handle: WidgetHandle<Volume> = volume;
 /// interface.update(handle, |slider| {
 ///   slider.value = 0.75;
 ///   return Invalidation::Paint;
 /// })?;
-/// interface.remove(volume.id())?;
+/// interface.remove(menu.id())?;
 /// # return Ok(());
 /// # }
 /// ```
 pub struct UiContext {
   /// Central owner of widget storage and generational identities.
-  arena: Arena,
+  pub(super) arena: Arena,
+  /// Only published nodes, keyed by owner, slot and generation.
+  pub(super) nodes: HashMap<WidgetId, Node>,
   /// The live root, or `None` before mounting and after removal.
-  root: Option<WidgetId>,
+  pub(super) root: Option<WidgetId>,
+  /// Eligible widgets before an edit that could disqualify a focus target.
+  /// Empty when no repair is needed.
+  /// Retired IDs retain their generations for subsequent focus repair.
+  pub(super) previous_focus_order: Vec<WidgetId>,
 }
 
 impl UiContext {
@@ -130,36 +136,43 @@ impl UiContext {
     return UiContextBuilder {};
   }
 
-  /// Installs the root returned by a successful construction closure.
+  /// Mounts one complete tree or leaves the context empty.
   ///
   /// # Arguments
-  /// - `build` - Constructs the widget and a value to return alongside its
-  ///   handle. Use `()` when the caller needs only the root.
+  /// - `build` - Returns an owned root and a value such as a child handle.
+  ///   Use `()` when the caller needs only the root.
   ///
   /// # Returns
   /// The typed root handle and the closure's additional value.
   ///
   /// # Errors
   /// Returns [`UiError::InvalidTree`] before calling `build` if a root is
-  /// already live. A closure error propagates without publishing a root.
+  /// already live or after construction for a duplicate, cycle or orphan.
+  /// Rejects stale or foreign IDs with [`UiError::InvalidHandle`]. Layout
+  /// and closure errors propagate. Every failure expires provisional IDs.
+  ///
+  /// # Panics
+  /// Propagates panics from `build` or widget destructors during cleanup.
   pub fn mount_with<T: Widget, R>(
     &mut self,
     build: impl FnOnce(&mut UiBuilder<'_>) -> Result<(T, R), UiError>,
   ) -> Result<(WidgetHandle<T>, R), UiError> {
-    if self.root.is_some() {
+    if let Some(identity) = self.root {
       return Err(UiError::InvalidTree {
         operation: "mount",
+        identity,
+        index: None,
         reason: "remove the existing root before mounting a new one",
       });
     }
 
-    let mut builder = UiBuilder {
-      arena: &mut self.arena,
-    };
+    let mut builder = UiBuilder::new(&mut self.arena);
     let (widget, value) = build(&mut builder)?;
+    let handle = builder.create(widget)?;
 
-    let handle = builder.arena.insert(widget);
+    self.nodes = builder.finish(handle.id())?;
     self.root = Some(handle.id());
+    self.previous_focus_order.clear();
 
     return Ok((handle, value));
   }
@@ -191,33 +204,22 @@ impl UiContext {
   /// # Errors
   /// Returns [`UiError::InvalidHandle`] before invoking `edit` for a foreign,
   /// stale or incorrectly typed handle.
+  /// Returns [`UiError::InvalidLayout`] for invalid container distances or
+  /// [`UiError::InvalidTree`] if the edit supplies child descriptions.
+  ///
+  /// # Panics
+  /// Propagates application callback or destructor panics. If the callback
+  /// unwinds, built-in rows and columns recover their previous descriptions.
+  /// Application widgets remain responsible for their own state.
   pub fn update<T: Widget>(
     &mut self,
     handle: WidgetHandle<T>,
     edit: impl FnOnce(&mut T) -> Invalidation,
   ) -> Result<(), UiError> {
-    return self.arena.update_widget(handle, edit);
-  }
-
-  /// Removes the live root and invalidates its handles.
-  ///
-  /// # Arguments
-  /// - `identity` - Root ID obtained from [`WidgetHandle::id`].
-  ///
-  /// # Returns
-  /// Success once the widget has been released and a new mount is possible.
-  ///
-  /// # Errors
-  /// Returns [`UiError::InvalidHandle`] for a foreign or expired identity.
-  ///
-  /// # Panics
-  /// Propagates a panic from the widget's destructor. The old handle has
-  /// already expired and the context can accept a new root.
-  pub fn remove(&mut self, identity: WidgetId) -> Result<(), UiError> {
-    let removed = self.arena.remove(identity)?;
-    self.root = None;
-    drop(removed);
-
+    let change = self.arena.update_widget(handle, edit)?;
+    if change == Invalidation::Layout {
+      self.invalidate_branch(handle.id());
+    }
     return Ok(());
   }
 }

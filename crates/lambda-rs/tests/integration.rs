@@ -27,6 +27,9 @@ mod window_public;
 #[cfg(feature = "input-mapping")]
 mod input_public;
 
+#[cfg(feature = "ui-core")]
+mod ui_public;
+
 #[cfg(feature = "physics-2d")]
 mod physics_2d;
 

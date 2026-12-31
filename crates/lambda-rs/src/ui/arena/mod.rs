@@ -23,6 +23,7 @@ use std::{
 
 use self::pages::Pages;
 use super::{
+  container::edit_widget,
   next_identity,
   Invalidation,
   UiError,
@@ -91,6 +92,36 @@ struct Slot {
   entry: Option<Entry>,
 }
 
+/// Drains a set of distinct live slots, even if a destructor unwinds.
+struct Cleanup<'arena, Identities: Iterator<Item = WidgetId>> {
+  /// Exclusive access to the slots and their backing pages.
+  arena: &'arena mut Arena,
+  /// Unvisited identities belonging to this removal or failed build.
+  remaining: Identities,
+}
+
+impl<Identities: Iterator<Item = WidgetId>> Cleanup<'_, Identities> {
+  /// Releases the remaining widgets, advancing before each destructor.
+  ///
+  /// # Panics
+  /// Propagates a panic from a widget destructor.
+  fn drain(&mut self) {
+    for identity in self.remaining.by_ref() {
+      drop(self.arena.remove(identity));
+    }
+  }
+}
+
+impl<Identities: Iterator<Item = WidgetId>> Drop for Cleanup<'_, Identities> {
+  /// Completes cleanup if the first pass was interrupted.
+  ///
+  /// # Panics
+  /// A second panicking destructor during unwinding aborts the process.
+  fn drop(&mut self) {
+    self.drain();
+  }
+}
+
 /// Slot table for the widgets in one [`UiContext`](super::UiContext).
 pub(super) struct Arena {
   /// Unique across contexts, including those that have been dropped.
@@ -104,6 +135,19 @@ pub(super) struct Arena {
 }
 
 impl Arena {
+  /// Counts the widgets still occupying storage after a construction attempt.
+  ///
+  /// # Returns
+  /// All occupied slots, including any leaked provisional entries.
+  #[cfg(test)]
+  pub(super) fn live_count(&self) -> usize {
+    return self
+      .slots
+      .iter()
+      .filter(|slot| slot.entry.is_some())
+      .count();
+  }
+
   /// Creates an empty table with a fresh identity.
   ///
   /// # Returns
@@ -197,6 +241,53 @@ impl Arena {
       });
   }
 
+  /// Borrows a widget for read-only tree traversal.
+  ///
+  /// # Arguments
+  /// - `identity` - Non-owning ID from a published node.
+  ///
+  /// # Returns
+  /// The widget for this borrow, or `None` for a foreign or expired ID.
+  pub(super) fn widget(&self, identity: WidgetId) -> Option<&dyn Widget> {
+    let slot = self.slots.get(identity.slot)?;
+    if identity.owner != self.owner || identity.generation != slot.generation {
+      return None;
+    }
+
+    let entry = slot.entry.as_ref()?;
+    // SAFETY: The entry owns this initialized cell. The shared arena
+    // borrow prevents removal, cell reuse or a concurrent mutable edit.
+    return Some(unsafe { entry.widget.as_ref() });
+  }
+
+  /// Marks a surviving branch for layout after a structural edit.
+  ///
+  /// # Arguments
+  /// - `identity` - Widget or dependent ancestor in the published tree.
+  pub(super) fn invalidate_layout(&mut self, identity: WidgetId) {
+    if let Ok(slot) = self.resolve_live_slot_mut(identity, "invalidate") {
+      if let Some(entry) = &mut slot.entry {
+        entry.invalidation = Some(Invalidation::Layout);
+      }
+    }
+  }
+
+  /// Reads and clears pending work to simulate a completed layout pass.
+  ///
+  /// # Arguments
+  /// - `identity` - Widget whose work the test inspects.
+  ///
+  /// # Returns
+  /// Its pending work, or `None` for an invalid or clean slot.
+  #[cfg(test)]
+  pub(super) fn take_invalidation(
+    &mut self,
+    identity: WidgetId,
+  ) -> Option<Invalidation> {
+    let slot = self.resolve_live_slot_mut(identity, "inspect").ok()?;
+    return slot.entry.as_mut()?.invalidation.take();
+  }
+
   /// Edits the widget named by a typed handle and records the work it needs.
   ///
   /// # Arguments
@@ -204,15 +295,19 @@ impl Arena {
   /// - `edit` - One-time edit and its invalidation request.
   ///
   /// # Returns
-  /// Success after the edit and any pending invalidation are combined.
+  /// The edit's own request after merging it into pending work.
   ///
   /// # Errors
   /// Returns [`UiError::InvalidHandle`] before calling `edit` on a mismatch.
+  /// Rejects invalid container settings or replacement child descriptions.
+  ///
+  /// # Panics
+  /// Propagates application callback or destructor panics.
   pub(super) fn update_widget<T: Widget>(
     &mut self,
     handle: WidgetHandle<T>,
     edit: impl FnOnce(&mut T) -> Invalidation,
-  ) -> Result<(), UiError> {
+  ) -> Result<Invalidation, UiError> {
     let identity = handle.id();
     let slot = self.resolve_live_slot_mut(identity, "update")?;
 
@@ -229,16 +324,33 @@ impl Arena {
     let erased: &mut dyn Any = unsafe { entry.widget.as_mut() };
     let widget = erased.downcast_mut::<T>().ok_or(error)?;
 
-    let change = edit(widget);
+    let change = edit_widget(widget, identity, edit)?;
     change.merge_into(&mut entry.invalidation);
 
-    return Ok(());
+    return Ok(change);
+  }
+
+  /// Releases a complete set of detached widgets.
+  ///
+  /// # Arguments
+  /// - `identities` - Distinct slots owned by this arena, already unlinked.
+  ///
+  /// # Panics
+  /// Propagates a destructor panic after releasing the other widgets.
+  pub(super) fn release_all(
+    &mut self,
+    identities: impl Iterator<Item = WidgetId>,
+  ) {
+    Cleanup {
+      arena: self,
+      remaining: identities,
+    }
+    .drain();
   }
 
   /// Retires a slot and transfers its widget to a removal guard.
   ///
-  /// [`UiContext::remove`](super::UiContext::remove) clears the root after
-  /// validation and drops the guard before returning to the application.
+  /// The caller unlinks widgets before invoking their destructors.
   ///
   /// # Arguments
   /// - `identity` - Live widget to release.

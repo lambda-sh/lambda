@@ -173,9 +173,12 @@ impl Rect {
 ///
 /// # Errors
 /// Returns [`UiError::InvalidLayout`] for an invalid distance.
-fn validate_distance(field: &'static str, value: f32) -> Result<(), UiError> {
+pub(super) fn validate_distance(
+  field: &'static str,
+  value: f32,
+) -> Result<(), UiError> {
   if !value.is_finite() || value < 0.0 {
-    return Err(UiError::InvalidLayout { field, value });
+    return Err(UiError::invalid_layout(field, value));
   }
   return Ok(());
 }

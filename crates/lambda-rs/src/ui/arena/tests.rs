@@ -184,13 +184,13 @@ fn last_generation_retires_the_slot() {
 /// successful mount that returns the caller's extra value. Once occupied,
 /// the context must reject another mount before running its closure,
 /// explain how to replace the root and keep the first handle valid.
+///
+/// # Panics
+/// Fails if an error changes, a second closure runs or the root expires.
 #[test]
 fn mounting_is_atomic_and_checks_occupancy_before_building() {
   let mut context = UiContext::builder().build().unwrap();
-  let error = UiError::InvalidLayout {
-    field: "width",
-    value: -1.0,
-  };
+  let error = UiError::invalid_layout("width", -1.0);
 
   let failed = context.mount_with::<Heading, ()>(|_| Err(error));
   assert_eq!(failed.unwrap_err(), error);

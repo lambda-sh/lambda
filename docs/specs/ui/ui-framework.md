@@ -3,13 +3,13 @@ title: "Lambda UI Framework"
 document_id: "ui-framework-2026-12-26"
 status: "draft"
 created: "2026-12-26T22:19:08Z"
-last_updated: "2026-12-27T18:05:06Z"
-version: "0.1.4"
+last_updated: "2026-12-30T04:03:59Z"
+version: "0.1.7"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "133c59bbf7170cbce26cd39e051c8170fd67a9d6"
+repo_commit: "c46f2093dae28b599e36d99e3767ede841418ee7"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "ui", "runtime", "input", "rendering"]
@@ -68,10 +68,11 @@ application builds the menu once and edits it through stable handles.
 
 ## Scope
 
-The current API supports one root widget, typed updates and removal.
-`UiRecorder` can record individual widgets without a window.
-The full settings menu also needs containers, layout, input dispatch
-and rendering. The checklist tracks those remaining requirements.
+The current API mounts a tree of rows, columns and application widgets
+atomically. It supports typed updates, insertion, moves, subtree removal,
+visibility and enablement. `UiRecorder` can record individual widgets
+without a window. Automatic layout, focus repair, input dispatch and
+rendering the complete tree remain in the checklist.
 
 | Issue                                                  | First release                                                                                                   |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
@@ -288,6 +289,11 @@ that escaped the closure. No partial tree receives input or draws.
 Existing state survives. The application owns external side effects.
 Separate allocation from attachment internally to permit detached widgets
 later without exposing a public detached constructor today.
+
+Discard unbuilt descendants iteratively, including siblings skipped after
+an error. If a typed update fails validation or its callback unwinds,
+restore the mounted row or column's previous settings and bounds.
+Application widgets own recovery for their own state.
 
 Outside dispatch, edits take effect before the call returns. During an
 event, handlers call `insert_before`, `add_child`, `move_child`, `remove`,
@@ -717,7 +723,10 @@ backend type is introduced.
 These are design estimates. For `N` nodes, depth `D`, `V` visited nodes
 and `C` recorded commands, expect constant-time checked slot lookup,
 `O(D)` propagation after picking and up to `O(N)` picking or traversal.
-A child-list insertion can shift its following siblings. A removal visits
+An append costs amortized constant time in sibling storage. Flag changes
+leave that storage intact. An indexed edit copies the affected live list
+once per batch and can shift later siblings. Losing eligibility can still
+require a traversal of the previous focus order. A removal visits
 the subtree and repairs affected links and references. Coalesce those
 repairs per edit batch. A fresh layout costs the nodes and child edges
 visited across measurement and arrangement passes plus text work.
@@ -803,15 +812,15 @@ the implementation passes the corresponding scenario.
   `dyn Widget`. [UI-01a](#public-api-tests)
 - [x] A typed handle permits updates only to its widget type.
   [UI-01b](#public-api-tests)
-- [ ] A failed mount leaves the context unchanged and invalidates every
+- [x] A failed mount leaves the context unchanged and invalidates every
   provisional ID. [UI-01c](#tree-and-recorder-unit-tests)
 - [ ] Moving a live widget preserves its identity and focus.
   [UI-02a](#public-api-tests)
-- [ ] A removed widget's handles cannot access a replacement or a widget in
+- [x] A removed widget's handles cannot access a replacement or a widget in
   another context. [UI-02b](#tree-and-recorder-unit-tests)
 - [ ] Edits requested by a handler take effect between events.
   [UI-02c](#runtime-tests)
-- [ ] An invalid structural edit rejects the whole batch.
+- [x] An invalid structural edit rejects the whole batch.
   [UI-02d](#tree-and-recorder-unit-tests)
 
 **Layout and geometry**
@@ -908,7 +917,8 @@ same calls as the settings menu.
   Volume and the second fails type checking.
 - **Moving Volume (UI-02a).** Move the focused slider to a second column and
   remove the first. The original handle still updates the slider and its ID
-  remains focused.
+  remains focused. The [public tree tests](../../../crates/lambda-rs/tests/ui_public/tree.rs)
+  cover the handle and value. Focus verification follows input dispatch.
 - **Overlapping controls (UI-04c).** Overlap a knob and a rectangle. Check the
   left and top edges, then the exclusive right and bottom edges. A point
   inside the knob's bounds but outside its circular hit region reaches the
@@ -925,14 +935,17 @@ failures that an application cannot construct through the safe public API.
 - **Failed construction (UI-01c).** Fail the closure after creating Volume.
   Repeat with a duplicate child, a foreign child and an unattached node. Check
   the original live count and focus. A fresh mount succeeds, and the saved
-  provisional IDs still fail.
+  provisional IDs still fail. See the [builder tests](../../../crates/lambda-rs/src/ui/builder.rs)
+  and [public mount tests](../../../crates/lambda-rs/tests/ui_public/mount.rs).
 - **Slot reuse (UI-02b).** Remove a subtree, reuse its slots and try the old
   IDs and typed handles. Also try a matching slot in a second context. Expect
   `InvalidHandle` before the edit closure runs. Force the final generation and
-  check that the slot retires.
+  check that the slot retires. See the [arena tests](../../../crates/lambda-rs/src/ui/arena/tests.rs)
+  and [subtree tests](../../../crates/lambda-rs/src/ui/edits.rs).
 - **Atomic edits (UI-02d).** Queue a valid move followed by a cycle or an
   invalid index. Expect `InvalidTree`, unchanged links and no live provisional
-  IDs. Retry the valid move alone and check its new parent.
+  IDs. Retry the valid move alone and check its new parent. See the
+  [ordered edit tests](../../../crates/lambda-rs/src/ui/edits.rs).
 - **Reentrant dispatch (UI-06c).** Dispatch from a callback. Expect
   `ReentrantDispatch`, one completion of the original route and a fresh flag
   on the next physical event.
@@ -1158,6 +1171,17 @@ that the window system delivered the change.
 
 ## Compatibility and Migration
 
+The `ui-core` error `UiError::InvalidTree` now includes the widget
+`identity` and an optional child `index`. Callers matching just the
+operation and reason can use `InvalidTree { operation, reason, .. }`.
+
+`UiError::InvalidLayout` adds `operation`, `identity` and `index`.
+An `attach` failure identifies the immediate parent and zero-based
+child index. An `update` failure identifies the edited container.
+`create` and standalone `validate` failures have no identity or index.
+Match `InvalidLayout { field, value, .. }` to ignore location or call
+`UiError::invalid_layout(field, value)` to construct a standalone error.
+
 Existing applications keep their component callbacks and input order
 without any changes. To adopt the UI, enable `ui` and mount the widget
 tree. Register the context with the runtime or dispatch input directly
@@ -1172,6 +1196,10 @@ translates those groups into the existing `RenderCommand` stream.
 
 ## Changelog
 
+- 2026-12-30 (v0.1.7) — Document cleanup, rollback, edit costs and the
+  location of invalid child settings.
+- 2026-12-30 (v0.1.6) — Record tree edits, slot reuse and rollback tests.
+- 2026-12-30 (v0.1.5) — Record atomic mounting and failed construction tests.
 - 2026-12-27 (v0.1.4) — Keep checklist links focused on verification scenarios.
 - 2026-12-27 (v0.1.3) — Link the single-root API and typed handle tests.
 - 2026-12-27 (v0.1.2) — Specify child conversions, queued edits, manual
