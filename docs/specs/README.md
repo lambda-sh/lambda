@@ -9,7 +9,7 @@ engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "62460b03f3812587f3fa5db3079e1f32beea66f6"
+repo_commit: "b32aa85a9ed546db3e414157061e7e11af83c4eb"
 owners: ["lambda-sh"]
 reviewers: ["engine"]
 tags: ["index", "specs", "docs"]

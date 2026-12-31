@@ -365,7 +365,7 @@ for mapping, and extra listener scans on mouse movement. Builds without
 
 ## Requirements Checklist
 
-- [x] [Button translation](../../../crates/lambda-rs/src/runtimes/application.rs)
+- [x] [Button translation](../../../crates/lambda-rs/src/runtimes/application/mod.rs)
   uses the latest cursor sample in default builds.
 - [x] [InputMap](../../../crates/lambda-rs/src/input.rs) supports multiple
   keys and buttons per action and signed digital axes.
@@ -377,7 +377,7 @@ for mapping, and extra listener scans on mouse movement. Builds without
   cover errors and unknown names.
   [Runtime tests](../../../crates/lambda-rs/src/runtimes/application/input_tests.rs)
   cover repeats and focus loss.
-- [x] [Startup validation](../../../crates/lambda-rs/src/runtimes/application.rs)
+- [x] [Startup validation](../../../crates/lambda-rs/src/runtimes/application/mod.rs)
   reports missing input subscriptions before opening the window.
 - [x] The [component hook](../../../crates/lambda-rs/src/component.rs)
   supports masked dispatch and frame cleanup alongside raw listeners.
@@ -389,7 +389,7 @@ for mapping, and extra listener scans on mouse movement. Builds without
 
 ### Automated checks
 
-The existing tests in `events.rs` and `runtimes/application.rs` cover mask
+The existing tests in `events.rs` and `runtimes/application/mod.rs` cover mask
 operations, event categories, listener indexing, callback selection and
 handler failures. Use the following checks for input mapping and coordinates.
 

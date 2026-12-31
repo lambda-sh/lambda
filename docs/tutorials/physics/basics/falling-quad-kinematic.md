@@ -9,7 +9,7 @@ engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "72b854c96ca47f8ff074fececc74f59704c4818b"
+repo_commit: "68bcc827b264ba5ace9b5d24fb0f61c380618190"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "physics", "2d", "fixed-timestep", "uniform-buffers"]

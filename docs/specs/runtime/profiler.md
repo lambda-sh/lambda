@@ -9,7 +9,7 @@ engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "62460b03f3812587f3fa5db3079e1f32beea66f6"
+repo_commit: "b32aa85a9ed546db3e414157061e7e11af83c4eb"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "runtime", "profiling", "rendering", "memory", "physics", "audio"]
@@ -181,7 +181,7 @@ an existing game that uses Lambda's runtime, run
 LAMBDA_PROFILE=manual cargo run --release --features lambda-rs/profiling
 ```
 
-The [application runtime](../../../crates/lambda-rs/src/runtimes/application.rs)
+The [application runtime](../../../crates/lambda-rs/src/runtimes/application/mod.rs)
 MUST handle setup before creating the renderer, including negotiation of
 supported GPU timestamps. A windowless tool can record a physics world
 or audio playback through the same launch settings. Neither path requires
@@ -398,7 +398,7 @@ A windowless application can use elapsed time and manual requests.
 
 ### Frame Attribution
 
-In the [application loop](../../../crates/lambda-rs/src/runtimes/application.rs),
+In the [application loop](../../../crates/lambda-rs/src/runtimes/application/mod.rs),
 each `AboutToWait` starts one update across the component stack. The
 runtime calls `on_update` on each component. After a successful update,
 when presentation rules allow rendering, it calls `on_render` and sends

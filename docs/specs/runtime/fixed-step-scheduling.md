@@ -3,13 +3,13 @@ title: "Fixed-Step Scheduling"
 document_id: "runtime-fixed-step-scheduling-2026-12-30"
 status: "draft"
 created: "2026-12-30T02:08:48Z"
-last_updated: "2026-12-30T04:08:21Z"
-version: "0.2.2"
+last_updated: "2026-12-31T23:33:26Z"
+version: "0.2.3"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "b70fdc4c2523ad510aae81e16f16f192964b04de"
+repo_commit: "cc7f486287f1f80a433f7b74f7f337a29b313602"
 owners: ["lambda-sh"]
 reviewers: ["engine", "physics"]
 tags: ["spec", "runtime", "physics", "timing"]
@@ -81,7 +81,7 @@ form a tick.
 
 ## Architecture Overview
 
-The [frame loop](../../../crates/lambda-rs/src/runtimes/application.rs) already supplies one measured `Duration` to every
+The [frame loop](../../../crates/lambda-rs/src/runtimes/application/mod.rs) already supplies one measured `Duration` to every
 component in order. The original demo loops converted it to `f32` and
 subtracted timesteps without a limit. Longer waits required more work. At a large enough magnitude, rounding can erase the subtraction
 entirely.
@@ -502,37 +502,37 @@ to measure combined cost before adjusting the limit for a workload.
 ## Requirements Checklist
 
 - [x] **FS-01** A manual clock MUST run without a window or physics world.
-  Verified in `a3b722a7`, `ba6b2692`.
+  Verified in `48ba8459`, `778f2e22`.
 - [x] **FS-02** Every advance MUST respect the tick limit, conserve time
   and apply the selected retention policy to all unstarted whole ticks.
-  Verified in `a3b722a7`, `ba6b2692`.
+  Verified in `48ba8459`, `778f2e22`.
 - [x] **FS-03** Invalid settings MUST prevent construction. Overflow MUST
   leave the clock unchanged and run no callbacks.
-  Verified in `a3b722a7`, `23979fb5`.
+  Verified in `48ba8459`, `66b79363`.
 - [x] **FS-04** A failed tick MUST consume one interval, stop dispatch
   and return the original error with a finalized report.
-  Verified in `a3b722a7`, `ba6b2692`, `618a6f5f`.
+  Verified in `48ba8459`, `778f2e22`, `a2515d40`.
 - [x] **FS-05** The runtime MUST preserve independent component clocks,
   registration order, failure handling and teardown.
-  Verified in `618a6f5f`, `75968d36`.
+  Verified in `a2515d40`, `ab8d58e8`.
 - [x] **FS-06** Input cleanup, wake policies, presentation and the frame
   limit MUST retain their frame-level behavior.
-  Verified in `75968d36`, `b70fdc4c`.
+  Verified in `ab8d58e8`, `4d2b8d07`.
 - [x] **FS-07** All four demos MUST match manual stepping for the same
   executed ticks and inputs. Elapsed-time timers MUST use the full frame.
-  Verified in `23979fb5`, `8c20af05`, `89baa62a`, `e4b42269`.
+  Verified in `66b79363`, `5fd3f214`, `ae989889`, `736cebb2`.
 - [x] **FS-08** Profiling MUST attribute actual work to the original
   frame and preserve collision delivery.
-  Verified in `72b854c9`.
+  Verified in `68bcc827`.
 - [x] **FS-09** Every build MUST expose the clock and component hooks
   without selecting a physics backend, mapped input or recording.
   Only `Ok(Some(clock))` opts an instance into runtime scheduling.
-  Verified in `618a6f5f`, `b70fdc4c`.
+  Verified in `a2515d40`, `4d2b8d07`.
 - [x] **FS-10** Ordinary components MUST keep their direct update path
   without clock storage or per-frame scheduling checks. Successful
   advances MUST allocate nothing in the scheduler and perform no work
   proportional to discarded intervals.
-  Verified in `62460b03`.
+  Verified in `b32aa85a`.
 
 ## Verification and Testing
 
@@ -558,15 +558,20 @@ reference. A skipped test or empty test selection leaves the item open.
 | FS-09       | Runtime. Register two instances of one type, one returning `Ok(None)`, one returning a clock. Override the tick method on both.                                                                | One factory call per instance. Only the second receives ticks and reports. Both retain events, input, indices and eligible draws.                  |
 | FS-10       | Runtime and release measurements. Compare ordinary, mixed and fully participating stacks. Include sustained overload.                                                                          | Ordinary components stay unwrapped with no clock lookup. No scheduler allocations on successful advances or iteration over dropped ticks.          |
 
-**Verification record, 2026-12-30.** At `b70fdc4c`, 541 workspace
-tests passed. Of 20 ignored cases, the three native lifecycle tests
-and the explicit frame measurement passed separately. The remaining
-cases cover render documentation and audio performance. The five
-external builds covered the defaults, no defaults and independent
-`physics-2d`, `input-mapping` and `profiling-runtime` selections.
-Default and minimal dependency trees matched `ba6b2692`.
+**Verification record, 2026-12-31.** After rebasing onto `a35dcb47`,
+570 workspace tests passed. Of 22 ignored cases, three native lifecycle
+tests and the explicit frame measurement passed separately. The other
+cases cover rendering documentation and audio or profiler benchmarks.
+The combined UI, physics, input mapping and profiling run passed 399
+tests. The isolated clock benchmark recorded zero allocator calls
+across 50,000 advances.
 
-**Native observations.** All four demos ran on macOS 27.3.1 with an
+Before the rebase, five external builds covered the defaults, no
+defaults and independent `physics-2d`, `input-mapping` and
+`profiling-runtime` selections. Neither the default nor the minimal
+configuration gained any scheduler dependencies.
+
+**Native observations, 2026-12-30.** All four demos ran on macOS 27.3.1 with an
 Apple M4 Max and a 3456 × 2234 Retina display at 2× scale. Resizing,
 hiding, restoring and closing each window preserved the expected
 behavior. Controlled tests checked the bounce direction and exact
@@ -577,8 +582,10 @@ contact. A falling-quad trace with `profiling-runtime` and
 `profiling-physics` recorded 545 world steps in frames without a draw.
 Drawing resumed. No frame exceeded four steps and the trace had no gaps.
 
-**Release measurements.** The harness in `62460b03` compared the
-ordinary loop at `ba6b2692` with the integrated runtime at `e4b42269`.
+**Release measurements, 2026-12-30.** Before the rebase, the harness
+compared the ordinary loop with the integrated runtime. The corresponding
+revisions on this branch are `778f2e22` and `736cebb2`, with the
+measurement code in `b32aa85a`.
 Both ran on the same M4 Max with Rust 1.100.1 and Cargo release settings.
 After 500 warmup frames, each run measured 100 batches of 100 frames.
 The table reports the range across three runs of median and 95th
@@ -691,6 +698,8 @@ for the corresponding gameplay and rendering examples.
 
 ## Changelog
 
+- 2026-12-31 (v0.2.3) — Update module paths, verification references and
+  regression results after rebasing onto the UI and audio changes.
 - 2026-12-30 (v0.2.2) — Record the acceptance results, native frame trace and release measurements.
 - 2026-12-30 (v0.2.1) — Align the examples and measurement protocol with the runtime and demo implementations.
 - 2026-12-30 (v0.2.0) — Make the scheduler and component hooks standard

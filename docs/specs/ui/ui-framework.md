@@ -104,7 +104,7 @@ and recorder.
 ## Architecture Overview
 
 A click on **Close** should dismiss the menu without activating the
-object behind it. Today, [component dispatch](../../../crates/lambda-rs/src/runtimes/application.rs)
+object behind it. Today, [component dispatch](../../../crates/lambda-rs/src/runtimes/application/mod.rs)
 updates mapped actions before invoking a component's mouse handler.
 By the time the handler sees the click, gameplay has already received it.
 With a registered `UiContext`, the runtime MUST give the UI the first
@@ -973,7 +973,7 @@ changing any of their sizes.
 #### Runtime tests
 
 Drive the
-[application runtime](../../../crates/lambda-rs/src/runtimes/application.rs)
+[application runtime](../../../crates/lambda-rs/src/runtimes/application/mod.rs)
 with a component that logs raw callbacks and, when available, mapped
 transitions. Keep the press and release in the same frame, then repeat with an
 update between them.

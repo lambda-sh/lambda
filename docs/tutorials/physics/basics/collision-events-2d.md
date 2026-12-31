@@ -9,7 +9,7 @@ engine_workspace_version: "2023.1.30"
 wgpu_version: "29.0.0"
 shader_backend_default: "naga"
 winit_version: "0.29.15"
-repo_commit: "89baa62ad3614c5332f11910141ef85f9f69b1cd"
+repo_commit: "ae989889328b72362575c9d6ec21b217b2a0cc29"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["tutorial", "physics", "2d", "collision-events", "fixed-timestep"]
