@@ -3,13 +3,13 @@ title: "Audio File Loading (SoundBuffer)"
 document_id: "audio-file-loading-2026-01-31"
 status: "draft"
 created: "2026-01-31T22:07:49Z"
-last_updated: "2026-12-21T23:47:51Z"
-version: "0.2.5"
+last_updated: "2026-12-30T02:50:58Z"
+version: "0.3.1"
 engine_workspace_version: "2023.1.30"
-wgpu_version: "29.0.0"
+wgpu_version: "31.0.1"
 shader_backend_default: "naga"
-winit_version: "0.29.15"
-repo_commit: "96a8f23851cb62fb98d0d82f2890e692f18c9950"
+winit_version: "0.30.13"
+repo_commit: "225fe29ee67e83b684cb95e8117760e4de7eacdb"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["spec", "audio", "lambda-rs", "platform", "assets"]
@@ -44,7 +44,8 @@ tags: ["spec", "audio", "lambda-rs", "platform", "assets"]
 - Implement application-facing APIs in `lambda-rs` while placing codec
   dependencies behind `lambda-rs-platform` wrappers to avoid leaking vendor
   types into the public API.
-- Support common formats starting with WAV and OGG Vorbis.
+- Support WAV and Ogg Vorbis with verified structural completion and a
+  configurable limit on decoded sample storage.
 
 ## Scope
 
@@ -60,7 +61,8 @@ tags: ["spec", "audio", "lambda-rs", "platform", "assets"]
 ### Non-Goals
 
 - MP3 support.
-- Streaming large files (incremental decode, disk-backed buffers).
+- Streaming playback or disk-backed decoded buffers.
+- Multiplexed or chained Ogg streams and process-wide memory quotas.
 - Audio playback.
 
 ## Terminology
@@ -106,7 +108,7 @@ This section describes the platform layer surface used by `lambda-rs`
 implementations. Applications MUST NOT depend on `lambda-rs-platform` or use
 its decoding APIs directly.
 
-Module layout (new)
+Module layout
 
 - `crates/lambda-rs-platform/src/audio/symphonia/mod.rs`
   - Provides WAV and OGG Vorbis decode wrappers used by `lambda-rs`.
@@ -134,6 +136,8 @@ pub enum AudioDecodeError {
   UnsupportedFormat { details: String },
   InvalidData { details: String },
   DecodeFailed { details: String },
+  DecodeLimitExceeded { maximum_bytes: usize, attempted_bytes: u64 },
+  Io { details: String },
 }
 ```
 
@@ -148,12 +152,12 @@ Notes
 
 The `SoundBuffer` API MUST be implemented in `lambda-rs`.
 
-Module layout (new)
+Module layout
 
-- `crates/lambda-rs/src/audio/buffer.rs` (new)
+- `crates/lambda-rs/src/audio/buffer.rs`
   - Defines `SoundBuffer` and its file/byte loading entry points.
-- `crates/lambda-rs/src/audio/mod.rs` (existing module; file layout MAY be
-  converted from `audio.rs` to `audio/mod.rs` to host submodules).
+- `crates/lambda-rs/src/audio/mod.rs` exports the buffer and options types
+  under the applicable decoder features.
 
 Public API
 
@@ -161,7 +165,7 @@ Public API
 // crates/lambda-rs/src/audio/buffer.rs
 
 pub struct SoundBuffer {
-  samples: Vec<f32>,
+  samples: std::sync::Arc<Vec<f32>>,
   sample_rate: u32,
   channels: u16,
 }
@@ -184,12 +188,39 @@ impl SoundBuffer {
 }
 ```
 
+Each format-specific loading method also provides a `_with_options` variant
+with a final `SoundBufferLoadOptions` argument. The options type is exported
+from `lambda::audio` when either decoder feature is enabled.
+
+```rust
+use lambda::audio::{SoundBuffer, SoundBufferLoadOptions};
+use std::path::Path;
+
+let options = SoundBufferLoadOptions::default()
+  .with_max_decoded_bytes(256 * 1024 * 1024);
+let sound = SoundBuffer::from_wav_file_with_options(
+  Path::new("impact.wav"),
+  options,
+)?;
+```
+
 ### Behavior
 
 - `SoundBuffer` samples MUST be interleaved `f32` samples in nominal range
   `[-1.0, 1.0]`.
-- `from_*_file` MUST read the entire file into memory and decode it.
-  - Rationale: streaming is an explicit non-goal for this work item.
+- `from_*_file` MUST use a seekable file source without copying the entire
+  encoded file into a memory buffer. The source MUST remain unchanged during
+  loading. The resulting buffer is still fully decoded in memory.
+- Both source types MUST validate the structure of the requested format and
+  decode it to verified completion. The platform MAY preflight the source
+  and rewind it before decoding.
+- All four existing loaders MUST use a default decoded sample limit of
+  134,217,728 bytes (128 MiB). The options-based methods MUST allow an
+  individual load to specify a different finite limit in bytes.
+  The budget is `frames * channels * size_of::<f32>()`. A zero limit rejects
+  audio containing any decoded samples. Exact-limit loads MUST succeed
+  when otherwise valid. The budget covers the decoded sample payload, not
+  backend scratch, allocator overhead, encoded metadata, or process RSS.
 - `from_*_bytes` MUST decode from the provided byte slice without attempting
   any filesystem access.
 - `duration_seconds` MUST be computed as:
@@ -199,7 +230,7 @@ impl SoundBuffer {
   - mono and stereo
   - 16-bit PCM, 24-bit PCM, and 32-bit float sample representations
 - OGG decoding MUST support:
-  - OGG Vorbis in mono and stereo
+  - Ogg Vorbis in mono and stereo within one complete logical stream
 
 ### Validation and Errors
 
@@ -213,24 +244,42 @@ Error behavior
 - Unsupported formats MUST return an explicit error variant indicating that
   the input format is not supported (for example, a WAV with an unsupported
   bit depth or a non-Vorbis Ogg stream).
-- Invalid or corrupted input MUST return an explicit error variant indicating
-  invalid data.
+- Invalid, corrupted, truncated, or unverifiably completed input MUST return
+  `AudioError::InvalidData`; a mismatched container or unsupported encoding
+  MUST return `AudioError::UnsupportedFormat`. No partial buffer is returned.
+- Exceeding the decoded byte limit MUST return
+  `AudioError::DecodeLimitExceeded` with `maximum_bytes` and the attempted
+  decoded byte count. The platform MUST check authoritative size estimates
+  before reservation and each packet before adding to decoded samples, using
+  checked arithmetic and fallible reservation. Advisory metadata MUST NOT
+  trigger an unbounded reservation.
+- WAV validation MUST check RIFF/WAVE and chunk extents, padding, supported
+  format metadata (including supported WAVE_FORMAT_EXTENSIBLE encodings),
+  frame alignment, and exact decoded frame count. Valid ancillary chunks
+  remain supported. Undefined lengths or incomplete frames MUST be rejected.
+- Ogg Vorbis validation MUST check one logical stream, page bounds, checksums,
+  page ordering, lacing and continuation, header order, terminal end-of-stream,
+  and delivery and successful decoding of all audio packets. Frame metadata
+  MAY be advisory; preserve the existing decoder padding behavior. Chained
+  and multiplexed streams MUST return `UnsupportedFormat`.
+- Structural checks establish stream completeness but cannot detect every
+  alteration of checksum-free WAV sample data.
 - Filesystem read failures MUST return an explicit error variant indicating an
-  I/O failure and SHOULD include the input path in the error details.
+  I/O failure and MUST include the input path for file loading.
 - Errors MUST NOT panic.
 - Errors MUST NOT expose vendor types.
 
 ### Cargo Features
 
-| Crate                | Feature                     | Status  | Default | Purpose and behavior                                                           | Runtime cost                                  |
-| -------------------- | --------------------------- | ------- | ------- | ------------------------------------------------------------------------------ | --------------------------------------------- |
-| `lambda-rs`          | `audio`                     | Changed | Off     | Compose `audio-output-device` and `audio-sound-buffer`.                        | No independent runtime work                   |
-| `lambda-rs`          | `audio-sound-buffer`        | New     | Off     | Compose `audio-sound-buffer-wav` and `audio-sound-buffer-vorbis`.              | No independent runtime work                   |
-| `lambda-rs`          | `audio-sound-buffer-wav`    | New     | Off     | Enable `SoundBuffer::from_wav_*` and `lambda-rs-platform/audio-decode-wav`.    | WAV decode and allocation at load time        |
-| `lambda-rs`          | `audio-sound-buffer-vorbis` | New     | Off     | Enable `SoundBuffer::from_ogg_*` and `lambda-rs-platform/audio-decode-vorbis`. | Ogg Vorbis decode and allocation at load time |
-| `lambda-rs-platform` | `audio`                     | Changed | Off     | Compose `audio-device`, `audio-decode-wav`, and `audio-decode-vorbis`.         | No independent runtime work                   |
-| `lambda-rs-platform` | `audio-decode-wav`          | New     | Off     | Enable WAV decode via the internal `symphonia` wrapper.                        | WAV decode and allocation at load time        |
-| `lambda-rs-platform` | `audio-decode-vorbis`       | New     | Off     | Enable Ogg Vorbis decode via the internal `symphonia` wrapper.                 | Ogg Vorbis decode and allocation at load time |
+| Crate                | Feature                     | Status   | Debug / release default | Purpose and behavior                                                    | Runtime cost                                    |
+| -------------------- | --------------------------- | -------- | ----------------------- | ----------------------------------------------------------------------- | ----------------------------------------------- |
+| `lambda-rs`          | `audio`                     | Existing | Off / off               | Composes output, buffer, playback, and mixer features.                  | Member costs only.                              |
+| `lambda-rs`          | `audio-sound-buffer`        | Existing | Off / off               | Composes WAV and Vorbis decoding.                                       | Member costs only.                              |
+| `lambda-rs`          | `audio-sound-buffer-wav`    | Changed  | Off / off               | Exposes WAV loaders and options; maps to platform WAV decode.           | Validation, decode and allocation at load time. |
+| `lambda-rs`          | `audio-sound-buffer-vorbis` | Changed  | Off / off               | Exposes Ogg Vorbis loaders and options; maps to platform Vorbis decode. | Validation, decode and allocation at load time. |
+| `lambda-rs-platform` | `audio`                     | Existing | Off / off               | Composes platform device and decoder features.                          | Member costs only.                              |
+| `lambda-rs-platform` | `audio-decode-wav`          | Changed  | Off / off               | Validates and decodes bounded WAV data.                                 | Chunk validation and decoding at load time.     |
+| `lambda-rs-platform` | `audio-decode-vorbis`       | Changed  | Off / off               | Validates and decodes bounded Ogg Vorbis data.                          | Page scan and decoding at load time.            |
 
 All flags default to off in debug and release. The
 `lambda::audio::SoundBuffer` type MUST be compiled when either granular
@@ -259,8 +308,11 @@ Recommendations
 
 - Decode paths SHOULD decode directly into the destination `Vec<f32>` without
   additional intermediate allocations where feasible.
-  - Rationale: file loading already requires full-buffer allocation; extra
-    copies scale linearly with file size.
+  - Rationale: decoded output requires full-buffer storage; avoid additional
+    encoded-file copies and speculative allocation from untrusted metadata.
+- Preflight MAY scan the input with bounded scratch space; the scan adds
+  linear load-time work for Ogg page validation. WAV validation MAY seek
+  across sample data. Neither path adds playback callback work.
 - Loading functions SHOULD use `Vec::try_reserve` (or equivalent) to surface
   allocation errors as `AudioError` rather than panicking.
   - Rationale: buffer sizes depend on file contents and may exceed memory
@@ -286,9 +338,16 @@ Recommendations
   - [x] Unsupported formats return actionable errors
         (`crates/lambda-rs-platform/src/audio/symphonia/mod.rs`,
         `crates/lambda-rs/src/audio/error.rs`)
-  - [x] Corrupt data returns actionable errors
-        (`crates/lambda-rs-platform/src/audio/symphonia/mod.rs`,
-        `crates/lambda-rs/src/audio/error.rs`)
+  - [x] Corrupt, truncated and unverifiable inputs return actionable errors
+        (`crates/lambda-rs/tests/audio_loading/mod.rs`,
+        `crates/lambda-rs-platform/src/audio/symphonia/ogg_validation/tests.rs`).
+  - [x] Each loader enforces its decoded sample byte limit
+        (`crates/lambda-rs/tests/audio_loading/mod.rs`).
+  - [x] Files decode from file-backed sources without a complete encoded copy
+        (`crates/lambda-rs-platform/src/audio/symphonia/mod.rs`).
+  - [x] Options and typed limit errors are available under both granular flags
+        (`crates/lambda-rs/src/audio/buffer.rs`,
+        `crates/lambda-rs/src/audio/error.rs`).
   - [x] File I/O errors return actionable errors
         (`crates/lambda-rs/src/audio/buffer.rs`)
 - Documentation and Examples
@@ -320,9 +379,28 @@ Coverage targets
   - stereo 32-bit float (`tone_f32_stereo_44100.wav`)
 - OGG Vorbis
   - stereo (`slash_vorbis_stereo_48000.ogg`)
+  - synthetic mono silence with continued comment and audio packets
+    (`crates/lambda-rs-platform/src/audio/symphonia/ogg_validation/tests.rs`)
+
+### Completion and limit regression scenarios
+
+- WAV: verify exact decoded sample counts for supported encodings; odd-sized
+  chunks with padding and ancillary metadata; reject malformed lengths,
+  zero sample rate, misaligned data and truncation across packet boundaries.
+- Ogg Vorbis: verify complete mono and stereo streams, including continued
+  packets; reject truncated or missing pages, invalid CRC/sequence/lacing,
+  missing end-of-stream, and unsupported chained or multiplexed inputs.
+- Public loaders: verify file/byte parity, error distinction, custom and
+  default budget behavior, exact-limit success, over-limit failure, and
+  unchanged samples for existing fixtures. Verify file I/O errors retain path
+  context and enabled formats match granular feature flags.
+- Verify existing audio profiling events and playback/mixer regression tests.
 
 Commands
 
+- `cargo test -p lambda-rs-platform --no-default-features --features audio-decode-wav,audio-decode-vorbis audio::symphonia --lib`
+- `cargo test -p lambda-rs --no-default-features --features audio-sound-buffer --test integration audio_loading`
+- Repeat with each granular decoder feature independently.
 - `cargo test -p lambda-rs -- --nocapture`
 - `cargo test --workspace`
 
@@ -339,9 +417,16 @@ Commands
 - Adding decoding variants to `lambda::audio::AudioError` is a source-breaking
   change for applications that match the enum exhaustively.
   - Migration: add a wildcard match arm or handle the new variants explicitly.
-- No other user-visible behavior changes are required.
+- Existing loader signatures remain available. Assets over 128 MiB of decoded
+  samples require explicit options with a larger budget. Previously accepted
+  incomplete or unsupported streams may now return errors.
 
 ## Changelog
+
+- 2026-12-30 (v0.3.1) — Record bounded decoder implementation and regression
+  coverage.
+- 2026-12-30 (v0.3.0) — Specify verified completion, bounded decoding,
+  file-backed loading, and typed limit errors.
 
 - 2026-12-21 (v0.2.5) — Tabulate applicable Cargo features and simplify
   environment variable declarations.

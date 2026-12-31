@@ -10,6 +10,167 @@ use serde_json::{
   Value,
 };
 
+/// Verify legacy GPU frame membership, timestamp boundaries, duplicate
+/// resolution, and counter carry for complete and partial exports.
+///
+/// # Panics
+/// If fixture I/O, decoding, or any expected device selection fails.
+#[test]
+fn device_export_preserves_frame_fallback() {
+  let root = std::env::temp_dir()
+    .join(format!("lambda-frame-fallback-{}", std::process::id()));
+  fs::create_dir_all(root.join("captures/1")).unwrap();
+  fs::create_dir_all(root.join("captures/2")).unwrap();
+
+  let mut summary: Value =
+    serde_json::from_slice(include_bytes!("fixtures/summary.json")).unwrap();
+  summary["capture_count"] = json!(2);
+  summary["metrics"].as_array_mut().unwrap().push(json!({
+    "id": 4, "key": "state", "stream": "application",
+    "kind": "counter", "unit": "count", "aggregation": "last"
+  }));
+  summary["metrics"].as_array_mut().unwrap().push(json!({
+    "id": 5, "key": "ready", "stream": "application",
+    "kind": "marker", "unit": "events", "aggregation": "count"
+  }));
+  fs::write(root.join("summary.json"), summary.to_string()).unwrap();
+
+  let entries: Vec<_> = ["captures/1/trace.json", "captures/2/trace.json"]
+    .iter()
+    .map(|path| {
+      json!({
+        "path": path, "start_ns": 0, "end_ns": 12000000,
+        "complete": true, "gpu_pending": false
+      })
+    })
+    .collect();
+  fs::write(
+    root.join("index.json"),
+    json!({"version": 1, "session": 73, "captures": entries}).to_string(),
+  )
+  .unwrap();
+
+  let marker = |time, frame: Value| {
+    json!({
+      "ph": "I", "name": "ready", "tid": 1, "ts": time,
+      "lambda": {"metric": 5, "frame": frame}
+    })
+  };
+  let counter = json!({
+    "ph": "C", "name": "state", "tid": 1, "ts": 1000,
+    "args": {"value": 4}, "lambda": {"metric": 4, "frame": 3}
+  });
+  let pass = |submission, frame, time: Option<u64>| {
+    let mut result = json!({
+      "session": 73, "frame": frame, "submission": submission, "pass": 1,
+      "label": "world", "status": "measured", "duration_ns": 19
+    });
+    if let Some(time) = time {
+      result["submitted_ns"] = json!(time);
+    }
+    return result;
+  };
+  let mut draw = pass(8, 99, Some(2_000_000));
+  draw["draw"] = json!(1);
+  draw["draw_support"] = json!("available");
+
+  let write =
+    |path: &str, events: &[Value], passes: &[Value], draws: &[Value]| {
+      let trace = json!({
+        "traceEvents": events,
+        "lambda": {"version": 1, "session": 73, "time_unit": "ns",
+          "gpu_passes": passes, "gpu_draws": draws}
+      });
+      fs::write(root.join(path), trace.to_string()).unwrap();
+    };
+  let events = [
+    counter,
+    marker(2000, json!(1)),
+    marker(2100, json!(1)),
+    marker(2200, Value::Null),
+  ];
+  let passes = [
+    pass(1, 1, None),
+    pass(2, 3, None),
+    pass(3, 99, None),
+    pass(4, 99, Some(2_000_000)),
+    pass(5, 99, Some(3_000_000)),
+    pass(6, 99, Some(0)),
+    pass(7, 99, None),
+  ];
+  write(
+    "captures/1/trace.json",
+    &events,
+    &passes,
+    std::slice::from_ref(&draw),
+  );
+  // The second capture replaces the same legacy submission with a linked
+  // frame. Membership must be evaluated against the winning record.
+  let replacement = pass(7, 1, None);
+  write(
+    "captures/2/trace.json",
+    &[],
+    std::slice::from_ref(&replacement),
+    &[],
+  );
+
+  let reader = SessionReader::open(&root).unwrap();
+  let export = |range| {
+    let mut bytes = Vec::new();
+    reader.export_trace(range, &mut bytes).unwrap();
+    return serde_json::from_slice::<Value>(&bytes).unwrap();
+  };
+  let full = export(0..12_000_000);
+  let mut expected = passes.to_vec();
+  expected[6] = replacement.clone();
+  assert_eq!(full["lambda"]["gpu_passes"], json!(expected));
+
+  let partial = export(2_000_000..3_000_000);
+  assert_eq!(
+    partial["lambda"]["gpu_passes"],
+    json!([passes[0], passes[3], replacement])
+  );
+  assert_eq!(partial["lambda"]["gpu_draws"], json!([draw]));
+  let carried = partial["traceEvents"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|event| event["ph"] == "C")
+    .unwrap();
+  assert_eq!(carried["lambda"]["frame"], 3);
+  assert_eq!(carried["lambda"]["carried_from_ns"], 1_000_000);
+
+  let zero = export(0..1);
+  assert_eq!(zero["lambda"]["gpu_passes"], json!([passes[5]]));
+
+  write("captures/1/trace.json", &events, &[], &[]);
+  write("captures/2/trace.json", &[], &[], &[]);
+  let host_only = export(2_000_000..3_000_000);
+  assert_eq!(host_only["lambda"]["gpu_passes"], json!([]));
+  assert_eq!(host_only["traceEvents"].as_array().unwrap().len(), 4);
+
+  write(
+    "captures/1/trace.json",
+    &[],
+    &[passes[0].clone(), passes[3].clone()],
+    &[],
+  );
+  let device_only = export(2_000_000..3_000_000);
+  assert_eq!(device_only["lambda"]["gpu_passes"], json!([passes[3]]));
+  assert_eq!(device_only["traceEvents"], json!([]));
+  write(
+    "captures/1/trace.json",
+    &[],
+    std::slice::from_ref(&passes[0]),
+    &[],
+  );
+  assert!(reader
+    .export_trace(2_000_000..3_000_000, Vec::new())
+    .is_err());
+
+  fs::remove_dir_all(root).unwrap();
+}
+
 /// Preserve cumulative totals while exposing every unavailable detail span.
 /// A change in an unsaved window invalidates the older counter sample.
 #[test]
@@ -465,6 +626,9 @@ mod segments {
 
 /// Frame inspection and export must reject the same malformed device
 /// records while keeping original pass traces without submission times.
+///
+/// # Panics
+/// If fixture I/O, frame lookup, or expected validation behavior fails.
 #[test]
 fn legacy_device_records_use_the_segment_identity_rules() {
   use lambda_profiler::{
@@ -511,6 +675,8 @@ fn legacy_device_records_use_the_segment_identity_rules() {
     ("label", json!("a".repeat(257))),
     ("status", json!("unknown")),
     ("submitted_ns", json!(-1)),
+    ("submitted_ns", Value::Null),
+    ("frame", json!("invalid")),
     ("draw", json!(1)),
     ("duration_ns", Value::Null),
   ] {
@@ -523,12 +689,15 @@ fn legacy_device_records_use_the_segment_identity_rules() {
     );
     let error = reader.export_trace(0..12_000_000, Vec::new()).unwrap_err();
     assert_eq!(error.path, path);
+    let error = reader.export_trace(1..2, Vec::new()).unwrap_err();
+    assert_eq!(error.path, path);
   }
   let mut draw = pass;
   draw["draw_support"] = json!("available");
   draw["draw"] = json!(1);
   write("gpu_draws", &draw);
   assert!(reader.frame(SessionId(73), FrameId(1)).is_err());
+  assert!(reader.export_trace(0..12_000_000, Vec::new()).is_err());
   draw["submitted_ns"] = json!(1);
   draw["draw"] = json!(0);
   write("gpu_draws", &draw);

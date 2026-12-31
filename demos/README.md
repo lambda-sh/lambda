@@ -3,13 +3,13 @@ title: "Demo Crates"
 document_id: "demo-crates-readme-2026-02-04"
 status: "draft"
 created: "2026-02-04T00:00:00Z"
-last_updated: "2026-12-26T19:44:35Z"
-version: "0.4.12"
+last_updated: "2026-12-30T02:50:58Z"
+version: "0.4.13"
 engine_workspace_version: "2023.1.30"
 wgpu_version: "31.0.1"
 shader_backend_default: "naga"
 winit_version: "0.30.13"
-repo_commit: "5f1b3508755d7e2b67e2689561946c3bf583c2cf"
+repo_commit: "225fe29ee67e83b684cb95e8117760e4de7eacdb"
 owners: ["lambda-sh"]
 reviewers: ["engine", "rendering"]
 tags: ["demos", "guide"]
@@ -54,9 +54,15 @@ Audio demos (audio support enabled by default):
 
 ```bash
 cargo run -p lambda-demos-audio --bin sine_wave
-cargo run -p lambda-demos-audio --bin sound_buffer
+cargo run -p lambda-demos-audio --bin sound_buffer -- crates/lambda-rs-platform/assets/audio/tone_s16_mono_44100.wav
 cargo run -p lambda-demos-audio --bin play_sound
 ```
+
+The sound-buffer demo verifies audio completion and prints the decoded size
+and byte budget. Pass an optional second argument in bytes to override the
+128 MiB default. For example, passing `65536` limits the decoded payload to
+64 KiB. A malformed or truncated input or an exceeded budget produces a
+nonzero exit status.
 
 For overlapping sounds, enable the demo's `audio-mixer` feature, which
 forwards `lambda-rs/audio-mixer`. Fetch the Git LFS audio fixtures and
@@ -395,6 +401,8 @@ windows visible so the benchmark can verify every presentation.
 - `cargo build -p <demo-package>` MUST build the selected demo crate.
 
 ## Changelog
+
+- 2026-12-30 (v0.4.13) — Document the sound buffer demo byte budget.
 
 - 0.4.12 (2026-12-26) — Document the opt-in audio mixer demo and device check.
 - 0.4.11 (2026-12-25) — Update native demo checks and benchmark script paths.

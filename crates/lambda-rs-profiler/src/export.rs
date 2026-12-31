@@ -3,6 +3,9 @@
 
 mod retention;
 
+#[cfg(test)]
+mod benchmark;
+
 use std::{
   collections::{
     BTreeMap,
@@ -156,26 +159,34 @@ impl Window {
     }
   }
 
-  /// Resolve older device records by retained frame identity. Carry a
-  /// sample only when its track has no replacement at the left edge.
+  /// Resolve older device records by retained frame identity when needed.
+  /// Carry a sample only when its track has no replacement at the left edge.
   ///
   /// # Arguments
   /// - `range` - Export interval whose start anchors carried counters, in
   ///   nanoseconds.
   /// - `complete` - Whether the export includes the entire session.
   fn finish(&mut self, range: &Range<u64>, complete: bool) {
-    let frames: BTreeSet<_> = self
-      .events
-      .iter()
-      .filter_map(|selected| selected.event["lambda"]["frame"].as_u64())
-      .collect();
-    self.passes.retain(|_, pass| {
-      complete
-        || pass["submitted_ns"].is_u64()
-        || pass["frame"]
-          .as_u64()
-          .is_some_and(|frame| frames.contains(&frame))
-    });
+    if !complete {
+      let events = &self.events;
+      let mut frames = None;
+
+      self.passes.retain(|_, pass| {
+        return pass["submitted_ns"].is_u64()
+          || pass["frame"].as_u64().is_some_and(|frame| {
+            let frames = frames.get_or_insert_with(|| {
+              return events
+                .iter()
+                .filter_map(|selected| {
+                  selected.event["lambda"]["frame"].as_u64()
+                })
+                .collect::<BTreeSet<_>>();
+            });
+            return frames.contains(&frame);
+          });
+      });
+    }
+
     for (key, (time, mut event)) in std::mem::take(&mut self.carried) {
       if self.at_start.contains(&key) {
         continue;
